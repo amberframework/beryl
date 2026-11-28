@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.2.5 (2026-11-28)
+
+MD5 at OpenSSL's speed or better on AMD Zen.
+
+- MD5 on x86-64 holds each step's early sum behind an empty `asm` barrier, so
+  the step's last addition stays a two-operand `add` instead of a
+  three-operand `lea`, which takes two cycles on Zen. The barrier emits no
+  instruction and changes nothing on AArch64. At 1 MiB against OpenSSL, MD5
+  went from 0.86 to 1.06 times its speed on EPYC 7763 (Zen 3) and from 0.87
+  to 1.06 on EPYC 9V45 (Zen 5); Xeon 6975P-C was already there and measures
+  1.05 to 1.06. (#50)
+
 ## 0.2.4 (2026-11-28)
 
 Speed on x86-64: AES-GCM, ChaCha20-Poly1305, SHA-512, RSA and P-256 on the processor's vector and wide-multiply instructions, chosen at run time; X25519 and Ed25519 on a four-word field on x86-64 and AArch64; TCP_NODELAY on accepted sockets; and one contract change: a failed `decrypt(..., into:)` now zeroes the buffer.
