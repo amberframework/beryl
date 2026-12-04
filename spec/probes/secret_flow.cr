@@ -205,6 +205,45 @@ module SecretFlowProbe
     private_key.decrypt_with_oaep(ciphertext, hash_function: Beryl::Crypto::V1::SHA256, label: label)
   end
 
+  alias MLKEM768 = Beryl::Crypto::V1::MLKEM768
+
+  @[NoInline]
+  def self.sha3_256_digest(message : Bytes) : Bytes
+    Beryl::Crypto::V1::SHA3_256.digest(message)
+  end
+
+  @[NoInline]
+  def self.sha3_512_digest(message : Bytes) : Bytes
+    Beryl::Crypto::V1::SHA3_512.digest(message)
+  end
+
+  @[NoInline]
+  def self.shake128_output(message : Bytes) : Bytes
+    Beryl::Crypto::V1::SHAKE128.digest(message, 300)
+  end
+
+  @[NoInline]
+  def self.shake256_output(message : Bytes) : Bytes
+    Beryl::Crypto::V1::SHAKE256.digest(message, 300)
+  end
+
+  # ML-KEM-768: the seeds d and z, the message and the ciphertext are the
+  # secrets (a ciphertext is public, which only makes the check stricter).
+  @[NoInline]
+  def self.mlkem_key_generation(d : Bytes, z : Bytes) : MLKEM768::DecapsulationKey
+    MLKEM768::DecapsulationKey.from_seed(d, z)
+  end
+
+  @[NoInline]
+  def self.mlkem_encapsulation(encapsulation_key : MLKEM768::EncapsulationKey, message : Bytes) : MLKEM768::Encapsulation
+    encapsulation_key.encapsulate(message)
+  end
+
+  @[NoInline]
+  def self.mlkem_decapsulation(decapsulation_key : MLKEM768::DecapsulationKey, ciphertext : Bytes) : Bytes
+    decapsulation_key.decapsulate(ciphertext)
+  end
+
   # Stops at the first round key word that is zero: a leak in the form
   # cipher code would have it, which the check must report as well.
   @[NoInline]
@@ -339,6 +378,15 @@ is_verified &= SecretFlowProbe.rsa_pss_signing(rsa_private_key, plaintext, key).
 rsa_ciphertext = rsa_test.ciphertext.hexbytes
 is_verified &= SecretFlowProbe.rsa_oaep_decryption(rsa_private_key, rsa_ciphertext) == rsa_test.message.hexbytes
 is_verified &= SecretFlowProbe.rsa_oaep_decryption_with_label(rsa_private_key, rsa_ciphertext, key).nil?
+
+# SHA-3, SHAKE and ML-KEM-768.
+is_verified &= SecretFlowProbe.sha3_256_digest(plaintext).size == 32
+is_verified &= SecretFlowProbe.sha3_512_digest(plaintext).size == 64
+is_verified &= SecretFlowProbe.shake128_output(plaintext).size == 300
+is_verified &= SecretFlowProbe.shake256_output(plaintext).size == 300
+mlkem_key = SecretFlowProbe.mlkem_key_generation(key, tag)
+mlkem_encapsulation = SecretFlowProbe.mlkem_encapsulation(mlkem_key.encapsulation_key, key)
+is_verified &= SecretFlowProbe.mlkem_decapsulation(mlkem_key, mlkem_encapsulation.ciphertext) == mlkem_encapsulation.shared_secret
 
 list_of_digests = [
   Beryl::Crypto::Compatibility::MD5.digest(key), Beryl::Crypto::Compatibility::SHA1.digest(key),
