@@ -120,11 +120,13 @@ module Beryl::TLS
       end
       @transcript.add(client_hello_message)
 
-      key_exchange = KeyExchange.generate(selection.group, @randomness)
-      shared_secret = @secrets.held(key_exchange.shared_secret(selection.client_key_share || raise Error.new("no client key share")))
+      # The server's share is computed from the client's, as a KEM needs.
+      client_key_share = selection.client_key_share || raise Error.new("no client key share")
+      key_exchange_response = KeyExchange.respond(selection.group, client_key_share, @randomness)
+      shared_secret = @secrets.held(key_exchange_response.shared_secret)
       list_of_server_hello_extensions = [
         Messages::Extension.new(ExtensionType::KeyShare.value, ExtensionCodec.encode_server_key_share(
-          ExtensionCodec::KeyShareEntry.new(selection.group.value, key_exchange.public_key_bytes))),
+          ExtensionCodec::KeyShareEntry.new(selection.group.value, key_exchange_response.server_key_exchange))),
       ]
       if selected_identity
         list_of_server_hello_extensions << Messages::Extension.new(ExtensionType::PreSharedKey.value, ExtensionCodec.encode_selected_identity(selected_identity))
@@ -423,7 +425,17 @@ module Beryl::TLS
                        end
                        {previous.group, entry.key_exchange}
                      else
-                       shared_group = @context.list_of_groups.find { |candidate| list_of_shares.any? { |entry| entry.group_value == candidate.value } }
+                       # The server's order decides, and a share the client
+                       # sent saves a round trip among the groups it would
+                       # accept. When the first group the server ranks among
+                       # the client's is post-quantum, it is chosen even
+                       # without a share, and a HelloRetryRequest asks for one.
+                       first_supported_group = @context.list_of_groups.find { |candidate| client_group_values.includes?(candidate.value) }
+                       shared_group = if first_supported_group && first_supported_group.post_quantum?
+                                        first_supported_group if list_of_shares.any? { |entry| entry.group_value == first_supported_group.value }
+                                      else
+                                        @context.list_of_groups.find { |candidate| list_of_shares.any? { |entry| entry.group_value == candidate.value } }
+                                      end
                        if shared_group
                          {shared_group, list_of_shares.find! { |entry| entry.group_value == shared_group.value }.key_exchange}
                        else

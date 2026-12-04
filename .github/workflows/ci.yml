@@ -44,6 +44,7 @@ jobs:
           crystal build --no-codegen bench/rsa_against_libcrypto.cr
           crystal build --no-codegen bench/public_key_against_libcrypto.cr
           crystal build --no-codegen bench/certificates_against_libcrypto.cr
+          crystal build --no-codegen bench/handshake_groups.cr
       - name: Type-check the certificate differential and the DER fuzzer
         run: |
           crystal build --no-codegen spec/differential/libcrypto_certificate_differential.cr

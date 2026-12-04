@@ -97,10 +97,20 @@ module Beryl::TLS
     Secp521r1 = 0x0019
     X25519    = 0x001D
     X448      = 0x001E
+    # ML-KEM-768 combined with X25519 (draft-ietf-tls-ecdhe-mlkem), the
+    # hybrid group Chrome, Firefox, Cloudflare and OpenSSL 3.5+ offer first.
+    X25519MLKEM768 = 0x11EC
 
     # Returns whether Beryl can run a key exchange on *value*.
     def self.supported_value?(value : UInt16) : Bool
-      value == 0x001D_u16 || value == 0x0017_u16
+      value.in?(0x001D_u16, 0x0017_u16, 0x11EC_u16)
+    end
+
+    # Returns whether the exchange on this group holds against an attacker
+    # with a quantum computer. A server picks such a group whenever the
+    # client supports it, even at the cost of a HelloRetryRequest.
+    def post_quantum? : Bool
+      self == X25519MLKEM768
     end
   end
 

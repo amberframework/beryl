@@ -8,10 +8,22 @@
 # and the Go client presenting client certificates to the example server
 # in required mode, which answers with the client's subject; and the
 # example client presenting a certificate of each key type to s_server
-# -Verify 1 and to Go's tls.RequireAndVerifyClientCert.
+# -Verify 1 and to Go's tls.RequireAndVerifyClientCert; and the hybrid
+# group X25519MLKEM768 with OpenSSL, curl and Go both ways, including the
+# fallbacks to X25519 with and without a HelloRetryRequest.
 #
 #   /usr/bin/ruby scripts/interop/install_tools.rb TOOLS
 #   /usr/bin/ruby scripts/interop/run_matrix.rb TOOLS [--crystal crystal-alpha] [--report matrix.md]
+#       [--chrome PATH] [--cloudflare]
+#
+# --chrome adds a cell where that Google Chrome, strictly headless with a
+# throwaway profile, loads a page from the example server, trusting only
+# its leaf's key (--ignore-certificate-errors-spki-list); the cell passes
+# when the server logs X25519MLKEM768 for Chrome's connection.
+# --cloudflare adds cells where the example client fetches Cloudflare's
+# /cdn-cgi/trace pages over the internet; each passes when the client
+# negotiated X25519MLKEM768 and the page reports kex=X25519MLKEM768.
+# Both are off by default, so CI runs only the loopback cells.
 #
 # TOOLS is the prefix install_tools.rb filled (OpenSSL 4.1.0, curl 8.23.0
 # built against it, Go 1.27.4, each checked by sha256). Certificates and
@@ -19,6 +31,8 @@
 # in the repository. Each cell prints `ok` or `FAILED` with the line it
 # looked for; the run exits 1 when any cell fails.
 
+require "base64"
+require "digest"
 require "fileutils"
 require "open3"
 require "optparse"
@@ -29,12 +43,17 @@ require_relative "test_certificates"
 
 REPOSITORY_ROOT = File.expand_path("../..", __dir__)
 
-options = { crystal: "crystal-alpha", report: nil }
+options = { crystal: "crystal-alpha", report: nil, chrome: nil, cloudflare: false }
 OptionParser.new do |parser|
   parser.banner = "usage: run_matrix.rb TOOLS [options]"
   parser.on("--crystal COMMAND", "Crystal compiler (crystal-alpha)") { |value| options[:crystal] = value }
   parser.on("--report PATH", "Write the matrix as Markdown to PATH") { |value| options[:report] = value }
+  parser.on("--chrome PATH", "Add the headless Google Chrome cell, run with the Chrome at PATH") { |value| options[:chrome] = value }
+  parser.on("--cloudflare", "Add the cells that fetch Cloudflare's trace pages over the internet") { options[:cloudflare] = true }
 end.parse!
+
+# The User-Agent of every request the matrix sends off this machine.
+OUTBOUND_USER_AGENT = "AgentC-Consulting-research/1.0 (+https://agentc.consulting; agent_c@agentc.consulting)"
 tools = File.expand_path(ARGV[0] || abort("usage: run_matrix.rb TOOLS [options]"))
 
 OPENSSL = File.join(tools, "openssl", "bin", "openssl")
@@ -232,7 +251,7 @@ Dir.mktmpdir("beryl-interop") do |work|
   %w(p256 rsa ed25519).each do |kind|
     with_beryl_server.call(kind, []) do |port|
       output = client_output(go_client.(port))
-      record.call("Go client -> Beryl server", "#{kind} certificate, Go's default groups", output, [/negotiated: TLS_AES_128_GCM_SHA256 X25519/, /body=hello from beryl/])
+      record.call("Go client -> Beryl server", "#{kind} certificate, Go's default groups", output, [/negotiated: TLS_AES_128_GCM_SHA256 X25519MLKEM768 /, /body=hello from beryl/])
     end
   end
   with_beryl_server.call("p256", ["--groups", "Secp256r1"]) do |port|
@@ -370,9 +389,105 @@ Dir.mktmpdir("beryl-interop") do |work|
     end
   end
 
+  # X25519MLKEM768 (draft-ietf-tls-ecdhe-mlkem), Beryl's first group. The
+  # example server prints "tls: ADDRESS VERSION SUITE GROUP" per request,
+  # and the cells read the group from both ends where the tool prints it.
+  hybrid = /X25519MLKEM768/
+  with_beryl_server_log = lambda do |extra, &block|
+    pid, port, reader = start_server([beryl_server, "--port", "0", "--certificate-chain", chain.("p256"), "--private-key", key.("p256"), *extra],
+                                     ready: %r{listening on https://127\.0\.0\.1:(\d+)})
+    begin
+      output = block.call(port)
+    ensure
+      stop_server(pid)
+    end
+    output + reader.read.to_s
+  end
+  output = with_beryl_server_log.call([]) { |port| client_output(s_client.(port, "-groups", "X25519MLKEM768", "-ign_eof"), stdin_data: get) }
+  record.call("openssl s_client -> Beryl server", "X25519MLKEM768 (-groups X25519MLKEM768)", output,
+              [/Negotiated TLS1\.3 group: X25519MLKEM768/, /tls: \S+ TLSv1\.3 \S+ X25519MLKEM768/, /hello from beryl/])
+  output = with_beryl_server_log.call([]) { |port| client_output(s_client.(port, "-ign_eof"), stdin_data: get) }
+  record.call("openssl s_client -> Beryl server", "X25519MLKEM768 with OpenSSL's default groups", output,
+              [/Negotiated TLS1\.3 group: X25519MLKEM768/, /tls: \S+ TLSv1\.3 \S+ X25519MLKEM768/, /hello from beryl/])
+  # OpenSSL sends a share for its first group only; Beryl asks for the
+  # hybrid with a HelloRetryRequest.
+  output = with_beryl_server_log.call([]) { |port| client_output(s_client.(port, "-groups", "X25519:X25519MLKEM768", "-msg", "-ign_eof"), stdin_data: get) }
+  record.call("openssl s_client -> Beryl server", "HelloRetryRequest to X25519MLKEM768", output,
+              [/HelloRetryRequest|Hello Retry Request/i, /Negotiated TLS1\.3 group: X25519MLKEM768/, /tls: \S+ TLSv1\.3 \S+ X25519MLKEM768/, /hello from beryl/])
+  output = with_beryl_server_log.call(["--groups", "X25519,Secp256r1"]) { |port| client_output(s_client.(port, "-groups", "X25519MLKEM768:X25519", "-ign_eof"), stdin_data: get) }
+  record.call("openssl s_client -> Beryl server", "X25519 when the server leaves out X25519MLKEM768", output,
+              [/Negotiated TLS1\.3 group: X25519\n/, /tls: \S+ TLSv1\.3 \S+ X25519\n/, /hello from beryl/])
+  output = with_beryl_server_log.call([]) { |port| client_output(curl.(port, "--curves", "X25519MLKEM768")) }
+  record.call("curl -> Beryl server", "X25519MLKEM768", output, [%r{TLSv1\.3 / \S+ / X25519MLKEM768}, /tls: \S+ TLSv1\.3 \S+ X25519MLKEM768/, /hello from beryl/])
+  output = with_beryl_server_log.call([]) { |port| client_output(go_client.(port, "-groups", "X25519MLKEM768")) }
+  record.call("Go client -> Beryl server", "X25519MLKEM768 only", output, [/negotiated: \S+ X25519MLKEM768 /, /tls: \S+ TLSv1\.3 \S+ X25519MLKEM768/, /body=hello from beryl/])
+  output = with_beryl_server_log.call(["--groups", "X25519"]) { |port| client_output(go_client.(port)) }
+  record.call("Go client -> Beryl server", "X25519 when the server leaves out X25519MLKEM768", output, [/negotiated: \S+ X25519 /, /body=hello from beryl/])
+
+  beryl_hybrid_only = ["--groups", "X25519MLKEM768,X25519"]
+  with_s_server.call("p256", ["-groups", "X25519MLKEM768"]) do |port|
+    output = client_output(beryl.(port))
+    record.call("Beryl client -> openssl s_server", "X25519MLKEM768 (-groups X25519MLKEM768)", output, [/negotiated: TLSv1\.3 \S+ X25519MLKEM768 /])
+  end
+  with_s_server.call("p256", []) do |port|
+    output = client_output(beryl.(port))
+    record.call("Beryl client -> openssl s_server", "X25519MLKEM768 with OpenSSL's default groups", output, [/negotiated: TLSv1\.3 \S+ X25519MLKEM768 /])
+  end
+  with_s_server.call("p256", ["-groups", "x25519"]) do |port|
+    output = client_output(beryl.(port))
+    record.call("Beryl client -> openssl s_server", "X25519 from the second share (s_server -groups x25519)", output, [/negotiated: TLSv1\.3 \S+ X25519 /])
+  end
+  with_s_server.call("p256", ["-groups", "x25519"]) do |port|
+    output = client_output(beryl.(port, *beryl_hybrid_only))
+    record.call("Beryl client -> openssl s_server", "hybrid share only, HelloRetryRequest to X25519", output, [/negotiated: TLSv1\.3 \S+ X25519 /])
+  end
+  with_go_server.call("p256", []) do |port|
+    output = client_output(beryl.(port))
+    record.call("Beryl client -> Go server", "X25519MLKEM768 with Go's default groups", output, [/hello from go/, /negotiated: TLSv1\.3 \S+ X25519MLKEM768 /])
+  end
+  with_go_server.call("p256", ["-groups", "X25519MLKEM768"]) do |port|
+    output = client_output(beryl.(port, *beryl_hybrid_only))
+    record.call("Beryl client -> Go server", "X25519MLKEM768 only", output, [/hello from go/, /negotiated: TLSv1\.3 \S+ X25519MLKEM768 /])
+  end
+  with_go_server.call("p256", ["-groups", "X25519"]) do |port|
+    output = client_output(beryl.(port, *beryl_hybrid_only))
+    record.call("Beryl client -> Go server", "hybrid share only, HelloRetryRequest to X25519", output, [/hello from go/, /negotiated: TLSv1\.3 \S+ X25519 /])
+  end
+
+  # Google Chrome, headless with its own throwaway profile, trusting the
+  # leaf's key by its SPKI hash.
+  versions_extra = []
+  if (chrome = options[:chrome])
+    public_key_pem = run_checked(TOOL_ENVIRONMENT, OPENSSL, "x509", "-in", File.join(work, "p256.pem"), "-pubkey", "-noout")
+    spki_der, status = Open3.capture2(TOOL_ENVIRONMENT, OPENSSL, "pkey", "-pubin", "-outform", "DER", stdin_data: public_key_pem, binmode: true)
+    raise "openssl pkey failed" unless status.success?
+    spki_hash = Base64.strict_encode64(Digest::SHA256.digest(spki_der))
+    chrome_version = run_checked({}, chrome, "--version").strip
+    versions_extra << chrome_version
+    Dir.mktmpdir("beryl-chrome-profile") do |profile|
+      output = with_beryl_server_log.call([]) do |port|
+        client_output([chrome, "--headless=new", "--user-data-dir=#{profile}", "--ignore-certificate-errors-spki-list=#{spki_hash}",
+                       "--no-first-run", "--no-default-browser-check", "--disable-extensions", "--disable-background-networking",
+                       "--disable-component-update", "--disable-sync", "--disable-gpu", "--dump-dom", "https://localhost:#{port}/"])
+      end
+      record.call("#{chrome_version} -> Beryl server", "X25519MLKEM768, headless", output, [/hello from beryl/, /tls: \S+ TLSv1\.3 \S+ X25519MLKEM768/])
+      File.write(File.join(work, "chrome-cell.log"), output)
+      puts output.lines.grep(/^tls: /).map { |line| "    | #{line}" }.join
+    end
+  end
+
+  # Cloudflare's trace pages, over the internet.
+  if options[:cloudflare]
+    { "cloudflare.com" => "cloudflare.com", "pq.cloudflareresearch.com" => "pq.cloudflareresearch.com" }.each do |name, host|
+      output = client_output([beryl_client, "--host", host, "--port", "443", "--path", "/cdn-cgi/trace", "--user-agent", OUTBOUND_USER_AGENT])
+      record.call("Beryl client -> Cloudflare", "#{name}/cdn-cgi/trace", output, [/^kex=X25519MLKEM768$/, /negotiated: TLSv1\.3 \S+ X25519MLKEM768 /])
+      puts output.lines.grep(/^(kex|tls|http|sni|negotiated)[=:]/).map { |line| "    | #{line}" }.join
+    end
+  end
+
   failures = results.reject { |result| result[:ok] }
   versions = [run_checked(TOOL_ENVIRONMENT, OPENSSL, "version").strip, run_checked(TOOL_ENVIRONMENT, CURL, "--version").lines.first.strip,
-              run_checked({}, GO, "version").strip]
+              run_checked({}, GO, "version").strip, *versions_extra]
   puts "interop: #{results.size} cells, #{results.size - failures.size} ok, #{failures.size} failed"
   puts "tools: #{versions.join("; ")}"
   if (report_path = options[:report])

@@ -6,6 +6,11 @@
 # The interop scripts read what was negotiated from each client tool's own
 # report (curl -v, openssl s_client, the Go client's ConnectionState).
 #
+# For each request it prints the TLS parameters of the connection the
+# request came on, so a test can read what a browser negotiated:
+#
+#     tls: 127.0.0.1:53211 TLSv1.3 TLS_AES_128_GCM_SHA256 X25519MLKEM768
+#
 # `--client-verify required --client-ca clients-ca.pem` asks every client
 # for a certificate from that authority, and the response then names the
 # client's subject (`client=CN=alice`). `--client-verify optional` asks
@@ -63,6 +68,14 @@ class ClientCertificateServer
     socket = @mutex.synchronize { @socket_by_address[address.to_s]? }
     socket.try(&.peer_certificate).try(&.subject.to_s) || "-"
   end
+
+  # The version, suite and key exchange group of the connection from
+  # *address*, as one line.
+  def connection_parameters(address : ::Socket::Address?) : String
+    socket = @mutex.synchronize { @socket_by_address[address.to_s]? }
+    return "#{address} unknown" unless socket
+    "#{address} #{socket.tls_version} #{socket.cipher} #{socket.group}"
+  end
 end
 
 port = 8443
@@ -83,7 +96,7 @@ OptionParser.parse do |parser|
   parser.on("--certificate-chain PATH", "PEM chain, leaf first") { |value| certificate_chain_path = value }
   parser.on("--private-key PATH", "PEM private key") { |value| private_key_path = value }
   parser.on("--alpn LIST", "Comma-separated ALPN protocols, in preference order") { |value| list_of_alpn_protocols = value.split(',') }
-  parser.on("--groups LIST", "Comma-separated groups: X25519, Secp256r1") do |value|
+  parser.on("--groups LIST", "Comma-separated groups: X25519MLKEM768, X25519, Secp256r1") do |value|
     list_of_groups = value.split(',').map { |name| Beryl::TLS::NamedGroup.parse(name) }
   end
   parser.on("--cipher-suites LIST", "Comma-separated TLS 1.3 suites") do |value|
@@ -117,6 +130,8 @@ context.client_certificate_verifier = Beryl::TLS::InsecureVerifier.new if is_acc
 tcp_server = TCPServer.new(host, port)
 tls_server = ClientCertificateServer.new(tcp_server, context)
 server = HTTP::Server.new do |http_context|
+  STDOUT.puts "tls: #{tls_server.connection_parameters(http_context.request.remote_address)}"
+  STDOUT.flush
   http_context.response.content_type = "text/plain"
   http_context.response.print "hello from beryl\n"
   if client_verify_mode.requests_certificate?

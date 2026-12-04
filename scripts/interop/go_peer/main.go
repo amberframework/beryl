@@ -1,7 +1,7 @@
 // Go crypto/tls peer for Beryl's interop matrix.
 //
-//	go_peer server -addr 127.0.0.1:0 -cert chain.pem -key server.key [-groups P256] [-alpn h2,http/1.1] [-client-ca ca.pem]
-//	go_peer client -addr 127.0.0.1:8443 -servername localhost -ca ca.pem [-groups P256] [-alpn http/1.1] [-connections 2] [-cert client-chain.pem -key client.key]
+//	go_peer server -addr 127.0.0.1:0 -cert chain.pem -key server.key [-groups X25519MLKEM768,X25519,P256] [-alpn h2,http/1.1] [-client-ca ca.pem]
+//	go_peer client -addr 127.0.0.1:8443 -servername localhost -ca ca.pem [-groups X25519MLKEM768,X25519,P256] [-alpn http/1.1] [-connections 2] [-cert client-chain.pem -key client.key]
 //
 // The server prints "listening on ADDRESS" once it accepts connections and
 // answers every HTTP request with "hello from go". With -client-ca it
@@ -37,6 +37,8 @@ func curvePreferences(names string) []tls.CurveID {
 	var list []tls.CurveID
 	for _, name := range strings.Split(names, ",") {
 		switch name {
+		case "X25519MLKEM768":
+			list = append(list, tls.X25519MLKEM768)
 		case "X25519":
 			list = append(list, tls.X25519)
 		case "P256":
@@ -61,7 +63,7 @@ func runServer(arguments []string) {
 	address := flags.String("addr", "127.0.0.1:0", "address to listen on")
 	certificatePath := flags.String("cert", "chain.pem", "PEM chain, leaf first")
 	keyPath := flags.String("key", "server.key", "PEM private key")
-	groups := flags.String("groups", "", "comma-separated groups: X25519, P256")
+	groups := flags.String("groups", "", "comma-separated groups: X25519MLKEM768, X25519, P256")
 	alpn := flags.String("alpn", "", "comma-separated ALPN protocols")
 	clientCAPath := flags.String("client-ca", "", "PEM roots a required client certificate is verified to")
 	flags.Parse(arguments)
@@ -112,7 +114,7 @@ func runClient(arguments []string) {
 	address := flags.String("addr", "127.0.0.1:8443", "address to connect to")
 	serverName := flags.String("servername", "localhost", "name to verify and send as SNI")
 	caPath := flags.String("ca", "ca.pem", "PEM roots to trust")
-	groups := flags.String("groups", "", "comma-separated groups: X25519, P256")
+	groups := flags.String("groups", "", "comma-separated groups: X25519MLKEM768, X25519, P256")
 	alpn := flags.String("alpn", "", "comma-separated ALPN protocols")
 	connections := flags.Int("connections", 1, "connections to make in a row")
 	clientCertificatePath := flags.String("cert", "", "PEM client chain, leaf first, presented when the server asks")

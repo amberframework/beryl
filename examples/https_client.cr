@@ -6,7 +6,7 @@
 # It sends one GET, prints the response, then one line that states what
 # was negotiated:
 #
-#     negotiated: TLSv1.3 TLS_AES_128_GCM_SHA256 X25519 alpn=h2 resumed=false
+#     negotiated: TLSv1.3 TLS_AES_128_GCM_SHA256 X25519MLKEM768 alpn=h2 resumed=false
 #
 # `--connections 2` connects twice with the same context, so the second
 # connection can resume the first's session; `--key-update` sends a
@@ -27,6 +27,7 @@ private_key_path = nil
 is_insecure = false
 connection_count = 1
 is_sending_key_update = false
+user_agent = "beryl-https-client"
 list_of_alpn_protocols = [] of String
 list_of_groups = [] of Beryl::TLS::NamedGroup
 list_of_cipher_suites = [] of Beryl::TLS::CipherSuite
@@ -44,9 +45,10 @@ OptionParser.parse do |parser|
   parser.on("--private-key PATH", "PEM private key of that certificate") { |value| private_key_path = value }
   parser.on("--insecure", "Skip certificate verification") { is_insecure = true }
   parser.on("--connections COUNT", "Connections to make in a row (1)") { |value| connection_count = value.to_i }
+  parser.on("--user-agent VALUE", "User-Agent header (beryl-https-client)") { |value| user_agent = value }
   parser.on("--key-update", "Send a KeyUpdate before the request") { is_sending_key_update = true }
   parser.on("--alpn LIST", "Comma-separated ALPN protocols") { |value| list_of_alpn_protocols = value.split(',') }
-  parser.on("--groups LIST", "Comma-separated groups to send key shares for: X25519, Secp256r1") do |value|
+  parser.on("--groups LIST", "Comma-separated groups (X25519MLKEM768, X25519, Secp256r1); a key share goes only for the first") do |value|
     list_of_groups = value.split(',').map { |name| Beryl::TLS::NamedGroup.parse(name) }
   end
   parser.on("--cipher-suites LIST", "Comma-separated TLS 1.3 suites") do |value|
@@ -79,7 +81,7 @@ connection_count.times do
   tcp_socket = TCPSocket.new(connect_address.empty? ? host : connect_address, port)
   socket = Beryl::TLS::Socket::Client.new(tcp_socket, context, sync_close: true, hostname: host)
   socket.update_keys(request_peer_update: true) if is_sending_key_update
-  socket << "GET " << path << " HTTP/1.1\r\nHost: " << host << "\r\nConnection: close\r\n\r\n"
+  socket << "GET " << path << " HTTP/1.1\r\nHost: " << host << "\r\nUser-Agent: " << user_agent << "\r\nConnection: close\r\n\r\n"
   socket.flush
   STDOUT.print socket.gets_to_end
   STDOUT.puts "negotiated: #{socket.tls_version} #{socket.cipher} #{socket.group} alpn=#{socket.alpn_protocol || "-"} resumed=#{socket.resumed?}"
