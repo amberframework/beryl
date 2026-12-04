@@ -125,8 +125,13 @@ module Beryl::Crypto::V1
         @encoded.dup
       end
 
+      # Returns whether *other* encodes the same key.
       def ==(other : EncapsulationKey) : Bool
         @encoded == other.@encoded
+      end
+
+      def hash(hasher)
+        @encoded.hash(hasher)
       end
 
       # Returns a ciphertext and a 32-byte shared secret, from a message
