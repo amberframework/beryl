@@ -478,7 +478,7 @@ module Beryl::Crypto::V1
         ModuleLatticeKeyEncapsulation768.wipe_coefficients(polynomial_w.to_unsafe, coefficient_count)
       end
 
-      # Overwrites ŝ and z with zeros, through calls the optimizer keeps,
+      # Overwrites ŝ, z and the seed with zeros, through calls the optimizer keeps,
       # so the key decapsulates nothing useful afterward. The encapsulation
       # key, which is public, is kept.
       def wipe : Nil
