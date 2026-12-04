@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- `Beryl::TLS::Socket#close_write` ends this side of a connection and keeps the
+  other open (RFC 8446 §6.1): it sends what was written, then close_notify,
+  then shuts down the write side of the socket below. The peer reads every
+  record and then the end of the stream, and this side goes on reading what
+  the peer still sends, so closing a connection the peer is still writing to
+  no longer turns into a reset that discards records it has not read. A
+  write after it raises `IO::Error`; `#write_closed?` reports it.
+
 ## 0.2.5 (2026-11-28)
 
 MD5 at OpenSSL's speed or better on AMD Zen.
