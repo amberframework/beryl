@@ -103,7 +103,13 @@ module Beryl::TLS
 
     # Returns whether Beryl can run a key exchange on *value*.
     def self.supported_value?(value : UInt16) : Bool
-      value.in?(0x001D_u16, 0x0017_u16, 0x11EC_u16)
+      group = from_value?(value)
+      !group.nil? && group.supported?
+    end
+
+    # Returns whether `KeyExchange.generate` has an exchange for this group.
+    def supported? : Bool
+      in?(X25519MLKEM768, X25519, Secp256r1)
     end
 
     # Returns whether the exchange on this group holds against an attacker

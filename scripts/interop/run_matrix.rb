@@ -502,19 +502,34 @@ Dir.mktmpdir("beryl-interop") do |work|
     chrome_version = run_checked({}, chrome, "--version").strip
     versions_extra << chrome_version
     Dir.mktmpdir("beryl-chrome-profile") do |profile|
+      output = ""
+      has_survivors = false
       pid, port, reader = start_server([beryl_server, "--port", "0", "--certificate-chain", chain.("p256"), "--private-key", key.("p256")],
                                        ready: %r{listening on https://127\.0\.0\.1:(\d+)})
       begin
         output = browser_served_output([chrome, "--headless=new", "--user-data-dir=#{profile}", "--ignore-certificate-errors-spki-list=#{spki_hash}",
                                         "--no-first-run", "--no-default-browser-check", "--disable-extensions", "--disable-background-networking",
-                                        "--disable-component-update", "--disable-sync", "--disable-gpu", "https://localhost:#{port}/"],
+                                        "--disable-component-update", "--disable-sync", "--disable-gpu", "--disable-crash-reporter",
+                                        "--disable-breakpad", "https://localhost:#{port}/"],
                                        reader, /^tls: /)
       ensure
         stop_server(pid)
+        # A helper that left the process group (one that called setsid)
+        # would outlive the kill; any process still naming the profile
+        # fails the cell and is killed before the profile is removed.
+        survivors, = Open3.capture2("pgrep", "-f", "--", "--user-data-dir=#{profile}")
+        unless survivors.strip.empty?
+          system("pkill", "-KILL", "-f", "--", "--user-data-dir=#{profile}")
+          output = "#{output}Chrome processes outlived the cell: #{survivors.split.join(", ")}\n"
+          has_survivors = true
+        end
       end
       # The server logs a request only after a completed handshake on that
       # connection, so its line is the proof of the negotiated group.
-      record.call("#{chrome_version} -> Beryl server", "X25519MLKEM768, headless", output, [/^tls: \S+ TLSv1\.3 \S+ X25519MLKEM768$/])
+      expected = [/^tls: \S+ TLSv1\.3 \S+ X25519MLKEM768$/]
+      # A line that never appears, so the cell fails and names the reason.
+      expected << /no Chrome process outlived the cell/ if has_survivors
+      record.call("#{chrome_version} -> Beryl server", "X25519MLKEM768, headless", output, expected)
       File.write(File.join(work, "chrome-cell.log"), output)
       puts output.lines.grep(/^tls: /).map { |line| "    | #{line}" }.join
     end
@@ -522,9 +537,9 @@ Dir.mktmpdir("beryl-interop") do |work|
 
   # Cloudflare's trace pages, over the internet.
   if options[:cloudflare]
-    { "cloudflare.com" => "cloudflare.com", "pq.cloudflareresearch.com" => "pq.cloudflareresearch.com" }.each do |name, host|
+    %w(cloudflare.com pq.cloudflareresearch.com).each do |host|
       output = client_output([beryl_client, "--host", host, "--port", "443", "--path", "/cdn-cgi/trace", "--user-agent", OUTBOUND_USER_AGENT])
-      record.call("Beryl client -> Cloudflare", "#{name}/cdn-cgi/trace", output, [/^kex=X25519MLKEM768$/, /negotiated: TLSv1\.3 \S+ X25519MLKEM768 /])
+      record.call("Beryl client -> Cloudflare", "#{host}/cdn-cgi/trace", output, [/^kex=X25519MLKEM768$/, /negotiated: TLSv1\.3 \S+ X25519MLKEM768 /])
       puts output.lines.grep(/^(kex|tls|http|sni|negotiated)[=:]/).map { |line| "    | #{line}" }.join
     end
   end

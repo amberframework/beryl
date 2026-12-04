@@ -444,9 +444,16 @@ module Beryl::Crypto::V1
         ModuleLatticeKeyEncapsulation768.wipe_coefficients(polynomial_w.to_unsafe, coefficient_count)
       end
 
-      def finalize
+      # Overwrites ŝ and z with zeros, through calls the optimizer keeps,
+      # so the key decapsulates nothing useful afterward. The encapsulation
+      # key, which is public, is kept.
+      def wipe : Nil
         ModuleLatticeKeyEncapsulation768.wipe_coefficients(@secret_vector.to_unsafe, VECTOR_COEFFICIENT_COUNT)
         SecretWiping.wipe(@implicit_rejection_seed.to_slice)
+      end
+
+      def finalize
+        wipe
       end
     end
   end

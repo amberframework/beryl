@@ -414,7 +414,6 @@
     "ExtraCompressionMethods-TLS12": "Tests TLS 1.2 or older: the runner holds its side below TLS 1.3 for this test (no shim flag says so). Beryl speaks TLS 1.3 only; TLS 1.2 is milestone B6.",
     "FallbackSCSV": "Tests TLS 1.2 or older: the runner holds its side below TLS 1.3 for this test (no shim flag says so). Beryl speaks TLS 1.3 only; TLS 1.2 is milestone B6.",
     "GREASE-Client-TLS12": "Tests TLS 1.2 or older: the runner holds its side below TLS 1.3 for this test (no shim flag says so). Beryl speaks TLS 1.3 only; TLS 1.2 is milestone B6.",
-    "GREASE-Client-TLS13": "Beryl's client sends GREASE in its cipher suites, extensions, supported groups, key shares and versions (RFC 8701), not in signature_algorithms, which the runner also expects.",
     "GREASE-Server-TLS13": "GREASE is optional (RFC 8701 §3, §4). Beryl's client sends it; its server does not.",
     "GarbageCertificate-Client-TLS1": "Tests TLS 1.2 or older: the runner holds its side below TLS 1.3 for this test (no shim flag says so). Beryl speaks TLS 1.3 only; TLS 1.2 is milestone B6.",
     "GarbageCertificate-Client-TLS11": "Tests TLS 1.2 or older: the runner holds its side below TLS 1.3 for this test (no shim flag says so). Beryl speaks TLS 1.3 only; TLS 1.2 is milestone B6.",

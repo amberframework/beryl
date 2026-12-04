@@ -96,8 +96,14 @@ module Beryl::Crypto::V1
         @secret.dup
       end
 
-      def finalize
+      # Overwrites the private key's bytes with zeros, through a call the
+      # optimizer keeps. The key is unusable afterward.
+      def wipe : Nil
         SecretWiping.wipe(@secret)
+      end
+
+      def finalize
+        wipe
       end
     end
 

@@ -133,6 +133,27 @@ private def client_alert_for_server_share(key_exchange : Bytes) : TLS::AlertDesc
   error.alert_description
 end
 
+# The alert the default client raises for a HelloRetryRequest that asks for
+# *group_value*.
+private def client_alert_for_hello_retry_request(group_value : UInt16) : TLS::AlertDescription
+  hello_retry_request = Messages::ServerHello.new(Messages::HELLO_RETRY_REQUEST_RANDOM, Bytes.empty, TLS::CipherSuite::TLS_AES_128_GCM_SHA256.value, [
+    Messages::Extension.new(TLS::ExtensionType::KeyShare.value, ExtensionCodec.encode_selected_group(group_value)),
+    Messages::Extension.new(TLS::ExtensionType::SupportedVersions.value, ExtensionCodec.encode_selected_version(TLS::ProtocolVersion::TLS_1_3)),
+  ]).encode
+  record = Bytes[22, 3, 3, (hello_retry_request.size >> 8).to_u8, (hello_retry_request.size & 0xFF).to_u8] + hello_retry_request
+  client_context = TlsHarness.client_context
+  client_context.is_middlebox_compatible = false
+  error = expect_raises(TLS::Error) do
+    TLS::Socket::Client.new(TlsHarness::ScriptedIO.new(record), client_context, hostname: "localhost")
+  end
+  error.alert_description
+end
+
+# Whether every byte of *bytes* is zero.
+private def all_zero?(bytes : Bytes) : Bool
+  bytes.all?(&.zero?)
+end
+
 # A valid client share: an encapsulation key, then an X25519 key.
 private def valid_client_share : Bytes
   HybridExchange.new(MLKEM768::DecapsulationKey.generate, Beryl::Crypto::V1::X25519::PrivateKey.generate).public_key_bytes
@@ -348,6 +369,129 @@ describe "Beryl::TLS X25519MLKEM768" do
       server_share = HybridExchange.respond(valid_client_share, TLS::HandshakeRandomness.new).server_key_exchange
       server_share[1088, 32].fill(0)
       client_alert_for_server_share(server_share).should eq(TLS::AlertDescription::IllegalParameter)
+    end
+  end
+
+  context "a HelloRetryRequest for a group the client already sent a share for (illegal_parameter)" do
+    it "is refused when it names X25519MLKEM768" do
+      client_alert_for_hello_retry_request(HYBRID.value).should eq(TLS::AlertDescription::IllegalParameter)
+    end
+
+    it "is refused when it names X25519, the second default share" do
+      client_alert_for_hello_retry_request(TLS::NamedGroup::X25519.value).should eq(TLS::AlertDescription::IllegalParameter)
+    end
+  end
+
+  context "wiping private keys" do
+    it "zeroes the X25519 and secp256r1 keys of an exchange" do
+      x25519_key = Beryl::Crypto::V1::X25519::PrivateKey.generate
+      TLS::X25519Exchange.new(x25519_key).wipe
+      all_zero?(x25519_key.to_slice).should be_true
+      p256_key = Beryl::Crypto::V1::P256::PrivateKey.generate
+      TLS::Secp256r1Exchange.new(p256_key).wipe
+      all_zero?(p256_key.to_slice).should be_true
+    end
+
+    it "zeroes the ML-KEM secret vector and implicit-rejection seed and the X25519 key of a hybrid exchange" do
+      decapsulation_key = MLKEM768::DecapsulationKey.generate
+      x25519_key = Beryl::Crypto::V1::X25519::PrivateKey.generate
+      HybridExchange.new(decapsulation_key, x25519_key).wipe
+      expanded = decapsulation_key.to_slice
+      # ByteEncode₁₂(ŝ) is the first 1,152 bytes and z the last 32.
+      all_zero?(expanded[0, 1152]).should be_true
+      all_zero?(expanded[expanded.size - 32, 32]).should be_true
+      all_zero?(x25519_key.to_slice).should be_true
+    end
+
+    it "zeroes the server's ephemeral key once it has answered, for every group" do
+      {HYBRID, TLS::NamedGroup::X25519}.each do |group|
+        randomness = TlsHarness::FixedRandomness.new
+        server_key = Beryl::Crypto::V1::X25519::PrivateKey.generate
+        randomness.list_of_x25519_keys << server_key
+        client = TLS::KeyExchange.generate(group, TLS::HandshakeRandomness.new)
+        TLS::KeyExchange.respond(group, client.public_key_bytes, randomness)
+        all_zero?(server_key.to_slice).should be_true
+      end
+      randomness = TlsHarness::FixedRandomness.new
+      server_p256_key = Beryl::Crypto::V1::P256::PrivateKey.generate
+      randomness.list_of_p256_keys << server_p256_key
+      client = TLS::KeyExchange.generate(TLS::NamedGroup::Secp256r1, TLS::HandshakeRandomness.new)
+      TLS::KeyExchange.respond(TLS::NamedGroup::Secp256r1, client.public_key_bytes, randomness)
+      all_zero?(server_p256_key.to_slice).should be_true
+    end
+
+    it "zeroes the server's ephemeral key when the client's share is refused" do
+      randomness = TlsHarness::FixedRandomness.new
+      server_key = Beryl::Crypto::V1::X25519::PrivateKey.generate
+      randomness.list_of_x25519_keys << server_key
+      share = valid_client_share
+      share[1184, 32].fill(0)
+      expect_raises(TLS::Error) { TLS::KeyExchange.respond(HYBRID, share, randomness) }
+      all_zero?(server_key.to_slice).should be_true
+    end
+
+    it "zeroes both of the client's default exchanges once the handshake has its secret" do
+      randomness = TlsHarness::FixedRandomness.new
+      decapsulation_key = MLKEM768::DecapsulationKey.generate
+      hybrid_x25519_key = Beryl::Crypto::V1::X25519::PrivateKey.generate
+      x25519_key = Beryl::Crypto::V1::X25519::PrivateKey.generate
+      randomness.list_of_mlkem768_keys << decapsulation_key
+      randomness.list_of_x25519_keys << hybrid_x25519_key << x25519_key
+      client_context = TlsHarness.client_context
+      client_context.randomness = randomness
+      run_handshake(TlsHarness.server_context, client_context).client_group.should eq(HYBRID)
+      all_zero?(decapsulation_key.to_slice[0, 1152]).should be_true
+      all_zero?(hybrid_x25519_key.to_slice).should be_true
+      all_zero?(x25519_key.to_slice).should be_true
+    end
+
+    it "zeroes the first shares' keys when a HelloRetryRequest replaces them" do
+      randomness = TlsHarness::FixedRandomness.new
+      decapsulation_key = MLKEM768::DecapsulationKey.generate
+      hybrid_x25519_key = Beryl::Crypto::V1::X25519::PrivateKey.generate
+      randomness.list_of_mlkem768_keys << decapsulation_key
+      randomness.list_of_x25519_keys << hybrid_x25519_key
+      client_context = TlsHarness.client_context
+      client_context.randomness = randomness
+      client_context.list_of_key_share_groups = [HYBRID]
+      server_context = TlsHarness.server_context
+      server_context.list_of_groups = [TLS::NamedGroup::Secp256r1]
+      result = run_handshake(server_context, client_context)
+      result.client_group.should eq(TLS::NamedGroup::Secp256r1)
+      result.client_hello_count.should eq(2)
+      all_zero?(decapsulation_key.to_slice[0, 1152]).should be_true
+      all_zero?(hybrid_x25519_key.to_slice).should be_true
+    end
+  end
+
+  context "GREASE" do
+    it "leads signature_algorithms and signature_algorithms_cert with one GREASE value (RFC 8701 §2)" do
+      hello = default_client_hello
+      list_of_schemes = ExtensionCodec.decode_u16_list(hello.extension(TLS::ExtensionType::SignatureAlgorithms) || fail "no signature_algorithms")
+      list_of_certificate_schemes = ExtensionCodec.decode_u16_list(hello.extension(TLS::ExtensionType::SignatureAlgorithmsCert) || fail "no signature_algorithms_cert")
+      (list_of_schemes[0] & 0x0F0F).should eq(0x0A0A)
+      list_of_certificate_schemes[0].should eq(list_of_schemes[0])
+      list_of_schemes[1..].none? { |value| value & 0x0F0F == 0x0A0A }.should be_true
+    end
+
+    it "leaves signature_algorithms without GREASE when GREASE is off" do
+      client_context = TlsHarness.client_context
+      client_context.is_sending_grease = false
+      hello = default_client_hello(client_context)
+      list_of_schemes = ExtensionCodec.decode_u16_list(hello.extension(TLS::ExtensionType::SignatureAlgorithms) || fail "no signature_algorithms")
+      list_of_schemes.should eq(client_context.list_of_signature_schemes.map(&.value))
+    end
+  end
+
+  context "supported groups" do
+    it "lists exactly the groups KeyExchange.generate has an exchange for" do
+      TLS::NamedGroup.values.select(&.supported?).should eq([TLS::NamedGroup::Secp256r1, TLS::NamedGroup::X25519, HYBRID])
+      TLS::NamedGroup.values.select(&.supported?).each do |group|
+        TLS::NamedGroup.supported_value?(group.value).should be_true
+        TLS::KeyExchange.generate(group, TLS::HandshakeRandomness.new).group.should eq(group)
+      end
+      TLS::NamedGroup.supported_value?(TLS::NamedGroup::Secp384r1.value).should be_false
+      TLS::NamedGroup.supported_value?(0x0A0A_u16).should be_false
     end
   end
 

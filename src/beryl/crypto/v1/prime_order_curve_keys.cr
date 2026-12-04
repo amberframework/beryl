@@ -208,8 +208,14 @@ module Beryl::Crypto::V1
           @scalar.dup
         end
 
-        def finalize
+        # Overwrites the scalar with zeros, through a call the optimizer
+        # keeps. The key is unusable afterward.
+        def wipe : Nil
           SecretWiping.wipe(@scalar)
+        end
+
+        def finalize
+          wipe
         end
       end
     {% end %}
