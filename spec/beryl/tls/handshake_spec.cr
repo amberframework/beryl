@@ -343,6 +343,55 @@ describe "Beryl::TLS handshakes over a socket pair" do
       end
     end
 
+    describe "#close_write" do
+      it "sends the end of the stream and keeps reading what the peer still sends" do
+        TlsHarness.connect(TlsHarness.server_context, TlsHarness.client_context) do |client_result, server_result|
+          client, server = expect_connected(client_result, server_result)
+          server.print "last words"
+          server.close_write
+          server.write_closed?.should be_true
+          server.closed?.should be_false
+
+          # The peer reads every record, then the end of the stream, and
+          # its own writes still reach this side.
+          client.gets_to_end.should eq("last words")
+          client.print "late frame from the client"
+          client.close
+          server.gets_to_end.should eq("late frame from the client")
+          server.close
+          server.closed?.should be_true
+        end
+      end
+
+      it "refuses writes after it and does nothing when called again" do
+        TlsHarness.connect(TlsHarness.server_context, TlsHarness.client_context) do |client_result, server_result|
+          client, server = expect_connected(client_result, server_result)
+          server.close_write
+          server.close_write
+          expect_raises(IO::Error, "the write side was closed") { server.print "x" }
+          expect_raises(IO::Error, "the write side was closed") { server.write(Bytes.new(20_000)) }
+          client.gets_to_end.should eq("")
+          client.close
+          server.close
+        end
+      end
+
+      it "sends what was buffered before the end of the stream" do
+        TlsHarness.connect(TlsHarness.server_context, TlsHarness.client_context) do |client_result, server_result|
+          client, server = expect_connected(client_result, server_result)
+          body = "a" * 100_000
+          spawn(name: "close_write spec writer") do
+            server.print body
+            server.close_write
+          end
+          client.gets_to_end.should eq(body)
+          client.close
+          server.gets_to_end.should eq("")
+          server.close
+        end
+      end
+    end
+
     it "answers closed? after close, closes once, and refuses IO after it as a closed stream" do
       TlsHarness.connect(TlsHarness.server_context, TlsHarness.client_context) do |client_result, server_result|
         client, server = expect_connected(client_result, server_result)
