@@ -2,6 +2,49 @@
 
 ## Unreleased
 
+- ML-KEM-768 (FIPS 203), `Beryl::Crypto::V1::MLKEM768`: key generation from
+  random or given seeds, encapsulation, and decapsulation with implicit
+  rejection; `DecapsulationKey#seed` (d ‖ z) and `Encapsulation#wipe`; the
+  1,184-byte encapsulation key with the modulus check of §7.2
+  and the 2,400-byte decapsulation key with the hash check of §7.3. Pure
+  Crystal on the design of Go's `crypto/internal/fips140/mlkem`: Barrett
+  reduction and masks, compression without division, a constant-time
+  ciphertext comparison and secret selection, intermediate secrets wiped.
+  Every ML-KEM-768 case of NIST ACVP (keyGen, encapsulation, decapsulation,
+  both key checks: 80) and Wycheproof (575) passes; 100,000 differential
+  cases against OpenSSL 4.1.0 (byte-identical keys from the same seed,
+  encapsulation each way, implicit rejection) show 0 mismatches; dudect,
+  Valgrind and the compiled-code check cover decapsulation and key
+  generation ([docs/crypto/key-encapsulation.md](docs/crypto/key-encapsulation.md)).
+- SHA3-256, SHA3-512, SHAKE128 and SHAKE256 (FIPS 202): `V1::SHA3_256` and
+  `V1::SHA3_512` are `::Digest` subclasses; `V1::SHAKE128` and
+  `V1::SHAKE256` absorb with `update` and read any number of bytes with
+  successive `squeeze` calls (`AbsorbAfterSqueeze` once output has been
+  read). One Keccak-f[1600] permutation on 64-bit lanes. Every NIST CAVP
+  SHA-3 and SHAKE byte-oriented case passes (3,992, with Monte Carlo and
+  variable output), and 100,000 differential cases per function against
+  OpenSSL 4.1.0 show 0 mismatches.
+
+- TLS: `X25519MLKEM768` (codepoint 0x11EC, draft-ietf-tls-ecdhe-mlkem), the
+  hybrid of ML-KEM-768 and X25519, is Beryl's first group. The defaults are
+  now `[X25519MLKEM768, X25519, Secp256r1]`, and the client's first
+  ClientHello carries shares for `X25519MLKEM768` and `X25519`, so a server
+  without ML-KEM still picks X25519 in one round trip. A server takes
+  `X25519MLKEM768` whenever it is the first of its groups the client lists,
+  asking with a HelloRetryRequest when the client sent no share for it.
+  Malformed hybrid shares end the handshake with `illegal_parameter`.
+  `KeyExchange.respond` gives the server its share and the secret from the
+  client's share, for every group. Interop with OpenSSL 4.1.0, curl, Go
+  1.27.4, headless Chrome and Cloudflare; `bench/handshake_groups.cr` times
+  handshakes by group.
+- TLS: ephemeral private keys are wiped as soon as the shared secret exists,
+  not left to the garbage collector. `KeyExchange#wipe`, and `wipe` on
+  `X25519::PrivateKey`, the P-256 `PrivateKey` and
+  `MLKEM768::DecapsulationKey`, zero the secret parts through calls the
+  optimizer keeps.
+- TLS: the client's GREASE now covers signature_algorithms and
+  signature_algorithms_cert as well (RFC 8701 §2), and BoGo's
+  `GREASE-Client-TLS13` runs and passes.
 - `Certificates::Certificate.new` gives an out-of-range explicit version its
   own reason, "a certificate version other than v1, v2 or v3"; "an explicit
   version 1" is kept for an explicit v1. The specs also cover a version

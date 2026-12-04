@@ -56,6 +56,7 @@ module Beryl::TLS
     # it ends, and on failure the ones it would have handed on too.
     def complete(offer : Offer) : HandshakeOutcome
       offer.session_ticket.try { |ticket| @secrets.held(ticket.resumption_pre_shared_key) }
+      offer.list_of_key_exchanges.each { |exchange| @secrets.held(exchange) }
       outcome = run_handshake(offer)
       @secrets.complete
       outcome
@@ -83,6 +84,8 @@ module Beryl::TLS
       key_exchange = offer.list_of_key_exchanges.find { |exchange| exchange.group.value == key_share.group_value }
       raise Error.new("the server's key share is for a group the client sent no share for", AlertDescription::IllegalParameter) unless key_exchange
       shared_secret = @secrets.held(key_exchange.shared_secret(key_share.key_exchange))
+      # The private keys are done with once the shared secret exists.
+      offer.list_of_key_exchanges.each(&.wipe)
 
       pre_shared_key = nil
       session_ticket = offer.session_ticket
@@ -359,7 +362,13 @@ module Beryl::TLS
       @transcript.replace_with_message_hash(hash)
       @transcript.add(message)
 
-      list_of_key_exchanges = selected_group ? [KeyExchange.generate(NamedGroup.new(selected_group), @randomness)] : offer.list_of_key_exchanges
+      list_of_key_exchanges = if selected_group
+                                # The first shares are not used again.
+                                offer.list_of_key_exchanges.each(&.wipe)
+                                [@secrets.held(KeyExchange.generate(NamedGroup.new(selected_group), @randomness))]
+                              else
+                                offer.list_of_key_exchanges
+                              end
       session_ticket = offer.session_ticket
       session_ticket = nil if session_ticket && session_ticket.cipher_suite.hash_algorithm != hash
 
@@ -413,6 +422,9 @@ module Beryl::TLS
       list_of_groups.unshift(grease[2]) if grease
       list_of_extensions << Messages::Extension.new(ExtensionType::SupportedGroups.value, ExtensionCodec.encode_u16_list(list_of_groups))
       list_of_schemes = @context.list_of_signature_schemes.map(&.value)
+      # RFC 8701 §2 reserves GREASE values for signature_algorithms too; the
+      # same value leads signature_algorithms_cert, which copies this list.
+      list_of_schemes.unshift(grease[5]) if grease
       list_of_extensions << Messages::Extension.new(ExtensionType::SignatureAlgorithms.value, ExtensionCodec.encode_u16_list(list_of_schemes))
       list_of_certificate_schemes = list_of_schemes + [SignatureScheme::RsaPkcs1Sha256, SignatureScheme::RsaPkcs1Sha384, SignatureScheme::RsaPkcs1Sha512].map(&.value)
       list_of_extensions << Messages::Extension.new(ExtensionType::SignatureAlgorithmsCert.value, ExtensionCodec.encode_u16_list(list_of_certificate_schemes))
@@ -472,7 +484,7 @@ module Beryl::TLS
       message
     end
 
-    # Five distinct GREASE values (RFC 8701 §2): 0x?A?A with a random
+    # Six distinct GREASE values (RFC 8701 §2): 0x?A?A with a random
     # nibble.
     private def grease_values : Array(UInt16)
       list_of_values = [] of UInt16
@@ -481,9 +493,9 @@ module Beryl::TLS
         nibble = (byte & 0x0F).to_u16
         value = (nibble << 12) | 0x0A00_u16 | (nibble << 4) | 0x000A_u16
         list_of_values << value unless list_of_values.includes?(value)
-        break if list_of_values.size == 5
+        break if list_of_values.size == 6
       end
-      while list_of_values.size < 5
+      while list_of_values.size < 6
         candidate = ((list_of_values.size.to_u16 + 1) * 0x1010_u16) | 0x0A0A_u16
         list_of_values << candidate unless list_of_values.includes?(candidate)
       end
