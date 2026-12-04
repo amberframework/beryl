@@ -45,6 +45,7 @@ jobs:
           crystal build --no-codegen bench/public_key_against_libcrypto.cr
           crystal build --no-codegen bench/certificates_against_libcrypto.cr
           crystal build --no-codegen bench/handshake_groups.cr
+          crystal build --no-codegen bench/kem_against_libcrypto.cr
       - name: Type-check the certificate differential and the DER fuzzer
         run: |
           crystal build --no-codegen spec/differential/libcrypto_certificate_differential.cr
@@ -151,13 +152,14 @@ jobs:
       # Built first, then run pinned to one processor so the measurements are
       # not moved between cores. Each check is decided by two runs out of
       # three (spec/support/timing_leak_measurement.cr).
-      - name: "Timing: HMAC, the ciphers and the curve operations take the same time whatever the secret"
+      - name: "Timing: HMAC, the ciphers, the curve operations and ML-KEM-768 take the same time whatever the secret"
         run: |
-          crystal build --release spec/constant_time/hmac_timing_spec.cr spec/constant_time/cipher_timing_spec.cr spec/constant_time/public_key_timing_spec.cr -o constant_time_specs
+          crystal build --release spec/constant_time/hmac_timing_spec.cr spec/constant_time/cipher_timing_spec.cr spec/constant_time/public_key_timing_spec.cr spec/constant_time/kem_timing_spec.cr -o constant_time_specs
           taskset -c 1 ./constant_time_specs --tag constant_time
         env:
           BERYL_CONSTANT_TIME_MEASUREMENTS: "1000000"
           BERYL_PUBLIC_KEY_CONSTANT_TIME_MEASUREMENTS: "100000"
+          BERYL_KEM_CONSTANT_TIME_MEASUREMENTS: "100000"
 
   aarch64:
     name: Linux on AArch64 (hash and cipher instructions found at run time)
@@ -354,6 +356,37 @@ jobs:
         run: crystal build --release spec/differential/libcrypto_curve_differential_spec.cr -o curve_differential_spec
       - name: Run the differential (X25519 1,000,000 cases, the others 200,000, every Wycheproof case)
         run: ./curve_differential_spec --tag differential -e "curve "
+
+  kem-differential:
+    name: Differential against libcrypto 4.1.0, SHA-3, SHAKE and ML-KEM-768 (${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Refresh the package index (the runner image's can point at removed packages)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -q
+      - uses: crystal-lang/install-crystal@d8ef131ecec0352ce0e39b81b0a6d95def58fe2f # v1
+        with:
+          crystal: 1.21.0
+      - name: Install dependencies
+        run: shards install --frozen --skip-postinstall --skip-executables
+      # The runner's own libcrypto (OpenSSL 3.0) has no ML-KEM; the pinned
+      # OpenSSL 4.1.0 of the interop job is built and linked instead.
+      - name: Build OpenSSL 4.1.0 (scripts/interop/TOOLS.md, checked by sha256)
+        run: ruby scripts/interop/install_tools.rb "$RUNNER_TEMP/interop-tools" --only openssl
+      - name: Build the differential against it
+        run: crystal build --release spec/differential/libcrypto_kem_differential_spec.cr -o kem_differential_spec
+        env:
+          PKG_CONFIG_PATH: ${{ runner.temp }}/interop-tools/openssl/lib/pkgconfig
+      - name: Run the differential (100,000 cases each for SHA3-256, SHA3-512, SHAKE128, SHAKE256 and ML-KEM-768)
+        run: ./kem_differential_spec --tag differential -e "kem "
+        env:
+          LD_LIBRARY_PATH: ${{ runner.temp }}/interop-tools/openssl/lib
 
   certificates:
     name: Certificates against libcrypto, and the DER fuzzer

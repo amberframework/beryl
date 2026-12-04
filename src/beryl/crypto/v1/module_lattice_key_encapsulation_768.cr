@@ -3,6 +3,7 @@ require "../error"
 require "../secret_wiping"
 require "../constant_time_selection"
 require "../data_independent_timing"
+require "../declassification"
 require "./module_lattice_key_encapsulation_768/polynomial_ring"
 require "./module_lattice_key_encapsulation_768/hash_functions"
 
@@ -259,13 +260,26 @@ module Beryl::Crypto::V1
       end
 
       private def self.generate_from_seed(d : Bytes, z : Bytes) : self
-        coefficient_count = Ring::COEFFICIENT_COUNT
         # (ρ, σ) = G(d ‖ k)
         derived = StaticArray(UInt8, 64).new(0_u8)
         parameter = StaticArray[VECTOR_LENGTH.to_u8]
         HashFunctions.hash_g(derived.to_slice, d, parameter.to_slice)
-        rho = derived.to_slice[0, SEED_SIZE]
-        sigma = derived.to_slice[SEED_SIZE, SEED_SIZE]
+        # ρ is published in the encapsulation key, and the matrix sampler
+        # branches on it, as FIPS 203 allows for public data.
+        rho = Declassification.reveal(derived.to_slice[0, SEED_SIZE])
+        key = generate_from_expanded_seeds(rho, derived.to_slice[SEED_SIZE, SEED_SIZE], z)
+        SecretWiping.wipe(derived.to_slice)
+        key
+      end
+
+      # :nodoc:
+      #
+      # K-PKE.KeyGen from ρ and σ (FIPS 203 Algorithm 13, steps 3 to 21),
+      # with z: the part of key generation that runs on secrets. The timing
+      # check calls it directly, holding the public ρ fixed, since the
+      # matrix sampler may take a time that depends on ρ.
+      def self.generate_from_expanded_seeds(rho : Bytes, sigma : Bytes, z : Bytes) : self
+        coefficient_count = Ring::COEFFICIENT_COUNT
 
         matrix = StaticArray(UInt16, 2304).new(0_u16)
         VECTOR_LENGTH.times do |row|
@@ -301,10 +315,11 @@ module Beryl::Crypto::V1
         end
         rho.copy_to(encoded[ENCODED_VECTOR_BYTESIZE, SEED_SIZE])
 
+        # t̂ ‖ ρ is the public key, handed out from here on.
+        Declassification.reveal(encoded)
         encapsulation_key = EncapsulationKey.new(encoded: encoded, public_vector: public_vector.to_unsafe, matrix: matrix.to_unsafe)
         key = new(secret_vector: secret_vector.to_unsafe, implicit_rejection_seed: z, encapsulation_key: encapsulation_key)
 
-        SecretWiping.wipe(derived.to_slice)
         ModuleLatticeKeyEncapsulation768.wipe_coefficients(secret_vector.to_unsafe, VECTOR_COEFFICIENT_COUNT)
         ModuleLatticeKeyEncapsulation768.wipe_coefficients(error_vector.to_unsafe, VECTOR_COEFFICIENT_COUNT)
         key

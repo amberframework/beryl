@@ -58,12 +58,17 @@ ANALYZED_FUNCTION = /Beryl::Crypto|SecretFlowProbe|Crypto::Subtle/.freeze
 
 # Functions whose every pointer argument leads to secret memory: the cipher
 # and authenticator cores, which work on keys, round keys, accumulators and
-# message blocks handed to them as bare pointers.
+# message blocks handed to them as bare pointers; the Keccak permutation,
+# which works on the 25 lanes of a sponge that may have absorbed a key; and
+# ML-KEM's polynomial arithmetic, which works on secret coefficients through
+# pointers (all of it but the matrix sampler, which runs on the public seed
+# rho, and the modulus check of a public encapsulation key).
 SECRET_BUFFER_FUNCTION = /BitslicedAdvancedEncryptionStandard::|ChaCha20StreamCipher::|Poly1305OneTimeAuthenticator::|
                           GaloisHash::|CipherBlockChaining::|ChaCha20Poly1305Construction::|
                           GaloisCounterModeWithProcessorInstructions::|ChaCha20WithVectorInstructions::|
                           Poly1305WithWideMultiplication::|CipherBlockChainingWithProcessorInstructions::|
-                          MontgomeryArithmetic::/x.freeze
+                          MontgomeryArithmetic::|KeccakPermutation::|
+                          ModuleLatticeKeyEncapsulation768::PolynomialRing::(?!sample_ntt|decode_12_below_modulus)/x.freeze
 
 # Methods of the cipher objects. A cipher object keeps integers that are
 # public (a round count, a tag size) beside buffers that are secret (a key,
@@ -88,10 +93,13 @@ PUBLIC_ARGUMENT = /\A%(?:exponent|count|start|bytesize)\z/.freeze
 # Functions written for public data: the signature encoder, whose input is
 # a signature about to be returned, and the curve additions and the batch
 # conversion to affine coordinates that build the precomputed tables and
-# verify signatures. They may branch on what they are given, so a secret
-# must not reach one unless it went through Declassification.reveal first;
-# the check reports it when one does.
-PUBLIC_DATA_FUNCTION = /EllipticCurveSignatureEncoding::|::Arithmetic::(?:Point\#add_public|Point\#add_affine_public|to_affine_together)</.freeze
+# verify signatures; and ML-KEM's matrix sampler, which reads the seed rho
+# that the encapsulation key publishes, and its modulus check. They may
+# branch on what they are given, so a secret must not reach one unless it
+# went through Declassification.reveal first; the check reports it when one
+# does.
+PUBLIC_DATA_FUNCTION = /EllipticCurveSignatureEncoding::|::Arithmetic::(?:Point\#add_public|Point\#add_affine_public|to_affine_together)<|
+                        ModuleLatticeKeyEncapsulation768::PolynomialRing::(?:sample_ntt|decode_12_below_modulus)/x.freeze
 
 # The one place a verdict computed from secrets may decide what happens
 # next (src/beryl/crypto/declassification.cr). Its result is public.
