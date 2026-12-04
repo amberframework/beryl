@@ -97,7 +97,8 @@ module Beryl::Crypto::V1
       end
 
       # Overwrites the private key's bytes with zeros, through a call the
-      # optimizer keeps. The key is unusable afterward.
+      # optimizer keeps. The key then holds a zero scalar anyone can compute,
+      # so callers drop it after wiping it.
       def wipe : Nil
         SecretWiping.wipe(@secret)
       end

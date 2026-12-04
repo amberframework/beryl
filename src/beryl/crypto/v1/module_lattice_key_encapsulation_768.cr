@@ -479,12 +479,14 @@ module Beryl::Crypto::V1
       end
 
       # Overwrites ŝ, z and the seed with zeros, through calls the optimizer keeps,
-      # so the key decapsulates nothing useful afterward. The encapsulation
-      # key, which is public, is kept.
+      # so the key holds no secret afterward and `#seed` returns nil. A wiped key
+      # still runs, on zero values anyone can compute, so callers drop it after
+      # wiping it. The encapsulation key, which is public, is kept.
       def wipe : Nil
         ModuleLatticeKeyEncapsulation768.wipe_coefficients(@secret_vector.to_unsafe, VECTOR_COEFFICIENT_COUNT)
         SecretWiping.wipe(@implicit_rejection_seed.to_slice)
         SecretWiping.wipe(@seed.to_slice)
+        @has_seed = false
       end
 
       def finalize

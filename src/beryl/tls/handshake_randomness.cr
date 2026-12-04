@@ -86,7 +86,8 @@ module Beryl::TLS
     abstract def shared_secret(peer_key_exchange : Bytes) : Bytes
 
     # Overwrites the private keys with zeros. Calling it again does
-    # nothing more; the exchange is unusable afterward.
+    # nothing more; the exchange then holds only values anyone can compute,
+    # so it is dropped after wiping.
     abstract def wipe : Nil
   end
 
