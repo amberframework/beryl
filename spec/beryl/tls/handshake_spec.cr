@@ -78,6 +78,31 @@ private class RecordingIO < IO
   end
 end
 
+# Wraps an IO and keeps each write it is given, as one entry per write.
+private class WriteCountingIO < IO
+  getter list_of_writes = [] of Bytes
+
+  def initialize(@io : IO)
+  end
+
+  def read(slice : Bytes) : Int32
+    @io.read(slice)
+  end
+
+  def write(slice : Bytes) : Nil
+    @list_of_writes << slice.dup
+    @io.write(slice)
+  end
+
+  def flush : Nil
+    @io.flush
+  end
+
+  def close : Nil
+    @io.close
+  end
+end
+
 # The content type of each record in *bytes*.
 private def list_of_record_types(bytes : Bytes) : Array(UInt8)
   list = [] of UInt8
@@ -192,6 +217,38 @@ describe "Beryl::TLS handshakes over a socket pair" do
         client_result.as(TLS::Error).alert_description.should eq(TLS::AlertDescription::BadCertificate)
         server_result.as(TLS::PeerAlert).alert_description.should eq(TLS::AlertDescription::BadCertificate)
       end
+    end
+
+    it "writes each flight, and each flushed reply, to the socket in one write" do
+      client_io, server_io = UNIXSocket.pair
+      server_writes = WriteCountingIO.new(server_io)
+      client_writes = WriteCountingIO.new(client_io)
+      server_channel = Channel(TLS::Socket::Server | Exception).new(1)
+      spawn do
+        server_channel.send(TLS::Socket::Server.new(server_writes, TlsHarness.server_context, sync_close: true))
+      rescue error
+        server_channel.send(error)
+      end
+      client = TLS::Socket::Client.new(client_writes, TlsHarness.client_context, sync_close: true, hostname: "localhost")
+      server_result = server_channel.receive
+      raise server_result if server_result.is_a?(Exception)
+      server = server_result
+      # The flight is sent and the ClientHello read: no buffer is kept for them.
+      server.buffer_bytesizes.values.all?(0).should be_true
+      exchange_data(client, server)
+
+      list_of_server_writes = server_writes.list_of_writes.map { |bytes| list_of_record_types(bytes) }
+      # ServerHello, the compatibility change_cipher_spec and the protected
+      # EncryptedExtensions, Certificate, CertificateVerify and Finished;
+      # then the session tickets; then the reply.
+      list_of_server_writes.size.should eq(3)
+      list_of_server_writes[0].should eq([22_u8, 20_u8, 23_u8, 23_u8, 23_u8, 23_u8])
+      list_of_server_writes[1].all?(23_u8).should be_true
+      list_of_server_writes[2].should eq([23_u8])
+      # ClientHello; then change_cipher_spec and Finished; then the request.
+      client_writes.list_of_writes.map { |bytes| list_of_record_types(bytes) }.should eq([[22_u8], [20_u8, 23_u8], [23_u8]])
+      client.close
+      server.close
     end
 
     it "sends its compatibility change_cipher_spec before an alert it raises while reading the server's flight" do

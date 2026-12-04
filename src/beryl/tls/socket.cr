@@ -1,6 +1,7 @@
 require "socket"
 require "./client_handshake"
 require "./server_handshake"
+require "./fiber_stack_pages"
 
 module Beryl::TLS
   # A TLS 1.3 connection over another IO, shaped like
@@ -134,8 +135,12 @@ module Beryl::TLS
       outcome = handshake_outcome
       @write_mutex.synchronize do
         check_write_open
+        # After a failure the keys are wiped and nothing more is sent (§6.2).
+        raise ConnectionClosed.new("the connection failed earlier", AlertDescription::InternalError) if @has_failed
         request = request_peer_update ? KeyUpdateRequest::UpdateRequested : KeyUpdateRequest::UpdateNotRequested
-        send_key_update(outcome, request)
+        # A KeyUpdate that does not reach the peer leaves the ends on
+        # different keys: the connection fails with it.
+        with_alert_on_failure { send_key_update(outcome, request) }
         @is_key_update_owed = false
       end
     end
@@ -356,7 +361,7 @@ module Beryl::TLS
     end
 
     def unbuffered_flush : Nil
-      @write_mutex.synchronize { @io.flush }
+      @write_mutex.synchronize { @record_layer.flush }
     end
 
     # Whether `close` has been called. Reads and writes after it raise
@@ -397,6 +402,9 @@ module Beryl::TLS
         end
         raise ConnectionClosed.new("the handshake failed earlier", AlertDescription::InternalError) if @has_failed
         outcome = with_handshake_deadline { with_alert_on_failure { run_handshake } }
+        # The flight and the ClientHello are sent and read: an idle connection
+        # keeps no buffer sized for them.
+        @record_layer.release_idle_buffers
         @record_layer.largest_outgoing_fragment_bytesize = Math.min(RecordLayer::LARGEST_FRAGMENT_BYTESIZE, (outcome.peer_record_size_limit || 16_385) - 1)
         # Both ends sent record_size_limit, so this end's own limit now holds
         # for what it reads (RFC 8449 §4).
@@ -525,39 +533,57 @@ module Beryl::TLS
     end
 
     # Bounds the whole handshake by `Limits#handshake_timeout` when the
-    # IO below is a socket: a watchdog fiber closes the socket at the
-    # deadline, so a peer that trickles bytes or stops reading cannot hold
-    # the connection open.
-    private def with_handshake_deadline(&)
+    # IO below is a socket, so a peer that trickles bytes or stops reading
+    # cannot hold the connection open: at the deadline the socket is
+    # closed.
+    #
+    # Over a socket the handshake runs in a fiber of its own while this
+    # fiber waits on the deadline. Its key exchange and signature use far
+    # more stack than serving the connection does, and a fiber's stack
+    # pages stay resident for as long as the fiber lives; run here, they
+    # would stay with every idle connection. The handshake fiber gives
+    # those pages back to the kernel (`FiberStackPages`) and ends, and its
+    # stack goes back to the pool for the next fiber.
+    private def with_handshake_deadline(&block : -> HandshakeOutcome) : HandshakeOutcome
       io = @io
-      unless io.is_a?(::Socket)
-        return yield
+      return block.call unless io.is_a?(::Socket)
+      finished = Channel(HandshakeOutcome | Exception).new(1)
+      spawn(name: "beryl-handshake") do
+        result = ConnectionClosed.new("the handshake fiber ended without a result", AlertDescription::InternalError).as(HandshakeOutcome | Exception)
+        begin
+          result = block.call
+        rescue error
+          result = error
+        ensure
+          # The stack goes back to the pool for the next fiber: its deep
+          # pages go back to the kernel first (Linux).
+          FiberStackPages.release_below_current_frame
+          finished.send(result)
+        end
       end
-      done = Channel(Nil).new(1)
-      has_timed_out = false
       timeout = @limits.handshake_timeout
-      spawn do
-        select
-        when done.receive
-        when timeout(timeout)
-          has_timed_out = true
-          begin
-            io.close
-          rescue IO::Error
-          end
+      result = select
+      when value = finished.receive
+        value
+      when timeout(timeout)
+        begin
+          io.close
+        rescue IO::Error
         end
-      end
-      begin
-        yield
-      rescue error : IO::Error
-        if has_timed_out
-          @has_failed = true
-          raise HandshakeTimeout.new("the handshake took longer than #{timeout}", AlertDescription::InternalError)
+        # The handshake fails on the closed socket; its failure is the
+        # deadline's, whatever it reports. A handshake that finished as the
+        # deadline fired is refused too, and its secrets wiped.
+        late = finished.receive
+        @has_failed = true
+        if late.is_a?(HandshakeOutcome)
+          {late.client_application_traffic_secret, late.server_application_traffic_secret,
+           late.exporter_master_secret, late.resumption_master_secret}.each { |secret| Crypto::SecretWiping.wipe(secret) }
         end
-        raise error
-      ensure
-        done.send(nil) unless has_timed_out
+        @write_mutex.synchronize { wipe_secrets }
+        raise HandshakeTimeout.new("the handshake took longer than #{timeout}", AlertDescription::InternalError)
       end
+      raise result if result.is_a?(Exception)
+      result
     end
 
     # The client end. The handshake runs in the constructor.
@@ -621,7 +647,7 @@ module Beryl::TLS
         @client_application_secret = next_secret(outcome.cipher_suite.hash_algorithm, @client_application_secret)
         replace_write_protection(RecordProtection.new(outcome.cipher_suite, @client_application_secret))
         @sent_key_update_count += 1
-        @io.flush
+        @record_layer.flush
       end
 
       private def wipe_traffic_secrets : Nil
@@ -735,7 +761,7 @@ module Beryl::TLS
         @server_application_secret = next_secret(outcome.cipher_suite.hash_algorithm, @server_application_secret)
         replace_write_protection(RecordProtection.new(outcome.cipher_suite, @server_application_secret))
         @sent_key_update_count += 1
-        @io.flush
+        @record_layer.flush
       end
 
       private def wipe_traffic_secrets : Nil
