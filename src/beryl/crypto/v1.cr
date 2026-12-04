@@ -3,6 +3,10 @@ require "./v1/secure_hash_with_256_bit_digest"
 require "./v1/secure_hash_with_384_bit_digest"
 require "./v1/secure_hash_with_512_bit_digest"
 require "./v1/secure_hash_with_512_bit_state_and_256_bit_digest"
+require "./v1/secure_hash3_with_256_bit_digest"
+require "./v1/secure_hash3_with_512_bit_digest"
+require "./v1/extendable_output_function_with_128_bit_security"
+require "./v1/extendable_output_function_with_256_bit_security"
 require "./v1/hash_based_message_authentication_code"
 require "./v1/hash_based_key_derivation_function"
 require "./v1/authenticated_encryption_with_chacha20_and_poly1305"
@@ -24,6 +28,10 @@ require "./v1/rivest_shamir_adleman"
 # | `SHA384` | `SecureHashWith384BitDigest` | FIPS 180-4 |
 # | `SHA512` | `SecureHashWith512BitDigest` | FIPS 180-4 |
 # | `SHA512_256` | `SecureHashWith512BitStateAnd256BitDigest` | FIPS 180-4 |
+# | `SHA3_256` | `SecureHash3With256BitDigest` | FIPS 202 |
+# | `SHA3_512` | `SecureHash3With512BitDigest` | FIPS 202 |
+# | `SHAKE128` | `ExtendableOutputFunctionWith128BitSecurity` | FIPS 202 |
+# | `SHAKE256` | `ExtendableOutputFunctionWith256BitSecurity` | FIPS 202 |
 # | `HMAC(D)` | `HashBasedMessageAuthenticationCode(D)` | RFC 2104 |
 # | `HKDF(D)` | `HashBasedKeyDerivationFunction(D)` | RFC 5869 |
 # | `XChaCha20Poly1305` | `AuthenticatedEncryptionWithExtendedNonceChaCha20AndPoly1305` | draft-irtf-cfrg-xchacha-03 |
