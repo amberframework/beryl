@@ -79,6 +79,9 @@ module BerylBogoShim
     property trust_certificate_path : String? = nil
     property? is_verifying_peer = false
     property? is_requiring_any_client_certificate = false
+    # Whether a client sends GREASE values (`-enable-grease`); off, as in
+    # BoringSSL's shim, so the runner's exact key share checks hold.
+    property? is_sending_grease = false
     property? is_expecting_verify_result = false
     property resume_count = 0
     property minimum_version = 0
@@ -155,14 +158,15 @@ module BerylBogoShim
       next if NEUTRAL_FLAGS.includes?(name)
 
       case name
-      when "-port"        then configuration.port = list_of_arguments[index].to_i; index += 1
-      when "-shim-id"     then configuration.shim_id = list_of_arguments[index].to_u64; index += 1
-      when "-ipv6"        then configuration.is_ipv6 = true
-      when "-server"      then configuration.is_server = true
-      when "-cert-file"   then configuration.certificate_path = list_of_arguments[index]; index += 1
-      when "-key-file"    then configuration.key_path = list_of_arguments[index]; index += 1
-      when "-trust-cert"  then configuration.trust_certificate_path = list_of_arguments[index]; index += 1
-      when "-verify-peer" then configuration.is_verifying_peer = true
+      when "-port"          then configuration.port = list_of_arguments[index].to_i; index += 1
+      when "-shim-id"       then configuration.shim_id = list_of_arguments[index].to_u64; index += 1
+      when "-ipv6"          then configuration.is_ipv6 = true
+      when "-server"        then configuration.is_server = true
+      when "-cert-file"     then configuration.certificate_path = list_of_arguments[index]; index += 1
+      when "-key-file"      then configuration.key_path = list_of_arguments[index]; index += 1
+      when "-trust-cert"    then configuration.trust_certificate_path = list_of_arguments[index]; index += 1
+      when "-verify-peer"   then configuration.is_verifying_peer = true
+      when "-enable-grease" then configuration.is_sending_grease = true
       when "-require-any-client-certificate"
         configuration.is_requiring_any_client_certificate = true
       when "-use-client-ca-list"
@@ -273,6 +277,15 @@ module BerylBogoShim
     list
   end
 
+  # The groups a client sends shares for, as BoringSSL's client picks
+  # them from `-curves`: the first post-quantum group and the first
+  # classical one, in the order given.
+  def self.list_of_key_share_groups(list_of_groups : Array(Beryl::TLS::NamedGroup)) : Array(Beryl::TLS::NamedGroup)
+    first_post_quantum = list_of_groups.find(&.post_quantum?)
+    first_classical = list_of_groups.find { |group| !group.post_quantum? }
+    list_of_groups.select { |group| group == first_post_quantum || group == first_classical }
+  end
+
   def self.list_of_groups(settings : ConnectionSettings) : Array(Beryl::TLS::NamedGroup)?
     return nil if settings.list_of_curves.empty?
     settings.list_of_curves.map { |curve| Beryl::TLS::NamedGroup.from_value(curve.to_u16) }
@@ -337,6 +350,7 @@ module BerylBogoShim
 
   def self.build_client_context(configuration : Configuration) : Beryl::TLS::Context::Client
     context = Beryl::TLS::Context::Client.new
+    context.is_sending_grease = configuration.is_sending_grease?
     is_enforcing = configuration.is_verifying_peer? || configuration.is_requiring_any_client_certificate?
     context.certificate_verifier = ServerChainVerifier.new(is_enforcing)
     configure_client_certificate(context, configuration)
@@ -382,7 +396,7 @@ module BerylBogoShim
     end
     if groups = list_of_groups(settings)
       context.list_of_groups = groups
-      context.list_of_key_share_groups = [groups.first]
+      context.list_of_key_share_groups = list_of_key_share_groups(groups)
     end
     wire = settings.advertised_alpn
     context.list_of_alpn_protocols = wire ? decode_alpn(wire) : [] of String
