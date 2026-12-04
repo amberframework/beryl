@@ -135,6 +135,8 @@ module Beryl::TLS
       outcome = handshake_outcome
       @write_mutex.synchronize do
         check_write_open
+        # After a failure the keys are wiped and nothing more is sent (§6.2).
+        raise ConnectionClosed.new("the connection failed earlier", AlertDescription::InternalError) if @has_failed
         request = request_peer_update ? KeyUpdateRequest::UpdateRequested : KeyUpdateRequest::UpdateNotRequested
         # A KeyUpdate that does not reach the peer leaves the ends on
         # different keys: the connection fails with it.
@@ -547,15 +549,17 @@ module Beryl::TLS
       return block.call unless io.is_a?(::Socket)
       finished = Channel(HandshakeOutcome | Exception).new(1)
       spawn(name: "beryl-handshake") do
-        result = begin
-          block.call
+        result = ConnectionClosed.new("the handshake fiber ended without a result", AlertDescription::InternalError).as(HandshakeOutcome | Exception)
+        begin
+          result = block.call
         rescue error
-          error
+          result = error
+        ensure
+          # The stack goes back to the pool for the next fiber: its deep
+          # pages go back to the kernel first (Linux).
+          FiberStackPages.release_below_current_frame
+          finished.send(result)
         end
-        # The stack goes back to the pool for the next fiber: its deep pages
-        # go back to the kernel first (Linux).
-        FiberStackPages.release_below_current_frame
-        finished.send(result)
       end
       timeout = @limits.handshake_timeout
       result = select

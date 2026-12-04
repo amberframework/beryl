@@ -12,24 +12,41 @@ module Beryl::TLS
   # Linux only, where `MADV_DONTNEED` frees the pages at once; elsewhere it
   # does nothing.
   module FiberStackPages
-    PAGE_BYTESIZE = 4_096
-    # Room kept below the caller's frame for the calls it makes next.
-    KEPT_BELOW_FRAME_BYTESIZE = 2 * PAGE_BYTESIZE
+    # The guard page Crystal keeps at the low end of a fiber stack.
+    GUARD_BYTESIZE = 4_096
+    # Pages kept below the frame of this method, for the calls that follow.
+    KEPT_BELOW_FRAME_PAGE_COUNT = 2
 
-    # Releases the current fiber's stack pages below the caller's frame,
-    # keeping `KEPT_BELOW_FRAME_BYTESIZE` bytes of room. Returns the bytes
-    # released (0 where nothing is done).
+    # The system's page size.
+    def self.page_bytesize : UInt64
+      {% if flag?(:unix) %}
+        LibC.sysconf(LibC::SC_PAGESIZE).to_u64
+      {% else %}
+        4_096_u64
+      {% end %}
+    end
+
+    # Releases the current fiber's stack pages below this method's frame,
+    # keeping `KEPT_BELOW_FRAME_PAGE_COUNT` pages of room. Returns the bytes
+    # released (0 where nothing is done). Never inlined, so the frame it
+    # measures from is its own, below every frame of its caller.
+    @[NoInline]
     def self.release_below_current_frame : Int64
       {% if flag?(:linux) && Fiber.has_constant?(:Stack) %}
         stack = Fiber.current.@stack
         lowest = stack.pointer.address
+        highest = stack.bottom.address
         return 0_i64 if lowest == 0
         frame_marker = 0
         frame = pointerof(frame_marker).address
-        # The page under the lowest address may be the stack's guard page.
-        start = lowest + PAGE_BYTESIZE
-        finish = (frame - KEPT_BELOW_FRAME_BYTESIZE) & ~(PAGE_BYTESIZE.to_u64 - 1)
-        return 0_i64 unless start < finish && finish <= stack.bottom.address
+        # Only a fiber's own stack: the frame must lie inside it.
+        return 0_i64 unless lowest < frame && frame < highest
+        page = page_bytesize
+        start = (lowest + GUARD_BYTESIZE + page - 1) & ~(page - 1)
+        kept = KEPT_BELOW_FRAME_PAGE_COUNT * page
+        return 0_i64 unless frame > kept
+        finish = (frame - kept) & ~(page - 1)
+        return 0_i64 unless start < finish
         bytesize = finish - start
         return 0_i64 unless LibC.madvise(Pointer(Void).new(start), bytesize, LibC::MADV_DONTNEED) == 0
         bytesize.to_i64
