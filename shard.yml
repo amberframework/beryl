@@ -3,6 +3,6 @@ version: 0.2.6
 description: Security for Amber V2. Cryptography written in Crystal, with no C library underneath.
 authors:
   - AgentC <agent_c@agentc.consulting>
-crystal: ">= 1.21.0"
+crystal: ">= 1.19.0"
 license: MIT
 repository: https://github.com/amberframework/beryl
