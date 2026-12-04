@@ -1,6 +1,7 @@
 require "socket"
 require "./client_handshake"
 require "./server_handshake"
+require "./fiber_stack_pages"
 
 module Beryl::TLS
   # A TLS 1.3 connection over another IO, shaped like
@@ -538,16 +539,23 @@ module Beryl::TLS
     # fiber waits on the deadline. Its key exchange and signature use far
     # more stack than serving the connection does, and a fiber's stack
     # pages stay resident for as long as the fiber lives; run here, they
-    # would stay with every idle connection. The handshake fiber ends with
-    # the handshake, and its stack goes back to the pool for the next one.
+    # would stay with every idle connection. The handshake fiber gives
+    # those pages back to the kernel (`FiberStackPages`) and ends, and its
+    # stack goes back to the pool for the next fiber.
     private def with_handshake_deadline(&block : -> HandshakeOutcome) : HandshakeOutcome
       io = @io
       return block.call unless io.is_a?(::Socket)
       finished = Channel(HandshakeOutcome | Exception).new(1)
       spawn(name: "beryl-handshake") do
-        finished.send(block.call)
-      rescue error
-        finished.send(error)
+        result = begin
+          block.call
+        rescue error
+          error
+        end
+        # The stack goes back to the pool for the next fiber: its deep pages
+        # go back to the kernel first (Linux).
+        FiberStackPages.release_below_current_frame
+        finished.send(result)
       end
       timeout = @limits.handshake_timeout
       result = select

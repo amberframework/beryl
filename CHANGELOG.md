@@ -14,7 +14,13 @@
   while the connection's fiber waits on the handshake deadline. The key
   exchange and signature reach deep into the stack, and a fiber's stack pages
   stay resident while it lives; the handshake fiber ends with the handshake,
-  so an idle connection no longer keeps them.
+  so an idle connection no longer keeps them. Before it ends, the handshake
+  fiber gives the stack pages it touched below its frame back to the kernel
+  (`MADV_DONTNEED`, Linux): Crystal keeps a finished fiber's stack, touched
+  pages and all, for the next fiber it starts, often the next connection's.
+- TLS: once the handshake ends, a connection lets go of the buffers sized
+  for it (the gathered flight, the ClientHello's read-ahead); the next record
+  sizes them again.
 
 - ML-KEM-768 (FIPS 203), `Beryl::Crypto::V1::MLKEM768`: key generation from
   random or given seeds, encapsulation, and decapsulation with implicit
