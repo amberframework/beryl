@@ -351,10 +351,7 @@ module Beryl::TLS
           with_alert_on_failure { send_key_update(outcome, KeyUpdateRequest::UpdateNotRequested) }
           @is_key_update_owed = false
         end
-        with_alert_on_failure do
-          @record_layer.write_application_data(slice)
-          @record_layer.send_gathered
-        end
+        with_alert_on_failure { @record_layer.write_application_data(slice) }
       end
     end
 

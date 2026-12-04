@@ -25,8 +25,8 @@ module Beryl::TLS
   #
   # Records it writes are gathered, plaintext and protected alike, and go
   # to the IO in one write: at `flush` (a handshake flight, an alert), at
-  # `send_gathered` (application data), or as soon as more than one
-  # largest record is waiting. Over a socket with Nagle off, a flight is
+  # the end of `write_application_data`, or as soon as more than one
+  # largest record would be waiting. Over a socket with Nagle off, a flight is
   # then one write instead of one per record, header and body.
   class RecordLayer
     # The largest plaintext fragment (§5.1).
@@ -114,10 +114,13 @@ module Beryl::TLS
       gather(Bytes[ContentType::ChangeCipherSpec.value, 0x03, 0x03, 0x00, 0x01, 0x01])
     end
 
-    # Writes *content* as application data records.
+    # Writes *content* as application data records and sends them, with
+    # any handshake records gathered before them, in one write (one per
+    # largest record for longer content). The IO is not flushed.
     def write_application_data(content : Bytes) : Nil
       raise ConnectionClosed.new("the connection was closed for writing", AlertDescription::CloseNotify) if @closed_for_writing
       write_content(ContentType::ApplicationData, content, ProtocolVersion::TLS_1_2)
+      send_gathered
     end
 
     # Writes an alert. Errors from the IO are swallowed: an alert is the
