@@ -376,6 +376,42 @@ describe "Beryl::TLS handshakes over a socket pair" do
         end
       end
 
+      it "refuses a KeyUpdate after it" do
+        TlsHarness.connect(TlsHarness.server_context, TlsHarness.client_context) do |client_result, server_result|
+          client, server = expect_connected(client_result, server_result)
+          server.close_write
+          expect_raises(IO::Error, "the write side was closed") { server.update_keys }
+          server.sent_key_update_count.should eq 0
+          client.gets_to_end.should eq("")
+          client.close
+          server.close
+        end
+      end
+
+      it "sends close_notify and keeps reading over an IO that is not a socket" do
+        client_read, server_write = IO.pipe
+        server_read, client_write = IO.pipe
+        client_io = IO::Stapled.new(client_read, client_write, sync_close: true)
+        server_io = IO::Stapled.new(server_read, server_write, sync_close: true)
+        server_result = Channel(TLS::Socket::Server | Exception).new(1)
+        spawn(name: "close_write spec server") do
+          server_result.send(TLS::Socket::Server.new(server_io, TlsHarness.server_context, sync_close: true))
+        rescue error
+          server_result.send(error)
+        end
+        client = TLS::Socket::Client.new(client_io, TlsHarness.client_context, sync_close: true, hostname: "localhost")
+        server = server_result.receive
+        raise server if server.is_a?(Exception)
+
+        server.print "bye"
+        server.close_write
+        client.gets_to_end.should eq("bye")
+        client.print "late"
+        client.close
+        server.gets_to_end.should eq("late")
+        server.close
+      end
+
       it "sends what was buffered before the end of the stream" do
         TlsHarness.connect(TlsHarness.server_context, TlsHarness.client_context) do |client_result, server_result|
           client, server = expect_connected(client_result, server_result)
