@@ -10,7 +10,7 @@ ML-KEM-768 and SHA-3/SHAKE primitives; and an idle TLS connection keeps no
 handshake stack pages or handshake-sized buffers, while each handshake flight
 goes out in one write.
 
-- Default change, TLS: `X25519MLKEM768` (codepoint 0x11EC, draft-ietf-tls-ecdhe-mlkem), the
+- **Default change:** TLS: `X25519MLKEM768` (codepoint 0x11EC, draft-ietf-tls-ecdhe-mlkem), the
   hybrid of ML-KEM-768 and X25519, is Beryl's first group. The defaults are
   now `[X25519MLKEM768, X25519, Secp256r1]`, and the client's first
   ClientHello carries shares for `X25519MLKEM768` and `X25519`, so a server
@@ -26,7 +26,7 @@ goes out in one write.
   costs about 2.3 KB more on the wire and about 75 µs more CPU than X25519
   ([docs/tls.md](docs/tls.md)). An application that wants classical groups
   only sets `list_of_groups` (and, on a client, `list_of_key_share_groups`).
-  (#57, #59)
+  (#57)
 - ML-KEM-768 (FIPS 203), `Beryl::Crypto::V1::MLKEM768`: key generation from
   random or given seeds, encapsulation, and decapsulation with implicit
   rejection; `DecapsulationKey#seed` (d ‖ z) and `Encapsulation#wipe`; the
@@ -53,7 +53,7 @@ goes out in one write.
   not left to the garbage collector. `KeyExchange#wipe`, and `wipe` on
   `X25519::PrivateKey`, the P-256 `PrivateKey` and
   `MLKEM768::DecapsulationKey`, zero the secret parts through calls the
-  optimizer keeps. (#57, #59)
+  optimizer keeps. (#57, #58)
 - TLS: the client's GREASE now covers signature_algorithms and
   signature_algorithms_cert as well (RFC 8701 §2), and BoGo's
   `GREASE-Client-TLS13` runs and passes. (#57)
@@ -80,6 +80,7 @@ goes out in one write.
 - TLS: once the handshake ends, a connection lets go of the buffers sized
   for it (the gathered flight, the ClientHello's read-ahead); the next record
   sizes them again. (#61)
+
 ## 0.2.6 (2026-12-04)
 
 `TLS::Socket#close_write`, a certificate parsing fix, and the lowest Crystal
