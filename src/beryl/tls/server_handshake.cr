@@ -120,11 +120,13 @@ module Beryl::TLS
       end
       @transcript.add(client_hello_message)
 
-      key_exchange = KeyExchange.generate(selection.group, @randomness)
-      shared_secret = @secrets.held(key_exchange.shared_secret(selection.client_key_share || raise Error.new("no client key share")))
+      # The server's share is computed from the client's, as a KEM needs.
+      client_key_share = selection.client_key_share || raise Error.new("no client key share")
+      key_exchange_response = KeyExchange.respond(selection.group, client_key_share, @randomness)
+      shared_secret = @secrets.held(key_exchange_response.shared_secret)
       list_of_server_hello_extensions = [
         Messages::Extension.new(ExtensionType::KeyShare.value, ExtensionCodec.encode_server_key_share(
-          ExtensionCodec::KeyShareEntry.new(selection.group.value, key_exchange.public_key_bytes))),
+          ExtensionCodec::KeyShareEntry.new(selection.group.value, key_exchange_response.server_key_exchange))),
       ]
       if selected_identity
         list_of_server_hello_extensions << Messages::Extension.new(ExtensionType::PreSharedKey.value, ExtensionCodec.encode_selected_identity(selected_identity))
@@ -423,14 +425,7 @@ module Beryl::TLS
                        end
                        {previous.group, entry.key_exchange}
                      else
-                       shared_group = @context.list_of_groups.find { |candidate| list_of_shares.any? { |entry| entry.group_value == candidate.value } }
-                       if shared_group
-                         {shared_group, list_of_shares.find! { |entry| entry.group_value == shared_group.value }.key_exchange}
-                       else
-                         wanted = @context.list_of_groups.find { |candidate| list_of_client_groups.includes?(candidate.value) } ||
-                                  raise Error.new("no key exchange group in common", AlertDescription::HandshakeFailure)
-                         {wanted, nil}
-                       end
+                       choose_group(client_group_values, list_of_shares)
                      end
 
       alpn_protocol = nil
@@ -447,6 +442,29 @@ module Beryl::TLS
         @record_layer.largest_outgoing_fragment_bytesize = Math.min(RecordLayer::LARGEST_FRAGMENT_BYTESIZE, limit - 1)
       end
       Selection.new(cipher_suite, group, share, alpn_protocol, server_name, record_size_limit)
+    end
+
+    # The group for the first ClientHello and the client's share for it, or
+    # nil for the share when a HelloRetryRequest must ask for one.
+    #
+    # The server's order decides. When the first of its groups that the
+    # client lists is post-quantum, it is chosen even without a share. Otherwise
+    # the first of its groups the client sent a share for is chosen, which saves
+    # a round trip, and only when there is none does the first group the client
+    # lists get a HelloRetryRequest.
+    private def choose_group(client_group_values : Set(UInt16), list_of_shares : Array(ExtensionCodec::KeyShareEntry)) : {NamedGroup, Bytes?}
+      first_supported_group = @context.list_of_groups.find { |candidate| client_group_values.includes?(candidate.value) } ||
+                              raise Error.new("no key exchange group in common", AlertDescription::HandshakeFailure)
+      share_by_group_value = list_of_shares.to_h { |entry| {entry.group_value, entry.key_exchange} }
+      if first_supported_group.post_quantum?
+        return {first_supported_group, share_by_group_value[first_supported_group.value]?}
+      end
+      shared_group = @context.list_of_groups.find { |candidate| share_by_group_value.has_key?(candidate.value) }
+      if shared_group
+        {shared_group, share_by_group_value[shared_group.value]}
+      else
+        {first_supported_group, nil}
+      end
     end
 
     # Beryl never accepts 0-RTT. A client that sent early_data has its

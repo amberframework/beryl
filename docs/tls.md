@@ -31,14 +31,42 @@ server.listen
 | | Offered and accepted, in order |
 |---|---|
 | Suites | `TLS_AES_128_GCM_SHA256`, `TLS_CHACHA20_POLY1305_SHA256`, `TLS_AES_256_GCM_SHA384` |
-| Groups | `x25519`, `secp256r1` (the client sends an `x25519` share; a server that wants `secp256r1` asks with HelloRetryRequest) |
+| Groups | `X25519MLKEM768`, `x25519`, `secp256r1` (the client sends shares for `X25519MLKEM768` and `x25519`; the server takes `X25519MLKEM768` whenever the client lists it, and otherwise asks for a group it has no share for with HelloRetryRequest; see [Post-quantum key exchange](#post-quantum-key-exchange)) |
 | CertificateVerify | `ecdsa_secp256r1_sha256`, `rsa_pss_rsae_sha256/384/512`, `ed25519`, `ecdsa_secp384r1_sha384` |
 | Certificates | the above plus `rsa_pkcs1_sha256/384/512` signatures inside the chain (B4) |
-| Extensions | SNI, ALPN, supported groups and versions, key share, signature algorithms (and `_cert`), PSK modes (`psk_dhe_ke` only), pre-shared key, cookie, record size limit (sent by the client with its own limit, answered by the server with its own), GREASE (sent by the client, ignored by the server) |
-| Resumption | session tickets sealed with XChaCha20-Poly1305 under the server's ticket key; every resumption runs a fresh ECDHE exchange; the client uses each ticket once |
+| Extensions | SNI, ALPN, supported groups and versions, key share, signature algorithms (and `_cert`), PSK modes (`psk_dhe_ke` only), pre-shared key, cookie, record size limit (sent by the client with its own limit, answered by the server with its own), GREASE (sent by the client in its suites, extensions, groups, key shares, versions and signature algorithms; ignored by the server) |
+| Resumption | session tickets sealed with XChaCha20-Poly1305 under the server's ticket key; every resumption runs a fresh key exchange; the client uses each ticket once |
 | Client certificates (server) | off by default; `Context::Server#client_verify_mode=` `Optional` or `Required` sends a CertificateRequest and verifies the client's chain (`clientAuth`) and CertificateVerify; see below |
 | Client certificates (client) | sent when the server asks and `Context::Client#certificate_chain=` with `private_key=` (or `certified_key=`) is set; signed with the first scheme the key supports that the CertificateRequest lists; otherwise an empty Certificate; see below |
 | Never | 0-RTT data (a server skips refused early data within a budget), renegotiation, compression, TLS 1.2 or older, RSA key exchange, SHA-1 or MD5 signatures, `psk_ke` |
+
+## Post-quantum key exchange
+
+`X25519MLKEM768` (codepoint `0x11EC`, draft-ietf-tls-ecdhe-mlkem) combines ML-KEM-768 (FIPS 203) with X25519, so a recorded connection stays private unless both are broken: a future quantum computer breaks X25519 but not ML-KEM, and a flaw found in the newer ML-KEM still leaves X25519. It is the group Chrome, Firefox, Cloudflare and OpenSSL 3.5+ offer first, and Beryl's first group on both sides.
+
+| Value | Contents, in order | Size |
+|---|---|---|
+| Client share | ML-KEM-768 encapsulation key, X25519 public key | 1,184 + 32 = 1,216 bytes |
+| Server share | ML-KEM-768 ciphertext, X25519 public key | 1,088 + 32 = 1,120 bytes |
+| Shared secret (the key schedule's (EC)DHE input) | ML-KEM shared secret, X25519 shared secret | 32 + 32 = 64 bytes |
+
+- A share of the wrong size, an encapsulation key that fails the FIPS 203 §7.2 modulus check, or an X25519 key of small order ends the handshake with `illegal_parameter`. A ciphertext of the right size always decapsulates: ML-KEM's implicit rejection turns a tampered one into a secret the server does not hold, so the client cannot open the server's encrypted flight (`bad_record_mac`).
+- The server answers the client's share with `KeyExchange.respond`, which returns its share and the secret together: for a KEM the server's share is the encapsulation to the client's key, and for (EC)DHE a fresh key of its own.
+- The client's first ClientHello carries shares for `X25519MLKEM768` and `x25519`, as Chrome's does (about 1.7 KB, one record, far below the 64 KiB handshake message limit). A server without ML-KEM picks `x25519` with no extra round trip.
+- The server goes by its own order, `[X25519MLKEM768, X25519, Secp256r1]` by default. When the first of its groups that the client lists is `X25519MLKEM768`, it takes it, asking for a share with HelloRetryRequest if the client sent none. Otherwise it takes the first of its groups the client sent a share for, and asks with HelloRetryRequest only when there is none.
+- A client that sends only an `X25519MLKEM768` share to a server without it receives a HelloRetryRequest for `x25519`, and its second ClientHello completes.
+- Ephemeral private keys are wiped once the shared secret exists (plan §4): `KeyExchange#wipe` zeroes the ML-KEM secret vector and implicit-rejection seed and the X25519 or P-256 scalar. The server wipes its key before `KeyExchange.respond` returns; the client wipes every share's key after it reads the ServerHello, the first shares' keys when a HelloRetryRequest replaces them, and any left when a handshake fails. If one half of the hybrid secret fails, the other half is wiped too.
+- `Socket#group` reports `X25519MLKEM768` for a hybrid connection. An application that wants classical groups only sets `list_of_groups` (and, on a client, `list_of_key_share_groups`).
+
+Handshake time, Beryl to Beryl over loopback, both ends in one process (`bench/handshake_groups.cr`, release build, median of 200 handshakes each, P-256 certificate, no resumption):
+
+| Case | Negotiated | Median | 10th percentile | 90th percentile |
+|---|---|---|---|---|
+| Hybrid to hybrid (defaults on both ends) | X25519MLKEM768 | 566 µs | 515 µs | 739 µs |
+| Both shares to an X25519-only server | X25519 | 491 µs | 447 µs | 719 µs |
+| Hybrid share only to an X25519-only server, HelloRetryRequest | X25519 | 527 µs | 467 µs | 753 µs |
+
+Apple M1 Max, the quietest of three runs; the machine was shared with other work, and the two busier runs measured medians of 0.67 to 1.9 ms. The hybrid costs about 75 µs over X25519 here (both ends' ML-KEM work and about 2.3 KB more on the wire), and the HelloRetryRequest about 35 µs over the two-share ClientHello on loopback; across a network it adds one round trip.
 
 ## Client certificates on the client
 
@@ -124,8 +152,8 @@ The classes are shaped like `OpenSSL::SSL`, so the crystal-alpha fork can alias 
 ## Evidence
 
 - RFC 8448: every secret, key, IV and Finished value of §3 to §5 (`spec/beryl/tls/key_schedule_spec.cr`); every protected record of §3 and §5 (`record_layer_spec.cr`); the client engine reproduces §3's Finished, application data and close_notify records byte for byte from the trace's server flight, the server engine reproduces §3's ServerHello and handshake secrets, and every handshake message of §3 to §7 decodes and re-encodes byte for byte (`rfc8448_handshake_spec.cr`). The trace server key is RSA-1024, which Beryl refuses by design; the specs check its signatures with a spec-only verifier.
-- Loopback handshakes for every suite, group and key type, HelloRetryRequest, resumption, ALPN, KeyUpdate, close_notify and each refusal (`handshake_spec.cr`).
-- Interop: 42 cells against OpenSSL 4.1.0 (`s_client`, `s_server`), curl 8.23.0 and Go 1.27.4's crypto/tls, in both roles, each tool pinned and checked by sha256 (`scripts/interop/`, `TOOLS.md` there; CI job `tls-interop`).
+- Loopback handshakes for every suite, group and key type, HelloRetryRequest, resumption, ALPN, KeyUpdate, close_notify and each refusal (`handshake_spec.cr`); `X25519MLKEM768` defaults, its wire layout, each malformed share on both sides, and the HelloRetryRequest paths to and from it (`hybrid_key_exchange_spec.cr`).
+- Interop: 62 cells against OpenSSL 4.1.0 (`s_client`, `s_server`), curl 8.23.0 and Go 1.27.4's crypto/tls, in both roles, each tool pinned and checked by sha256 (`scripts/interop/`, `TOOLS.md` there; CI job `tls-interop`), `X25519MLKEM768` with each of them included. `--chrome PATH` adds headless Google Chrome loading a page from the example server, and `--cloudflare` adds the example client fetching Cloudflare's `/cdn-cgi/trace`; both negotiate `X25519MLKEM768` (65 cells in all).
 - Fuzzing: `spec/fuzz/tls_handshake_fuzz.cr` mutates recorded handshakes through every decoder and both state machines; 200,000 iterations in CI (`tls-fuzz`).
 - BoGo, BoringSSL's TLS test suite at a pinned commit, through `spec/bogo/beryl_bogo_shim.cr` (CI job `tls-bogo`). Every enabled test passes. `spec/bogo/config.json` gives a reason for each disabled test: the test needs TLS 1.2 (B6), a group or feature Beryl does not have, or a behavior where Beryl follows RFC 9846 and BoringSSL is stricter or picks another alert. The shim declines a test (exit 89) that asks for something Beryl does not do and logs the flag that declined it.
 - tlsfuzzer's TLS 1.3 scripts at pinned commits against the example server (CI job `tls-tlsfuzzer`), every probe of each script (`-n 0` where a script samples). `scripts/tlsfuzzer/config.json` lists each script's expected failures and each script not run, with a reason for every one.

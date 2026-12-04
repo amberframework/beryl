@@ -20,8 +20,10 @@ module Beryl::TLS
     property list_of_cipher_suites : Array(CipherSuite) = [
       CipherSuite::TLS_AES_128_GCM_SHA256, CipherSuite::TLS_CHACHA20_POLY1305_SHA256, CipherSuite::TLS_AES_256_GCM_SHA384,
     ]
-    # The key exchange groups, in order of preference.
-    property list_of_groups : Array(NamedGroup) = [NamedGroup::X25519, NamedGroup::Secp256r1]
+    # The key exchange groups, in order of preference. The hybrid
+    # X25519MLKEM768 comes first, so a connection whose peer supports it
+    # is safe from a later quantum attack on its recorded traffic.
+    property list_of_groups : Array(NamedGroup) = [NamedGroup::X25519MLKEM768, NamedGroup::X25519, NamedGroup::Secp256r1]
     # The ALPN protocol names (RFC 7301), in order of preference.
     property list_of_alpn_protocols : Array(String) = [] of String
     property limits : Limits = Limits.new
@@ -61,8 +63,10 @@ module Beryl::TLS
         SignatureScheme::EcdsaSecp256r1Sha256, SignatureScheme::RsaPssRsaeSha256, SignatureScheme::RsaPssRsaeSha384,
         SignatureScheme::RsaPssRsaeSha512, SignatureScheme::Ed25519, SignatureScheme::EcdsaSecp384r1Sha384,
       ]
-      # The groups the first ClientHello carries a key share for.
-      property list_of_key_share_groups : Array(NamedGroup) = [NamedGroup::X25519]
+      # The groups the first ClientHello carries a key share for. Both
+      # X25519MLKEM768 and X25519, as Chrome sends them, so a server
+      # without ML-KEM answers with X25519 and no HelloRetryRequest.
+      property list_of_key_share_groups : Array(NamedGroup) = [NamedGroup::X25519MLKEM768, NamedGroup::X25519]
       @trust_store : Certificates::TrustStore? = nil
       @certificate_verifier : CertificateVerifier? = nil
       @certified_key : CertifiedKey? = nil

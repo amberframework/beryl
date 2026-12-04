@@ -44,6 +44,12 @@ describe Beryl::Crypto::V1::ModuleLatticeKeyEncapsulation768 do
     MLKEM768::DecapsulationKey.new(key.to_slice).seed.should be_nil
   end
 
+  it "gives no seed after the key is wiped" do
+    key = MLKEM768::DecapsulationKey.generate
+    key.wipe
+    key.seed.should be_nil
+  end
+
   it "wipes the shared secret of an encapsulation in place" do
     encapsulation = MLKEM768::DecapsulationKey.generate.encapsulation_key.encapsulate
     view = encapsulation.shared_secret
