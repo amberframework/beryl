@@ -103,4 +103,25 @@ module Beryl::Crypto
   # (RFC 8017 §9.1.1).
   class SaltTooLongForModulus < Error
   end
+
+  # Raised when bytes are absorbed into SHAKE128 or SHAKE256 after output
+  # has been read from it; `reset` starts a new message.
+  class AbsorbAfterSqueeze < Error
+  end
+
+  # Raised when bytes handed in as an ML-KEM encapsulation key are the wrong
+  # size or hold a coefficient not below q (the modulus check of FIPS 203
+  # §7.2).
+  class InvalidEncapsulationKey < Error
+  end
+
+  # Raised when bytes handed in as an ML-KEM decapsulation key are the wrong
+  # size or fail the hash check of FIPS 203 §7.3.
+  class InvalidDecapsulationKey < Error
+  end
+
+  # Raised when an ML-KEM ciphertext is not the size its parameter set
+  # defines (1,088 bytes for ML-KEM-768).
+  class CiphertextSizeMismatch < Error
+  end
 end

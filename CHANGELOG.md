@@ -1,5 +1,30 @@
 # Changelog
 
+## Unreleased
+
+- ML-KEM-768 (FIPS 203), `Beryl::Crypto::V1::MLKEM768`: key generation from
+  random or given seeds, encapsulation, and decapsulation with implicit
+  rejection; `DecapsulationKey#seed` (d ‖ z) and `Encapsulation#wipe`; the
+  1,184-byte encapsulation key with the modulus check of §7.2
+  and the 2,400-byte decapsulation key with the hash check of §7.3. Pure
+  Crystal on the design of Go's `crypto/internal/fips140/mlkem`: Barrett
+  reduction and masks, compression without division, a constant-time
+  ciphertext comparison and secret selection, intermediate secrets wiped.
+  Every ML-KEM-768 case of NIST ACVP (keyGen, encapsulation, decapsulation,
+  both key checks: 80) and Wycheproof (575) passes; 100,000 differential
+  cases against OpenSSL 4.1.0 (byte-identical keys from the same seed,
+  encapsulation each way, implicit rejection) show 0 mismatches; dudect,
+  Valgrind and the compiled-code check cover decapsulation and key
+  generation ([docs/crypto/key-encapsulation.md](docs/crypto/key-encapsulation.md)).
+- SHA3-256, SHA3-512, SHAKE128 and SHAKE256 (FIPS 202): `V1::SHA3_256` and
+  `V1::SHA3_512` are `::Digest` subclasses; `V1::SHAKE128` and
+  `V1::SHAKE256` absorb with `update` and read any number of bytes with
+  successive `squeeze` calls (`AbsorbAfterSqueeze` once output has been
+  read). One Keccak-f[1600] permutation on 64-bit lanes. Every NIST CAVP
+  SHA-3 and SHAKE byte-oriented case passes (3,992, with Monte Carlo and
+  variable output), and 100,000 differential cases per function against
+  OpenSSL 4.1.0 show 0 mismatches.
+
 ## 0.2.6 (2026-12-04)
 
 `TLS::Socket#close_write`, a certificate parsing fix, and the lowest Crystal

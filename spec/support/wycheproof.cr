@@ -324,3 +324,43 @@ module Wycheproof
     getter list_of_tests : Array(RsaOaepTest) = [] of RsaOaepTest
   end
 end
+
+# The ML-KEM files (`mlkem_test_schema.json`, `mlkem_encaps_test_schema.json`,
+# `mlkem_keygen_seed_test_schema.json`,
+# `mlkem_semi_expanded_decaps_test_schema.json`). A field a file does not
+# carry reads as the empty string.
+module Wycheproof
+  struct MlKemTest
+    include JSON::Serializable
+
+    @[JSON::Field(key: "tcId")]
+    getter test_case_id : Int32 = 0
+    getter comment : String = ""
+    @[JSON::Field(key: "flags")]
+    getter list_of_flags : Array(String) = [] of String
+    # d ‖ z, 64 bytes when well formed.
+    getter seed : String = ""
+    @[JSON::Field(key: "m")]
+    getter message : String = ""
+    @[JSON::Field(key: "ek")]
+    getter encapsulation_key : String = ""
+    @[JSON::Field(key: "dk")]
+    getter decapsulation_key : String = ""
+    @[JSON::Field(key: "c")]
+    getter ciphertext : String = ""
+    @[JSON::Field(key: "K")]
+    getter shared_secret : String = ""
+    getter result : String = ""
+  end
+
+  struct MlKemTestGroup
+    include JSON::Serializable
+
+    @[JSON::Field(key: "type")]
+    getter group_type : String = ""
+    @[JSON::Field(key: "parameterSet")]
+    getter parameter_set : String = ""
+    @[JSON::Field(key: "tests")]
+    getter list_of_tests : Array(MlKemTest) = [] of MlKemTest
+  end
+end

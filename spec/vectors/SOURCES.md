@@ -95,6 +95,26 @@ License: Public domain (United States Government work, NIST)
   - `spec/vectors/nist-cavp/ecdsa/SigGen.txt` sha256 `95d0a19c03f6d2dc16e9e18fd5c3318e1952e0bc88a45127c996c35b4a15f4e2`
   - `spec/vectors/nist-cavp/ecdsa/KeyPair.rsp` sha256 `a85cc17bf78868326dffde6ebfc298987fe187606d406ba5dd417d491d67411d`
   - `spec/vectors/nist-cavp/ecdsa/PKV.rsp` sha256 `1d33551c1a199b1fc2b0e4075cdfd52d4830503ef37e6b16f04ce617d524f3f1`
+- Download: https://csrc.nist.gov/CSRC/media/Projects/Cryptographic-Algorithm-Validation-Program/documents/sha3/sha-3bytetestvectors.zip
+  - Pinned at: retrieved 2026-12-04; server Last-Modified 2024-09-29
+  - Download sha256: `cd07701af2e47f5cc889d642528b4bf11f8b6eb55797c7307a96828ed8d8fc8c`
+  - `spec/vectors/nist-cavp/sha3/SHA3_256ShortMsg.rsp` sha256 `e75b1ded16e9862eaaef9ad9b89402b9832f86fe818292634b2e54dc6b3540ff`
+  - `spec/vectors/nist-cavp/sha3/SHA3_256LongMsg.rsp` sha256 `741b75d093aeb1de3536681b5e7e65090a5eca8015eb75c5f9be0feda47660d5`
+  - `spec/vectors/nist-cavp/sha3/SHA3_256Monte.rsp` sha256 `0b387d75eb7bb96070007ae570601675d4527f50295f41c9d0fbc6c03ec48ca4`
+  - `spec/vectors/nist-cavp/sha3/SHA3_512ShortMsg.rsp` sha256 `f73a39d8091d58c9225cfad8e6d8cfa3e8d67532c7029bf376baef0d0d86d5b6`
+  - `spec/vectors/nist-cavp/sha3/SHA3_512LongMsg.rsp` sha256 `142aab2fc0fd41809b1efdf48819e4f863985fb8d5cb30694acf7c8e7080d20e`
+  - `spec/vectors/nist-cavp/sha3/SHA3_512Monte.rsp` sha256 `2e07ae80620d566a77f4c3cb2d5b465454100b3984e7e661030c942db9804c89`
+- Download: https://csrc.nist.gov/CSRC/media/Projects/Cryptographic-Algorithm-Validation-Program/documents/sha3/shakebytetestvectors.zip
+  - Pinned at: retrieved 2026-12-04; server Last-Modified 2024-09-29
+  - Download sha256: `debfebc3157b3ceea002b84ca38476420389a3bf7e97dc5f53ea4689a16de4c7`
+  - `spec/vectors/nist-cavp/sha3/SHAKE128ShortMsg.rsp` sha256 `c7384e3f84247d90e6b0af9ac618a968bb65f5dcbe9c2ee7e8a66475c551764b`
+  - `spec/vectors/nist-cavp/sha3/SHAKE128LongMsg.rsp` sha256 `826b319c265448f5268c7e36f432de31315dd8155eaa038ba76d1acd0d03736f`
+  - `spec/vectors/nist-cavp/sha3/SHAKE128Monte.rsp` sha256 `78b0e751fd8c8eb455ec8f98debb2f2c2e39f04f5241850e190326238baf83dc`
+  - `spec/vectors/nist-cavp/sha3/SHAKE128VariableOut.rsp` sha256 `56ac04dd47c8063bdd08fd7744aef55c22c22946d722012460703bcae0b2583f`
+  - `spec/vectors/nist-cavp/sha3/SHAKE256ShortMsg.rsp` sha256 `a21dd9180a0f0139fa8d4056919f8194ddaca2f36dc5aafa70723682099d64f5`
+  - `spec/vectors/nist-cavp/sha3/SHAKE256LongMsg.rsp` sha256 `f7881838fa013853993bf7e0814de0ab53ee93a4dbc2b7bce5bed7cc81e6985f`
+  - `spec/vectors/nist-cavp/sha3/SHAKE256Monte.rsp` sha256 `95e5929344f4309e70f16e42620bd393d7a69b3f2577231ff5adcda1b395c6c8`
+  - `spec/vectors/nist-cavp/sha3/SHAKE256VariableOut.rsp` sha256 `90fb72336900b22284477b76d0868fc2822ae42a114079c6c8a7fbda12eb52ca`
 
 ## wycheproof
 
@@ -360,6 +380,22 @@ License: Apache-2.0 (C2SP/wycheproof)
   - Pinned at: commit 65ca494727a52944c204441c860b039e6786b99b (2026-11-11)
   - Download sha256: `cdb8bd5d1206fddb6618c69ffa18f303b4752caba321d348d4aacae3f20cbec4`
   - `spec/vectors/wycheproof/ecdh_secp256r1_test.json` sha256 `cdb8bd5d1206fddb6618c69ffa18f303b4752caba321d348d4aacae3f20cbec4`
+- Download: https://raw.githubusercontent.com/C2SP/wycheproof/65ca494727a52944c204441c860b039e6786b99b/testvectors_v1/mlkem_768_test.json
+  - Pinned at: commit 65ca494727a52944c204441c860b039e6786b99b (2026-11-11)
+  - Download sha256: `c59c067ae794c343df575dd90f6f7458f51881b11a22d6e9d8677c8d9ee21e90`
+  - `spec/vectors/wycheproof/mlkem_768_test.json` sha256 `c59c067ae794c343df575dd90f6f7458f51881b11a22d6e9d8677c8d9ee21e90`
+- Download: https://raw.githubusercontent.com/C2SP/wycheproof/65ca494727a52944c204441c860b039e6786b99b/testvectors_v1/mlkem_768_encaps_test.json
+  - Pinned at: commit 65ca494727a52944c204441c860b039e6786b99b (2026-11-11)
+  - Download sha256: `9d4381f94c40853bba430245b94968b7390d9175aacd9f1ae4e250a71c78b713`
+  - `spec/vectors/wycheproof/mlkem_768_encaps_test.json` sha256 `9d4381f94c40853bba430245b94968b7390d9175aacd9f1ae4e250a71c78b713`
+- Download: https://raw.githubusercontent.com/C2SP/wycheproof/65ca494727a52944c204441c860b039e6786b99b/testvectors_v1/mlkem_768_keygen_seed_test.json
+  - Pinned at: commit 65ca494727a52944c204441c860b039e6786b99b (2026-11-11)
+  - Download sha256: `fde5abe284396f4cb3c4610b90d680f0b57782e94c3365c97aee59e24881ebe4`
+  - `spec/vectors/wycheproof/mlkem_768_keygen_seed_test.json` sha256 `fde5abe284396f4cb3c4610b90d680f0b57782e94c3365c97aee59e24881ebe4`
+- Download: https://raw.githubusercontent.com/C2SP/wycheproof/65ca494727a52944c204441c860b039e6786b99b/testvectors_v1/mlkem_768_semi_expanded_decaps_test.json
+  - Pinned at: commit 65ca494727a52944c204441c860b039e6786b99b (2026-11-11)
+  - Download sha256: `e4438ab7d4dd7b6ace7165e45aeed4403082f981f86300c8369f69d3d071060a`
+  - `spec/vectors/wycheproof/mlkem_768_semi_expanded_decaps_test.json` sha256 `e4438ab7d4dd7b6ace7165e45aeed4403082f981f86300c8369f69d3d071060a`
 
 ## rfc
 
@@ -422,6 +458,27 @@ License: Apache-2.0 (C2SP/x509-limbo)
   - Pinned at: commit b12423782a88abead01141fa6582254e3eb49e74 (2026-11-17)
   - Download sha256: `56799cefd65fc9e0bdb9cb0f97fce6734533b45df3de4fc17fdc7b7b79654fca`
   - `spec/vectors/x509-limbo/limbo.json` sha256 `56799cefd65fc9e0bdb9cb0f97fce6734533b45df3de4fc17fdc7b7b79654fca`
+
+## nist-acvp
+
+License: NIST software license (usnistgov/ACVP-Server README: use, copy and distribute with the notice intact; NIST acknowledged as the source)
+
+- Download: https://raw.githubusercontent.com/usnistgov/ACVP-Server/c719d09ba78c58c8a2083f0967c23fafb2e088bc/gen-val/json-files/ML-KEM-keyGen-FIPS203/prompt.json
+  - Pinned at: commit c719d09ba78c58c8a2083f0967c23fafb2e088bc (2026-12-01)
+  - Download sha256: `41fba17a98bd1f1964b0aadc5ea0c719a25c2a147a953a8671e55a5008363fec`
+  - `spec/vectors/nist-acvp/ML-KEM-keyGen-FIPS203/prompt.json` sha256 `41fba17a98bd1f1964b0aadc5ea0c719a25c2a147a953a8671e55a5008363fec`
+- Download: https://raw.githubusercontent.com/usnistgov/ACVP-Server/c719d09ba78c58c8a2083f0967c23fafb2e088bc/gen-val/json-files/ML-KEM-keyGen-FIPS203/expectedResults.json
+  - Pinned at: commit c719d09ba78c58c8a2083f0967c23fafb2e088bc (2026-12-01)
+  - Download sha256: `f88e02c023e01202529f4701fcfd81426ba6a074c0d2a64df044fbadf01e170f`
+  - `spec/vectors/nist-acvp/ML-KEM-keyGen-FIPS203/expectedResults.json` sha256 `f88e02c023e01202529f4701fcfd81426ba6a074c0d2a64df044fbadf01e170f`
+- Download: https://raw.githubusercontent.com/usnistgov/ACVP-Server/c719d09ba78c58c8a2083f0967c23fafb2e088bc/gen-val/json-files/ML-KEM-encapDecap-FIPS203/prompt.json
+  - Pinned at: commit c719d09ba78c58c8a2083f0967c23fafb2e088bc (2026-12-01)
+  - Download sha256: `ace9bd00814c71c9b1043438533c28c81f57b880d795ff1ab0d0b5a5edc2f29d`
+  - `spec/vectors/nist-acvp/ML-KEM-encapDecap-FIPS203/prompt.json` sha256 `ace9bd00814c71c9b1043438533c28c81f57b880d795ff1ab0d0b5a5edc2f29d`
+- Download: https://raw.githubusercontent.com/usnistgov/ACVP-Server/c719d09ba78c58c8a2083f0967c23fafb2e088bc/gen-val/json-files/ML-KEM-encapDecap-FIPS203/expectedResults.json
+  - Pinned at: commit c719d09ba78c58c8a2083f0967c23fafb2e088bc (2026-12-01)
+  - Download sha256: `47709884b4d8b462f5fa7de8b5f88a06b9a774e223c55f32c004351c65fcf122`
+  - `spec/vectors/nist-acvp/ML-KEM-encapDecap-FIPS203/expectedResults.json` sha256 `47709884b4d8b462f5fa7de8b5f88a06b9a774e223c55f32c004351c65fcf122`
 
 ## beryl-generated
 
