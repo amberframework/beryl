@@ -147,6 +147,23 @@ module Beryl::TLS
       @io.write(gathered)
     end
 
+    # Lets go of the read-ahead, plaintext and write buffers when nothing
+    # waits in them, so an idle connection holds none sized for a past
+    # record (a handshake flight, a ClientHello). The next record sizes
+    # them again.
+    def release_idle_buffers : Nil
+      if @read_start == @read_end
+        @read_storage = Bytes.empty
+        @read_start = 0
+        @read_end = 0
+      end
+      @read_plaintext_storage = Bytes.empty
+      if @gathered_bytesize == 0
+        @write_record_storage = Bytes.empty
+        @write_scratch_storage = Bytes.empty
+      end
+    end
+
     # The bytes gathered and not yet sent.
     def gathered_bytesize : Int32
       @gathered_bytesize

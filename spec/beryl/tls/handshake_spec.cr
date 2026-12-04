@@ -233,6 +233,8 @@ describe "Beryl::TLS handshakes over a socket pair" do
       server_result = server_channel.receive
       raise server_result if server_result.is_a?(Exception)
       server = server_result
+      # The flight is sent and the ClientHello read: no buffer is kept for them.
+      server.buffer_bytesizes.values.all?(0).should be_true
       exchange_data(client, server)
 
       list_of_server_writes = server_writes.list_of_writes.map { |bytes| list_of_record_types(bytes) }

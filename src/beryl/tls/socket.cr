@@ -135,7 +135,9 @@ module Beryl::TLS
       @write_mutex.synchronize do
         check_write_open
         request = request_peer_update ? KeyUpdateRequest::UpdateRequested : KeyUpdateRequest::UpdateNotRequested
-        send_key_update(outcome, request)
+        # A KeyUpdate that does not reach the peer leaves the ends on
+        # different keys: the connection fails with it.
+        with_alert_on_failure { send_key_update(outcome, request) }
         @is_key_update_owed = false
       end
     end
@@ -397,6 +399,9 @@ module Beryl::TLS
         end
         raise ConnectionClosed.new("the handshake failed earlier", AlertDescription::InternalError) if @has_failed
         outcome = with_handshake_deadline { with_alert_on_failure { run_handshake } }
+        # The flight and the ClientHello are sent and read: an idle connection
+        # keeps no buffer sized for them.
+        @record_layer.release_idle_buffers
         @record_layer.largest_outgoing_fragment_bytesize = Math.min(RecordLayer::LARGEST_FRAGMENT_BYTESIZE, (outcome.peer_record_size_limit || 16_385) - 1)
         # Both ends sent record_size_limit, so this end's own limit now holds
         # for what it reads (RFC 8449 §4).
@@ -554,9 +559,15 @@ module Beryl::TLS
         rescue IO::Error
         end
         # The handshake fails on the closed socket; its failure is the
-        # deadline's, whatever it reports.
-        finished.receive
+        # deadline's, whatever it reports. A handshake that finished as the
+        # deadline fired is refused too, and its secrets wiped.
+        late = finished.receive
         @has_failed = true
+        if late.is_a?(HandshakeOutcome)
+          {late.client_application_traffic_secret, late.server_application_traffic_secret,
+           late.exporter_master_secret, late.resumption_master_secret}.each { |secret| Crypto::SecretWiping.wipe(secret) }
+        end
+        @write_mutex.synchronize { wipe_secrets }
         raise HandshakeTimeout.new("the handshake took longer than #{timeout}", AlertDescription::InternalError)
       end
       raise result if result.is_a?(Exception)

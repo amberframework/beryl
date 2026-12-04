@@ -34,6 +34,19 @@ private def expect_alert(description : TLS::AlertDescription, &)
   error.alert_description.should eq(description)
 end
 
+# An IO that keeps the size of each write it is given.
+private class WriteSizeRecordingIO < IO
+  getter list_of_write_bytesizes = [] of Int32
+
+  def read(slice : Bytes) : Int32
+    0
+  end
+
+  def write(slice : Bytes) : Nil
+    @list_of_write_bytesizes << slice.size
+  end
+end
+
 describe Beryl::TLS::RecordProtection do
   context "RFC 8448 §3, every protected record" do
     list_of_cases = [
@@ -433,6 +446,36 @@ describe Beryl::TLS::RecordLayer do
       reader.read_protection = TLS::RecordProtection.new(SUITE, Bytes.new(32, 4))
       list_of_sizes = (1..3).map { (reader.read_after_handshake || fail "missing record")[1].size }
       list_of_sizes.should eq([5, 5, 16_384])
+    end
+
+    it "sends long data in writes of at most one largest record, and keeps at most one gathered" do
+      output = WriteSizeRecordingIO.new
+      layer = TLS::RecordLayer.new(output)
+      layer.write_protection = TLS::RecordProtection.new(SUITE, Bytes.new(32, 4))
+      layer.write_application_data(Bytes.new(40_000, 1))
+      output.list_of_write_bytesizes.should eq([TLS::RecordLayer::LARGEST_PROTECTED_RECORD_BYTESIZE,
+                                                TLS::RecordLayer::LARGEST_PROTECTED_RECORD_BYTESIZE, 5 + 7_232 + 1 + 16])
+      layer.gathered_bytesize.should eq(0)
+      layer.buffer_bytesizes[:write_record].should eq(TLS::RecordLayer::LARGEST_PROTECTED_RECORD_BYTESIZE)
+    end
+
+    it "gathers handshake records until flush, then sends them in one write" do
+      output = WriteSizeRecordingIO.new
+      layer = TLS::RecordLayer.new(output)
+      layer.write_handshake(Bytes[1, 0, 0, 2, 9, 9])
+      layer.write_change_cipher_spec
+      output.list_of_write_bytesizes.should be_empty
+      layer.flush
+      output.list_of_write_bytesizes.should eq([5 + 6 + 6])
+    end
+
+    it "releases its buffers once nothing waits in them" do
+      output = WriteSizeRecordingIO.new
+      layer = TLS::RecordLayer.new(output)
+      layer.write_protection = TLS::RecordProtection.new(SUITE, Bytes.new(32, 4))
+      layer.write_application_data(Bytes.new(1_000, 1))
+      layer.release_idle_buffers
+      layer.buffer_bytesizes.values.all?(0).should be_true
     end
 
     it "writes nothing after close_notify" do
