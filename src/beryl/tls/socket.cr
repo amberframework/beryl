@@ -351,12 +351,15 @@ module Beryl::TLS
           with_alert_on_failure { send_key_update(outcome, KeyUpdateRequest::UpdateNotRequested) }
           @is_key_update_owed = false
         end
-        with_alert_on_failure { @record_layer.write_application_data(slice) }
+        with_alert_on_failure do
+          @record_layer.write_application_data(slice)
+          @record_layer.send_gathered
+        end
       end
     end
 
     def unbuffered_flush : Nil
-      @write_mutex.synchronize { @io.flush }
+      @write_mutex.synchronize { @record_layer.flush }
     end
 
     # Whether `close` has been called. Reads and writes after it raise
@@ -621,7 +624,7 @@ module Beryl::TLS
         @client_application_secret = next_secret(outcome.cipher_suite.hash_algorithm, @client_application_secret)
         replace_write_protection(RecordProtection.new(outcome.cipher_suite, @client_application_secret))
         @sent_key_update_count += 1
-        @io.flush
+        @record_layer.flush
       end
 
       private def wipe_traffic_secrets : Nil
@@ -735,7 +738,7 @@ module Beryl::TLS
         @server_application_secret = next_secret(outcome.cipher_suite.hash_algorithm, @server_application_secret)
         replace_write_protection(RecordProtection.new(outcome.cipher_suite, @server_application_secret))
         @sent_key_update_count += 1
-        @io.flush
+        @record_layer.flush
       end
 
       private def wipe_traffic_secrets : Nil
