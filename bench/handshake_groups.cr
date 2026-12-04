@@ -57,6 +57,7 @@ list_of_cases.each do |handshake_case|
   port = tcp_server.local_address.port
   spawn do
     while tcp = tcp_server.accept?
+      tcp.tcp_nodelay = true
       tls = TLS::Socket::Server.new(tcp, server_context, sync_close: true)
       tls.print "x"
       tls.flush

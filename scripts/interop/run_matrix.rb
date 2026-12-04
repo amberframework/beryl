@@ -19,7 +19,8 @@
 # --chrome adds a cell where that Google Chrome, strictly headless with a
 # throwaway profile, loads a page from the example server, trusting only
 # its leaf's key (--ignore-certificate-errors-spki-list); the cell passes
-# when the server logs X25519MLKEM768 for Chrome's connection.
+# when the server logs X25519MLKEM768 for Chrome's request, after which
+# Chrome and its helpers are killed.
 # --cloudflare adds cells where the example client fetches Cloudflare's
 # /cdn-cgi/trace pages over the internet; each passes when the client
 # negotiated X25519MLKEM768 and the page reports kex=X25519MLKEM768.
@@ -141,6 +142,38 @@ def client_output(command, stdin_data: "")
   end
 rescue Timeout::Error
   "TIMEOUT"
+end
+
+# Runs a browser in its own process group until the server's output on
+# *server_reader* has a line matching *served*, or 90 seconds pass, then
+# kills the browser with all of its helper processes. A headless browser
+# keeps its connection open after the page, so the server's log of the
+# request, not the browser's exit, ends the cell. Returns the server's
+# lines read meanwhile.
+def browser_served_output(command, server_reader, served)
+  pid = Process.spawn(*command, out: File::NULL, err: File::NULL, pgroup: true)
+  output = +""
+  begin
+    Timeout.timeout(90) do
+      loop do
+        line = server_reader.gets or break
+        output << line
+        break if line.match?(served)
+      end
+    end
+  rescue Timeout::Error
+    output << "TIMEOUT\n"
+  ensure
+    begin
+      Process.kill("KILL", -pid)
+    rescue Errno::ESRCH
+    end
+    begin
+      Process.wait(pid)
+    rescue Errno::ECHILD
+    end
+  end
+  output
 end
 
 Dir.mktmpdir("beryl-interop") do |work|
@@ -469,12 +502,19 @@ Dir.mktmpdir("beryl-interop") do |work|
     chrome_version = run_checked({}, chrome, "--version").strip
     versions_extra << chrome_version
     Dir.mktmpdir("beryl-chrome-profile") do |profile|
-      output = with_beryl_server_log.call([]) do |port|
-        client_output([chrome, "--headless=new", "--user-data-dir=#{profile}", "--ignore-certificate-errors-spki-list=#{spki_hash}",
-                       "--no-first-run", "--no-default-browser-check", "--disable-extensions", "--disable-background-networking",
-                       "--disable-component-update", "--disable-sync", "--disable-gpu", "--dump-dom", "https://localhost:#{port}/"])
+      pid, port, reader = start_server([beryl_server, "--port", "0", "--certificate-chain", chain.("p256"), "--private-key", key.("p256")],
+                                       ready: %r{listening on https://127\.0\.0\.1:(\d+)})
+      begin
+        output = browser_served_output([chrome, "--headless=new", "--user-data-dir=#{profile}", "--ignore-certificate-errors-spki-list=#{spki_hash}",
+                                        "--no-first-run", "--no-default-browser-check", "--disable-extensions", "--disable-background-networking",
+                                        "--disable-component-update", "--disable-sync", "--disable-gpu", "https://localhost:#{port}/"],
+                                       reader, /^tls: /)
+      ensure
+        stop_server(pid)
       end
-      record.call("#{chrome_version} -> Beryl server", "X25519MLKEM768, headless", output, [/hello from beryl/, /tls: \S+ TLSv1\.3 \S+ X25519MLKEM768/])
+      # The server logs a request only after a completed handshake on that
+      # connection, so its line is the proof of the negotiated group.
+      record.call("#{chrome_version} -> Beryl server", "X25519MLKEM768, headless", output, [/^tls: \S+ TLSv1\.3 \S+ X25519MLKEM768$/])
       File.write(File.join(work, "chrome-cell.log"), output)
       puts output.lines.grep(/^tls: /).map { |line| "    | #{line}" }.join
     end

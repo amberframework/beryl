@@ -59,7 +59,13 @@ server.listen
 
 Handshake time, Beryl to Beryl over loopback, both ends in one process (`bench/handshake_groups.cr`, release build, median of 200 handshakes each, P-256 certificate, no resumption):
 
-HANDSHAKE_TABLE
+| Case | Negotiated | Median | 10th percentile | 90th percentile |
+|---|---|---|---|---|
+| Hybrid to hybrid (defaults on both ends) | X25519MLKEM768 | 566 µs | 515 µs | 739 µs |
+| Both shares to an X25519-only server | X25519 | 491 µs | 447 µs | 719 µs |
+| Hybrid share only to an X25519-only server, HelloRetryRequest | X25519 | 527 µs | 467 µs | 753 µs |
+
+Apple M1 Max, the quietest of three runs; the machine was shared with other work, and the two busier runs measured medians of 0.67 to 1.9 ms. The hybrid costs about 75 µs over X25519 here (both ends' ML-KEM work and about 2.3 KB more on the wire), and the HelloRetryRequest about 35 µs over the two-share ClientHello on loopback; across a network it adds one round trip.
 
 ## Client certificates on the client
 
@@ -146,7 +152,7 @@ The classes are shaped like `OpenSSL::SSL`, so the crystal-alpha fork can alias 
 
 - RFC 8448: every secret, key, IV and Finished value of §3 to §5 (`spec/beryl/tls/key_schedule_spec.cr`); every protected record of §3 and §5 (`record_layer_spec.cr`); the client engine reproduces §3's Finished, application data and close_notify records byte for byte from the trace's server flight, the server engine reproduces §3's ServerHello and handshake secrets, and every handshake message of §3 to §7 decodes and re-encodes byte for byte (`rfc8448_handshake_spec.cr`). The trace server key is RSA-1024, which Beryl refuses by design; the specs check its signatures with a spec-only verifier.
 - Loopback handshakes for every suite, group and key type, HelloRetryRequest, resumption, ALPN, KeyUpdate, close_notify and each refusal (`handshake_spec.cr`); `X25519MLKEM768` defaults, its wire layout, each malformed share on both sides, and the HelloRetryRequest paths to and from it (`hybrid_key_exchange_spec.cr`).
-- Interop: INTEROP_COUNT cells against OpenSSL 4.1.0 (`s_client`, `s_server`), curl 8.23.0 and Go 1.27.4's crypto/tls, in both roles, each tool pinned and checked by sha256 (`scripts/interop/`, `TOOLS.md` there; CI job `tls-interop`), `X25519MLKEM768` with each of them included. `--chrome PATH` adds headless Google Chrome loading a page from the example server, and `--cloudflare` adds the example client fetching Cloudflare's `/cdn-cgi/trace`; both negotiate `X25519MLKEM768`.
+- Interop: 62 cells against OpenSSL 4.1.0 (`s_client`, `s_server`), curl 8.23.0 and Go 1.27.4's crypto/tls, in both roles, each tool pinned and checked by sha256 (`scripts/interop/`, `TOOLS.md` there; CI job `tls-interop`), `X25519MLKEM768` with each of them included. `--chrome PATH` adds headless Google Chrome loading a page from the example server, and `--cloudflare` adds the example client fetching Cloudflare's `/cdn-cgi/trace`; both negotiate `X25519MLKEM768` (65 cells in all).
 - Fuzzing: `spec/fuzz/tls_handshake_fuzz.cr` mutates recorded handshakes through every decoder and both state machines; 200,000 iterations in CI (`tls-fuzz`).
 - BoGo, BoringSSL's TLS test suite at a pinned commit, through `spec/bogo/beryl_bogo_shim.cr` (CI job `tls-bogo`). Every enabled test passes. `spec/bogo/config.json` gives a reason for each disabled test: the test needs TLS 1.2 (B6), a group or feature Beryl does not have, or a behavior where Beryl follows RFC 9846 and BoringSSL is stricter or picks another alert. The shim declines a test (exit 89) that asks for something Beryl does not do and logs the flag that declined it.
 - tlsfuzzer's TLS 1.3 scripts at pinned commits against the example server (CI job `tls-tlsfuzzer`), every probe of each script (`-n 0` where a script samples). `scripts/tlsfuzzer/config.json` lists each script's expected failures and each script not run, with a reason for every one.
