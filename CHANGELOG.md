@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- TLS: the record layer gathers the records it writes and sends each
+  handshake flight in one write (at `flush`), and each
+  `write_application_data` call in one write with any handshake records
+  gathered before it (one write per largest record for longer data). Before,
+  each record, and a plaintext record's header and body, were separate
+  writes; Crystal sockets are unbuffered, so with `TCP_NODELAY` each was its
+  own TCP segment (a 5-byte ServerHello header went out alone). A full
+  handshake and one exchange now take 3 server writes instead of 9.
+- TLS: over a socket, a connection's handshake runs in a fiber of its own
+  while the connection's fiber waits on the handshake deadline. The key
+  exchange and signature reach deep into the stack, and a fiber's stack pages
+  stay resident while it lives; the handshake fiber ends with the handshake,
+  so an idle connection no longer keeps them.
+
 - ML-KEM-768 (FIPS 203), `Beryl::Crypto::V1::MLKEM768`: key generation from
   random or given seeds, encapsulation, and decapsulation with implicit
   rejection; `DecapsulationKey#seed` (d ‖ z) and `Encapsulation#wipe`; the
