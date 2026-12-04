@@ -37,6 +37,10 @@ When the bytes must stay the same forever (a file format, a protocol, a stored s
 | `SHA384` | `SecureHashWith384BitDigest` | FIPS 180-4 | 48 bytes | 128 bytes |
 | `SHA512` | `SecureHashWith512BitDigest` | FIPS 180-4 | 64 bytes | 128 bytes |
 | `SHA512_256` | `SecureHashWith512BitStateAnd256BitDigest` | FIPS 180-4 | 32 bytes | 128 bytes |
+| `SHA3_256` | `SecureHash3With256BitDigest` | FIPS 202 | 32 bytes | 136 bytes |
+| `SHA3_512` | `SecureHash3With512BitDigest` | FIPS 202 | 64 bytes | 72 bytes |
+| `SHAKE128` | `ExtendableOutputFunctionWith128BitSecurity` | FIPS 202 | any length | 168 bytes |
+| `SHAKE256` | `ExtendableOutputFunctionWith256BitSecurity` | FIPS 202 | any length | 136 bytes |
 | `HMAC(D)` | `HashBasedMessageAuthenticationCode(D)` | RFC 2104 | as `D` | |
 | `HKDF(D)` | `HashBasedKeyDerivationFunction(D)` | RFC 5869 | | |
 
@@ -75,6 +79,22 @@ pseudorandom_key = hkdf.extract(shared_secret, salt: salt)
 key = hkdf.expand(pseudorandom_key, info: "tls13 key", bytesize: 16)
 ```
 
+### SHA-3 and SHAKE
+
+SHA3-256 and SHA3-512 are `::Digest` subclasses like the SHA-2 hashes. SHAKE128 and SHAKE256 are extendable-output functions: absorb with `update`, then read as many bytes as wanted with `squeeze`, in as many calls as wanted. Successive reads continue one output stream, so reading 10 bytes and then 22 gives the same 32 bytes as reading 32 at once. Once output has been read, `update` raises `Beryl::Crypto::AbsorbAfterSqueeze` until `reset`.
+
+```crystal
+Beryl::Crypto::V1::SHA3_256.hexdigest("abc")
+Beryl::Crypto::V1::SHAKE256.digest("a seed", 64) # 64 bytes
+
+reader = Beryl::Crypto::V1::SHAKE128.new.update("a seed").update("more of it")
+reader.squeeze(168) # the first block
+reader.squeeze(32)  # the next 32 bytes
+reader.reset        # ready for another message
+```
+
+All four run on one Keccak-f[1600] permutation over 64-bit lanes (`keccak_permutation.cr`), written out round by round by a macro: exclusive or, and, not and rotation by constants only, so its time does not depend on the state. They are portable Crystal on every processor. ML-KEM-768 ([key-encapsulation.md](key-encapsulation.md)) uses them for its hashes, its pseudorandom function and its matrix sampler.
+
 ### `Beryl::Crypto::Compatibility`: only for formats that already exist
 
 | Short name | Full class name | Standard | Still needed by |
@@ -98,7 +118,7 @@ salted_password = pbkdf2.derive_key(password, salt: salt, iteration_count: 4096,
 ### Errors
 
 Every error descends from `Beryl::Error` through `Beryl::Crypto::Error`:
-`DerivedKeyTooLong`, `DerivedKeySizeIsNegative`, `IterationCountTooSmall`, `MessageTooLong`, `OutputSizeMismatch`, `TruncatedTagTooShort`.
+`AbsorbAfterSqueeze`, `DerivedKeyTooLong`, `DerivedKeySizeIsNegative`, `IterationCountTooSmall`, `MessageTooLong`, `OutputSizeMismatch`, `TruncatedTagTooShort`.
 
 ## Speed
 
@@ -190,7 +210,7 @@ The compiled-code check is a taint analysis written for this code, one function 
 
 ### Published vectors
 
-4,957 cases in all (4,955 in the quick suite, 2 under `--tag slow`).
+8,949 cases in all (8,947 in the quick suite, 2 under `--tag slow`).
 
 | Algorithm | NIST CAVP | RFC | Wycheproof |
 |---|---|---|---|
@@ -202,6 +222,10 @@ The compiled-code check is a taint analysis written for this code, one function 
 | SHA-512/256 | 357 | | |
 | MD5 | | 7 (RFC 1321) | |
 | HMAC-MD5 | | 7 (RFC 2202) | |
+| SHA3-256 | 337 | | |
+| SHA3-512 | 273 | | |
+| SHAKE128 | 1,663 | | |
+| SHAKE256 | 1,719 | | |
 | HMAC-SHA-1 | 300 | 7 (RFC 2202) | 170 |
 | HMAC-SHA-224 | 375 | 7 (RFC 4231) | 172 |
 | HMAC-SHA-256 | 225 | 7 (RFC 4231) | 174 |
@@ -221,15 +245,18 @@ Notes on the counts:
 - Each SHA row is the short-message file, the long-message file and the 100 Monte Carlo checkpoints. A checkpoint is the result of 1,000 chained digests, so the six Monte Carlo files stand for 600,000 digests.
 - The CAVP HMAC cases include tags cut to as few as half the digest; each is checked through `verify` at its stated length, and again with one bit changed, which must be refused.
 - Wycheproof: every case marked `valid` is accepted and every case marked `invalid` is rejected. The pinned files hold no case marked `acceptable`; if a later pin adds one, the suite prints Beryl's decision for it after the run.
+- The SHA-3 rows are the short- and long-message files and the 100 Monte Carlo checkpoints (each the last of 1,000 chained digests). The SHAKE rows add the variable-output file, read in two `squeeze` calls per case, and SHAKEVS Monte Carlo, whose output length changes with each output.
 - MD5 has no CAVP file. It is covered by RFC 1321 appendix A.5 and by the differential.
 
 ### Vector sources
 
-Vector files are data, pinned by sha256. `scripts/fetch_vectors.rb` downloads them and refuses any byte that differs from `spec/vectors/manifest.json`; the spec suite checks each file's sha256 again before reading it and fails, naming the file, on any difference. The full list of 38 files with their sha256 is in [`spec/vectors/SOURCES.md`](../../spec/vectors/SOURCES.md). The downloads:
+Vector files are data, pinned by sha256. `scripts/fetch_vectors.rb` downloads them and refuses any byte that differs from `spec/vectors/manifest.json`; the spec suite checks each file's sha256 again before reading it and fails, naming the file, on any difference. The full list of files with their sha256 is in [`spec/vectors/SOURCES.md`](../../spec/vectors/SOURCES.md). The downloads:
 
 | Source | Download | sha256 |
 |---|---|---|
 | NIST CAVP, SHA byte-oriented vectors (SHAVS) | https://csrc.nist.gov/CSRC/media/Projects/Cryptographic-Algorithm-Validation-Program/documents/shs/shabytetestvectors.zip | `929ef80b7b3418aca026643f6f248815913b60e01741a44bba9e118067f4c9b8` |
+| NIST CAVP, SHA-3 byte-oriented vectors (SHA3VS) | https://csrc.nist.gov/CSRC/media/Projects/Cryptographic-Algorithm-Validation-Program/documents/sha3/sha-3bytetestvectors.zip | `cd07701af2e47f5cc889d642528b4bf11f8b6eb55797c7307a96828ed8d8fc8c` |
+| NIST CAVP, SHAKE byte-oriented vectors (SHAKEVS) | https://csrc.nist.gov/CSRC/media/Projects/Cryptographic-Algorithm-Validation-Program/documents/sha3/shakebytetestvectors.zip | `debfebc3157b3ceea002b84ca38476420389a3bf7e97dc5f53ea4689a16de4c7` |
 | NIST CAVP, HMAC vectors | https://csrc.nist.gov/CSRC/media/Projects/Cryptographic-Algorithm-Validation-Program/documents/mac/hmactestvectors.zip | `418c3837d38f249d6668146bd0090db24dd3c02d2e6797e3de33860a387ae4bd` |
 | Wycheproof `testvectors_v1` | https://github.com/C2SP/wycheproof at commit `65ca494727a52944c204441c860b039e6786b99b` (2026-11-11), 13 files | per file, in `SOURCES.md` |
 | RFC 1321, 2202, 4231, 5869, 6070, 7914 | https://www.rfc-editor.org/rfc/ | per file, in `SOURCES.md` |
