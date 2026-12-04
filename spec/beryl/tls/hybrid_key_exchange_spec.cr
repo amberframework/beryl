@@ -138,6 +138,43 @@ private def valid_client_share : Bytes
   HybridExchange.new(MLKEM768::DecapsulationKey.generate, Beryl::Crypto::V1::X25519::PrivateKey.generate).public_key_bytes
 end
 
+# Writes through to *io*, flipping the first byte of the ML-KEM ciphertext
+# in the server's X25519MLKEM768 key share as it passes.
+private class CiphertextTamperingIO < IO
+  # The key_share entry's start: group 0x11EC, then its length, 1,120.
+  SHARE_HEADER = Bytes[0x11, 0xEC, 0x04, 0x60]
+
+  @has_tampered = false
+
+  def initialize(@io : IO)
+  end
+
+  def read(slice : Bytes) : Int32
+    @io.read(slice)
+  end
+
+  def write(slice : Bytes) : Nil
+    unless @has_tampered
+      (0..slice.size - SHARE_HEADER.size - 1).each do |offset|
+        next unless slice[offset, SHARE_HEADER.size] == SHARE_HEADER
+        slice = slice.dup
+        slice[offset + SHARE_HEADER.size] ^= 1
+        @has_tampered = true
+        break
+      end
+    end
+    @io.write(slice)
+  end
+
+  def flush : Nil
+    @io.flush
+  end
+
+  def close : Nil
+    @io.close
+  end
+end
+
 describe "Beryl::TLS X25519MLKEM768" do
   context "defaults" do
     it "lists X25519MLKEM768 first, then X25519 and secp256r1" do
@@ -311,6 +348,26 @@ describe "Beryl::TLS X25519MLKEM768" do
       server_share = HybridExchange.respond(valid_client_share, TLS::HandshakeRandomness.new).server_key_exchange
       server_share[1088, 32].fill(0)
       client_alert_for_server_share(server_share).should eq(TLS::AlertDescription::IllegalParameter)
+    end
+  end
+
+  context "a tampered ciphertext" do
+    it "decapsulates to another secret, so the client cannot open the server's flight (bad_record_mac)" do
+      client_io, server_io = UNIXSocket.pair
+      server_done = Channel(Exception?).new(1)
+      spawn do
+        TLS::Socket::Server.new(CiphertextTamperingIO.new(server_io), TlsHarness.server_context, sync_close: true)
+        server_done.send(nil)
+      rescue error
+        server_io.close
+        server_done.send(error)
+      end
+      error = expect_raises(TLS::Error) do
+        TLS::Socket::Client.new(client_io, TlsHarness.client_context, sync_close: true, hostname: "localhost")
+      end
+      error.alert_description.should eq(TLS::AlertDescription::BadRecordMac)
+      client_io.close
+      server_done.receive.should be_a(Exception)
     end
   end
 

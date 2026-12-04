@@ -9,6 +9,18 @@
   the peer still sends, so closing a connection the peer is still writing to
   no longer turns into a reset that discards records it has not read. A
   write after it raises `IO::Error`; `#write_closed?` reports it.
+- TLS: `X25519MLKEM768` (codepoint 0x11EC, draft-ietf-tls-ecdhe-mlkem), the
+  hybrid of ML-KEM-768 and X25519, is Beryl's first group. The defaults are
+  now `[X25519MLKEM768, X25519, Secp256r1]`, and the client's first
+  ClientHello carries shares for `X25519MLKEM768` and `X25519`, so a server
+  without ML-KEM still picks X25519 in one round trip. A server takes
+  `X25519MLKEM768` whenever it is the first of its groups the client lists,
+  asking with a HelloRetryRequest when the client sent no share for it.
+  Malformed hybrid shares end the handshake with `illegal_parameter`.
+  `KeyExchange.respond` gives the server its share and the secret from the
+  client's share, for every group. Interop with OpenSSL 4.1.0, curl, Go
+  1.27.4, headless Chrome and Cloudflare; `bench/handshake_groups.cr` times
+  handshakes by group.
 
 ## 0.2.5 (2026-11-28)
 

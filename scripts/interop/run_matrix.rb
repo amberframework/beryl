@@ -410,13 +410,17 @@ Dir.mktmpdir("beryl-interop") do |work|
   record.call("openssl s_client -> Beryl server", "X25519MLKEM768 with OpenSSL's default groups", output,
               [/Negotiated TLS1\.3 group: X25519MLKEM768/, /tls: \S+ TLSv1\.3 \S+ X25519MLKEM768/, /hello from beryl/])
   # OpenSSL sends a share for its first group only; Beryl asks for the
-  # hybrid with a HelloRetryRequest.
+  # hybrid with a HelloRetryRequest, which -msg shows as a second
+  # ClientHello.
   output = with_beryl_server_log.call([]) { |port| client_output(s_client.(port, "-groups", "X25519:X25519MLKEM768", "-msg", "-ign_eof"), stdin_data: get) }
   record.call("openssl s_client -> Beryl server", "HelloRetryRequest to X25519MLKEM768", output,
-              [/HelloRetryRequest|Hello Retry Request/i, /Negotiated TLS1\.3 group: X25519MLKEM768/, /tls: \S+ TLSv1\.3 \S+ X25519MLKEM768/, /hello from beryl/])
-  output = with_beryl_server_log.call(["--groups", "X25519,Secp256r1"]) { |port| client_output(s_client.(port, "-groups", "X25519MLKEM768:X25519", "-ign_eof"), stdin_data: get) }
-  record.call("openssl s_client -> Beryl server", "X25519 when the server leaves out X25519MLKEM768", output,
-              [/Negotiated TLS1\.3 group: X25519\n/, /tls: \S+ TLSv1\.3 \S+ X25519\n/, /hello from beryl/])
+              [/ClientHello.*ClientHello/m, /Negotiated TLS1\.3 group: X25519MLKEM768/, /tls: \S+ TLSv1\.3 \S+ X25519MLKEM768/, /hello from beryl/])
+  # Here OpenSSL sends only the hybrid share, and a server without the
+  # hybrid asks for X25519 (OpenSSL names a classical group as its "Peer
+  # Temp Key").
+  output = with_beryl_server_log.call(["--groups", "X25519,Secp256r1"]) { |port| client_output(s_client.(port, "-groups", "X25519MLKEM768:X25519", "-msg", "-ign_eof"), stdin_data: get) }
+  record.call("openssl s_client -> Beryl server", "HelloRetryRequest to X25519 when the server leaves out X25519MLKEM768", output,
+              [/ClientHello.*ClientHello/m, /Peer Temp Key: X25519,/, /tls: \S+ TLSv1\.3 \S+ X25519\n/, /hello from beryl/])
   output = with_beryl_server_log.call([]) { |port| client_output(curl.(port, "--curves", "X25519MLKEM768")) }
   record.call("curl -> Beryl server", "X25519MLKEM768", output, [%r{TLSv1\.3 / \S+ / X25519MLKEM768}, /tls: \S+ TLSv1\.3 \S+ X25519MLKEM768/, /hello from beryl/])
   output = with_beryl_server_log.call([]) { |port| client_output(go_client.(port, "-groups", "X25519MLKEM768")) }
