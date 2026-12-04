@@ -2,13 +2,18 @@
 
 ## 0.2.6 (2026-12-04)
 
-`TLS::Socket#close_write`, and the lowest Crystal the whole spec suite passes
-on, so Amber and Grant can depend on Beryl as a shard.
+`TLS::Socket#close_write`, a certificate parsing fix, and the lowest Crystal
+the whole spec suite passes on, so Amber and Grant can depend on Beryl as a
+shard.
 
 - `crystal:` in shard.yml is now `">= 1.19.0"` (it was `">= 1.21.0"`), with
   no source change. CI runs the type checks, the quick suite and the slow
   vectors on Crystal 1.19.0, installed from its release tarball and checked
   by sha256, beside the existing 1.21.0 jobs.
+- `Certificates::Certificate.new` raises `MalformedCertificate` for an
+  explicit version INTEGER outside v2 and v3 that does not fit in 32 bits;
+  it raised `OverflowError`, which callers rescuing the shard's errors did
+  not catch. The DER fuzzer found it (CI run 47295558693).
 - `Beryl::TLS::Socket#close_write` ends this side of a connection and keeps the
   other open (RFC 8446 §6.1): it sends what was written, then close_notify,
   then shuts down the write side of the socket below. The peer reads every
