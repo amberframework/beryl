@@ -271,6 +271,10 @@ module Beryl::Crypto::V1::ModuleLatticeKeyEncapsulation768
       quotient = ((dividend.to_u64 &* BARRETT_MULTIPLIER) >> BARRETT_SHIFT).to_u32!
       remainder = dividend &- quotient &* Q.to_u32
       quotient &+= ((Q.to_u32 // 2) &- remainder) >> 31
+      # Defensive: for d ≤ 11 Barrett's quotient falls short only when the
+      # fraction is below 0.15, so the remainder stays under 1.15q and this
+      # step never adds 1. It mirrors Go's code, costs two instructions and
+      # keeps the rounding right should the reduction ever change.
       quotient &+= ((Q.to_u32 + Q.to_u32 // 2) &- remainder) >> 31
       (quotient & ((1_u32 << bit_count) &- 1)).to_u16!
     end

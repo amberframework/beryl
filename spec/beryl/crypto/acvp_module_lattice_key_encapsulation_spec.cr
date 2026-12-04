@@ -24,6 +24,14 @@ private def prompt_groups_of(directory : String) : Array(Acvp::MlKemPromptGroup)
   prompt_set.list_of_test_groups.select { |test_group| test_group.parameter_set == PARAMETER_SET }
 end
 
+# Runs one case, naming its vector set, test group and test case when it
+# fails.
+private def check_case(directory : String, test_group : Acvp::MlKemPromptGroup, test : Acvp::MlKemPromptTest, &) : Nil
+  yield
+rescue failure : Spec::AssertionFailed
+  fail "#{directory} tgId #{test_group.test_group_id} tcId #{test.test_case_id}: #{failure.message}"
+end
+
 # Returns whether reading the key raised no `Beryl::Crypto::Error`.
 private def accepted?(&) : Bool
   yield
@@ -41,9 +49,11 @@ describe "NIST ACVP ML-KEM-768 vectors" do
     list_of_groups.each do |test_group|
       test_group.list_of_tests.each do |test|
         expected = expected_by_case[{test_group.test_group_id, test.test_case_id}]
-        key = MLKEM768::DecapsulationKey.from_seed(test.d.hexbytes, test.z.hexbytes)
-        key.encapsulation_key.to_slice.hexstring.should eq(expected.encapsulation_key.downcase)
-        key.to_slice.hexstring.should eq(expected.decapsulation_key.downcase)
+        check_case("ML-KEM-keyGen-FIPS203", test_group, test) do
+          key = MLKEM768::DecapsulationKey.from_seed(test.d.hexbytes, test.z.hexbytes)
+          key.encapsulation_key.to_slice.hexstring.should eq(expected.encapsulation_key.downcase)
+          key.to_slice.hexstring.should eq(expected.decapsulation_key.downcase)
+        end
         VectorCaseCount.record_in_group("ML-KEM-768", "ACVP", "keyGen #{test_group.test_type}")
       end
     end
@@ -58,21 +68,23 @@ describe "NIST ACVP ML-KEM-768 vectors" do
       list_of_groups.each do |test_group|
         test_group.list_of_tests.each do |test|
           expected = expected_by_case[{test_group.test_group_id, test.test_case_id}]
-          case function
-          when "encapsulation"
-            encapsulation = MLKEM768::EncapsulationKey.new(test.encapsulation_key.hexbytes).encapsulate(test.message.hexbytes)
-            encapsulation.ciphertext.hexstring.should eq(expected.ciphertext.downcase)
-            encapsulation.shared_secret.hexstring.should eq(expected.shared_secret.downcase)
-          when "decapsulation"
-            # A modified ciphertext still has an expected secret: J(z ‖ c).
-            key = MLKEM768::DecapsulationKey.new(test.decapsulation_key.hexbytes)
-            key.decapsulate(test.ciphertext.hexbytes).hexstring.should eq(expected.shared_secret.downcase)
-          when "encapsulationKeyCheck"
-            is_accepted = accepted? { MLKEM768::EncapsulationKey.new(test.encapsulation_key.hexbytes) }
-            is_accepted.should eq(expected.test_passed)
-          else
-            is_accepted = accepted? { MLKEM768::DecapsulationKey.new(test.decapsulation_key.hexbytes) }
-            is_accepted.should eq(expected.test_passed)
+          check_case("ML-KEM-encapDecap-FIPS203", test_group, test) do
+            case function
+            when "encapsulation"
+              encapsulation = MLKEM768::EncapsulationKey.new(test.encapsulation_key.hexbytes).encapsulate(test.message.hexbytes)
+              encapsulation.ciphertext.hexstring.should eq(expected.ciphertext.downcase)
+              encapsulation.shared_secret.hexstring.should eq(expected.shared_secret.downcase)
+            when "decapsulation"
+              # A modified ciphertext still has an expected secret: J(z ‖ c).
+              key = MLKEM768::DecapsulationKey.new(test.decapsulation_key.hexbytes)
+              key.decapsulate(test.ciphertext.hexbytes).hexstring.should eq(expected.shared_secret.downcase)
+            when "encapsulationKeyCheck"
+              is_accepted = accepted? { MLKEM768::EncapsulationKey.new(test.encapsulation_key.hexbytes) }
+              is_accepted.should eq(expected.test_passed)
+            else
+              is_accepted = accepted? { MLKEM768::DecapsulationKey.new(test.decapsulation_key.hexbytes) }
+              is_accepted.should eq(expected.test_passed)
+            end
           end
           VectorCaseCount.record_in_group("ML-KEM-768", "ACVP", "encapDecap #{function}")
         end

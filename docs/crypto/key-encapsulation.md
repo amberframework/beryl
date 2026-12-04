@@ -27,17 +27,19 @@ decapsulation_key.decapsulate(encapsulation.ciphertext)
 | `DecapsulationKey.from_seed(d, z)` | the key the two seeds determine (for vectors, and for keys stored as their 64-byte seed) | ML-KEM.KeyGen_internal, Algorithm 16 |
 | `DecapsulationKey.new(expanded)` | reads the 2,400-byte form ŝ ‖ ek ‖ H(ek) ‖ z after the hash check | §7.1, §7.3 |
 | `#encapsulation_key`, `#to_slice` | the public key; the 2,400-byte form | |
+| `#seed` | the 64-byte d ‖ z of a key made by `generate` or `from_seed`, the form §7.1 recommends storing; `nil` for a key read from 2,400 bytes | §7.1 |
 | `#decapsulate(ciphertext)` | the 32-byte shared secret, with implicit rejection | ML-KEM.Decaps, Algorithms 18 and 21 |
 | `EncapsulationKey.new(bytes)` | reads 1,184 bytes after the modulus check | §7.2 |
 | `#encapsulate`, `#encapsulate(message)` | a ciphertext and shared secret, from a random message or from the 32 bytes given (for vectors) | ML-KEM.Encaps, Algorithms 17 and 20 |
+| `Encapsulation#wipe` | overwrites the returned shared secret once the caller has used it | |
 
 Sizes are the constants `ENCAPSULATION_KEY_SIZE` (1,184), `DECAPSULATION_KEY_SIZE` (2,400), `CIPHERTEXT_SIZE` (1,088) and `SHARED_SECRET_SIZE` (32).
 
-Errors all descend from `Beryl::Crypto::Error`: `InvalidEncapsulationKey` for an encapsulation key of the wrong size or with a coefficient not below q; `InvalidDecapsulationKey` for a decapsulation key of the wrong size, whose stored hash does not match its encapsulation key, or whose embedded encapsulation key fails the modulus check, and for seeds that are not 32 bytes; `CiphertextSizeMismatch` when a ciphertext is not 1,088 bytes. That is the only way `decapsulate` raises: any 1,088-byte ciphertext gets a secret, and one that was not made for this key gets J(z ‖ c), a value unrelated to the real secret, so a caller learns nothing from which it got.
+Errors all descend from `Beryl::Crypto::Error`: `InvalidEncapsulationKey` for an encapsulation key of the wrong size or with a coefficient not below q; `InvalidDecapsulationKey` for a decapsulation key of the wrong size, whose stored hash does not match its encapsulation key, or whose embedded encapsulation key fails the modulus check, `KeySizeMismatch` for seeds or a message that are not 32 bytes; `CiphertextSizeMismatch` when a ciphertext is not 1,088 bytes. That is the only way `decapsulate` raises: any 1,088-byte ciphertext gets a secret, and one that was not made for this key gets J(z ‖ c), a value unrelated to the real secret, so a caller learns nothing from which it got.
 
 ### Choices that differ from some other libraries
 
-- **The embedded encapsulation key is checked too.** FIPS 203 §7.3 asks only for the hash check when a 2,400-byte key is read; Beryl also runs the §7.2 modulus check on the encapsulation key inside it, as Go's `crypto/mlkem` does. ŝ itself is reduced mod q as it is read, as ByteDecode₁₂ specifies, rather than checked, so reading it does not branch on secret data.
+- **The embedded encapsulation key is checked too.** FIPS 203 §7.3 asks only for the hash check when a 2,400-byte key is read; Beryl also runs the §7.2 modulus check on the encapsulation key inside it. ŝ itself is reduced mod q as it is read, as ByteDecode₁₂ specifies, rather than checked, so reading it does not branch on secret data.
 - **The matrix Â is expanded once per key.** An `EncapsulationKey` keeps Â (4.5 KiB) beside t̂, so encapsulating to the same key many times, and the re-encryption inside every decapsulation, skip the nine SHAKE128 samplings.
 
 ## How the code avoids leaking secrets

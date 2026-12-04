@@ -28,8 +28,11 @@ module Beryl::Crypto::V1
       @sponge.squeeze(output)
     end
 
-    # Returns the next *bytesize* bytes of output.
+    # Returns the next *bytesize* bytes of output. Raises
+    # `OutputSizeMismatch` for a negative *bytesize*.
     def squeeze(bytesize : Int32) : Bytes
+      raise OutputSizeMismatch.new("cannot read #{bytesize} bytes of output") if bytesize < 0
+
       output = Bytes.new(bytesize)
       @sponge.squeeze(output)
       output
