@@ -525,39 +525,42 @@ module Beryl::TLS
     end
 
     # Bounds the whole handshake by `Limits#handshake_timeout` when the
-    # IO below is a socket: a watchdog fiber closes the socket at the
-    # deadline, so a peer that trickles bytes or stops reading cannot hold
-    # the connection open.
-    private def with_handshake_deadline(&)
+    # IO below is a socket, so a peer that trickles bytes or stops reading
+    # cannot hold the connection open: at the deadline the socket is
+    # closed.
+    #
+    # Over a socket the handshake runs in a fiber of its own while this
+    # fiber waits on the deadline. Its key exchange and signature use far
+    # more stack than serving the connection does, and a fiber's stack
+    # pages stay resident for as long as the fiber lives; run here, they
+    # would stay with every idle connection. The handshake fiber ends with
+    # the handshake, and its stack goes back to the pool for the next one.
+    private def with_handshake_deadline(&block : -> HandshakeOutcome) : HandshakeOutcome
       io = @io
-      unless io.is_a?(::Socket)
-        return yield
+      return block.call unless io.is_a?(::Socket)
+      finished = Channel(HandshakeOutcome | Exception).new(1)
+      spawn(name: "beryl-handshake") do
+        finished.send(block.call)
+      rescue error
+        finished.send(error)
       end
-      done = Channel(Nil).new(1)
-      has_timed_out = false
       timeout = @limits.handshake_timeout
-      spawn do
-        select
-        when done.receive
-        when timeout(timeout)
-          has_timed_out = true
-          begin
-            io.close
-          rescue IO::Error
-          end
+      result = select
+      when value = finished.receive
+        value
+      when timeout(timeout)
+        begin
+          io.close
+        rescue IO::Error
         end
+        # The handshake fails on the closed socket; its failure is the
+        # deadline's, whatever it reports.
+        finished.receive
+        @has_failed = true
+        raise HandshakeTimeout.new("the handshake took longer than #{timeout}", AlertDescription::InternalError)
       end
-      begin
-        yield
-      rescue error : IO::Error
-        if has_timed_out
-          @has_failed = true
-          raise HandshakeTimeout.new("the handshake took longer than #{timeout}", AlertDescription::InternalError)
-        end
-        raise error
-      ensure
-        done.send(nil) unless has_timed_out
-      end
+      raise result if result.is_a?(Exception)
+      result
     end
 
     # The client end. The handshake runs in the constructor.
