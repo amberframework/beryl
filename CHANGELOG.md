@@ -4,7 +4,8 @@
 
 - ML-KEM-768 (FIPS 203), `Beryl::Crypto::V1::MLKEM768`: key generation from
   random or given seeds, encapsulation, and decapsulation with implicit
-  rejection; the 1,184-byte encapsulation key with the modulus check of §7.2
+  rejection; `DecapsulationKey#seed` (d ‖ z) and `Encapsulation#wipe`; the
+  1,184-byte encapsulation key with the modulus check of §7.2
   and the 2,400-byte decapsulation key with the hash check of §7.3. Pure
   Crystal on the design of Go's `crypto/internal/fips140/mlkem`: Barrett
   reduction and masks, compression without division, a constant-time

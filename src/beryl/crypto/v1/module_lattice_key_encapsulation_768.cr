@@ -69,12 +69,19 @@ module Beryl::Crypto::V1
     end
 
     # The result of encapsulation: the ciphertext to send and the shared
-    # secret to keep.
+    # secret to keep. The caller owns the secret; `wipe` overwrites it once
+    # it has been used (copied into a key schedule, for example).
     struct Encapsulation
       getter ciphertext : Bytes
       getter shared_secret : Bytes
 
       def initialize(@ciphertext : Bytes, @shared_secret : Bytes)
+      end
+
+      # Overwrites the shared secret with zeros, in place: every slice that
+      # shares its memory reads zeros afterward.
+      def wipe : Nil
+        SecretWiping.wipe(@shared_secret)
       end
     end
 
@@ -130,7 +137,8 @@ module Beryl::Crypto::V1
         @encoded == other.@encoded
       end
 
-      def hash(hasher)
+      # Hashes the encoded key, so equal keys hash alike.
+      def hash(hasher : Crystal::Hasher) : Crystal::Hasher
         @encoded.hash(hasher)
       end
 
@@ -175,6 +183,10 @@ module Beryl::Crypto::V1
       # 32-byte *message* under the 32 bytes of *randomness* into
       # *ciphertext* (1,088 bytes).
       def encrypt(ciphertext : Bytes, message : Bytes, randomness : Bytes) : Nil
+        unless ciphertext.size == CIPHERTEXT_SIZE && message.size == SEED_SIZE && randomness.size == SEED_SIZE
+          raise KeySizeMismatch.new("K-PKE.Encrypt takes a #{CIPHERTEXT_SIZE}-byte ciphertext buffer and a #{SEED_SIZE}-byte message and randomness, " \
+                                    "not #{ciphertext.size}, #{message.size} and #{randomness.size}")
+        end
         coefficient_count = Ring::COEFFICIENT_COUNT
         secret_vector = StaticArray(UInt16, 768).new(0_u16)
         first_error = StaticArray(UInt16, 768).new(0_u16)
@@ -242,6 +254,9 @@ module Beryl::Crypto::V1
       @secret_vector = StaticArray(UInt16, 768).new(0_u16)
       # z, the seed of the implicit-rejection secret J(z ‖ c).
       @implicit_rejection_seed = StaticArray(UInt8, 32).new(0_u8)
+      # d ‖ z, kept when the key came from its seeds.
+      @seed = StaticArray(UInt8, 64).new(0_u8)
+      @has_seed = false
 
       getter encapsulation_key : EncapsulationKey
 
@@ -259,7 +274,7 @@ module Beryl::Crypto::V1
       # (ML-KEM.KeyGen_internal, FIPS 203 Algorithm 16).
       def self.from_seed(d : Bytes, z : Bytes) : self
         unless d.size == SEED_SIZE && z.size == SEED_SIZE
-          raise InvalidDecapsulationKey.new("ML-KEM seeds d and z are #{SEED_SIZE} bytes each, not #{d.size} and #{z.size}")
+          raise KeySizeMismatch.new("ML-KEM seeds d and z are #{SEED_SIZE} bytes each, not #{d.size} and #{z.size}")
         end
         DataIndependentTiming.run { generate_from_seed(d, z) }
       end
@@ -273,6 +288,7 @@ module Beryl::Crypto::V1
         # branches on it, as FIPS 203 allows for public data.
         rho = Declassification.reveal(derived.to_slice[0, SEED_SIZE])
         key = generate_from_expanded_seeds(rho, derived.to_slice[SEED_SIZE, SEED_SIZE], z)
+        key.remember_seed(d, z)
         SecretWiping.wipe(derived.to_slice)
         key
       end
@@ -284,6 +300,9 @@ module Beryl::Crypto::V1
       # check calls it directly, holding the public ρ fixed, since the
       # matrix sampler may take a time that depends on ρ.
       def self.generate_from_expanded_seeds(rho : Bytes, sigma : Bytes, z : Bytes) : self
+        unless rho.size == SEED_SIZE && sigma.size == SEED_SIZE && z.size == SEED_SIZE
+          raise KeySizeMismatch.new("ρ, σ and z are #{SEED_SIZE} bytes each, not #{rho.size}, #{sigma.size} and #{z.size}")
+        end
         coefficient_count = Ring::COEFFICIENT_COUNT
 
         matrix = StaticArray(UInt16, 2304).new(0_u16)
@@ -380,6 +399,21 @@ module Beryl::Crypto::V1
         expanded
       end
 
+      # Returns a copy of the 64-byte seed d ‖ z, the form FIPS 203 §7.1
+      # recommends storing (`from_seed` reads it back), or `nil` for a key read
+      # from its 2,400-byte form, which does not hold d.
+      def seed : Bytes?
+        return nil unless @has_seed
+
+        @seed.to_slice.dup
+      end
+
+      protected def remember_seed(d : Bytes, z : Bytes) : Nil
+        d.copy_to(@seed.to_slice[0, SEED_SIZE])
+        z.copy_to(@seed.to_slice[SEED_SIZE, SEED_SIZE])
+        @has_seed = true
+      end
+
       # Returns the 32-byte shared secret for *ciphertext* (ML-KEM.Decaps,
       # FIPS 203 Algorithms 18 and 21). A ciphertext that does not
       # re-encrypt to itself gets J(z ‖ c), a secret unrelated to the key,
@@ -447,6 +481,7 @@ module Beryl::Crypto::V1
       def finalize
         ModuleLatticeKeyEncapsulation768.wipe_coefficients(@secret_vector.to_unsafe, VECTOR_COEFFICIENT_COUNT)
         SecretWiping.wipe(@implicit_rejection_seed.to_slice)
+        SecretWiping.wipe(@seed.to_slice)
       end
     end
   end

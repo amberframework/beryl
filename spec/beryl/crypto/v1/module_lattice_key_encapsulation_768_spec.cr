@@ -32,6 +32,26 @@ describe Beryl::Crypto::V1::ModuleLatticeKeyEncapsulation768 do
     copy.decapsulate(encapsulation.ciphertext).should eq(encapsulation.shared_secret)
   end
 
+  it "keeps the seed d ‖ z of a generated key, and none for a key read from 2,400 bytes" do
+    key = MLKEM768::DecapsulationKey.generate
+    seed = key.seed
+    raise "a generated key has no seed" unless seed
+    seed.size.should eq(64)
+    MLKEM768::DecapsulationKey.from_seed(seed[0, 32], seed[32, 32]).to_slice.should eq(key.to_slice)
+    d = Random::Secure.random_bytes(32)
+    z = Random::Secure.random_bytes(32)
+    MLKEM768::DecapsulationKey.from_seed(d, z).seed.should eq(d + z)
+    MLKEM768::DecapsulationKey.new(key.to_slice).seed.should be_nil
+  end
+
+  it "wipes the shared secret of an encapsulation in place" do
+    encapsulation = MLKEM768::DecapsulationKey.generate.encapsulation_key.encapsulate
+    view = encapsulation.shared_secret
+    encapsulation.wipe
+    view.should eq(Bytes.new(32))
+    encapsulation.shared_secret.should eq(Bytes.new(32))
+  end
+
   it "derives the same key from the same seeds" do
     d = Random::Secure.random_bytes(32)
     z = Random::Secure.random_bytes(32)
@@ -92,10 +112,24 @@ describe Beryl::Crypto::V1::ModuleLatticeKeyEncapsulation768 do
     end
 
     it "refuses seeds and messages that are not 32 bytes" do
-      expect_raises(Beryl::Crypto::InvalidDecapsulationKey) { MLKEM768::DecapsulationKey.from_seed(Bytes.new(31), Bytes.new(32)) }
-      expect_raises(Beryl::Crypto::InvalidDecapsulationKey) { MLKEM768::DecapsulationKey.from_seed(Bytes.new(32), Bytes.new(33)) }
+      expect_raises(Beryl::Crypto::KeySizeMismatch) { MLKEM768::DecapsulationKey.from_seed(Bytes.new(31), Bytes.new(32)) }
+      expect_raises(Beryl::Crypto::KeySizeMismatch) { MLKEM768::DecapsulationKey.from_seed(Bytes.new(32), Bytes.new(33)) }
       encapsulation_key = MLKEM768::DecapsulationKey.generate.encapsulation_key
       expect_raises(Beryl::Crypto::KeySizeMismatch) { encapsulation_key.encapsulate(Bytes.new(31)) }
+    end
+
+    it "refuses wrong sizes in the K-PKE internals with a Beryl::Crypto::Error" do
+      key = MLKEM768::DecapsulationKey.generate
+      encapsulation_key = key.encapsulation_key
+      expect_raises(Beryl::Crypto::KeySizeMismatch) { encapsulation_key.encrypt(Bytes.new(1088), Bytes.new(32), Bytes.new(31)) }
+      expect_raises(Beryl::Crypto::KeySizeMismatch) { encapsulation_key.encrypt(Bytes.new(1087), Bytes.new(32), Bytes.new(32)) }
+      expect_raises(Beryl::Crypto::KeySizeMismatch) { encapsulation_key.encrypt(Bytes.new(1088), Bytes.new(33), Bytes.new(32)) }
+      expect_raises(Beryl::Crypto::KeySizeMismatch) do
+        MLKEM768::DecapsulationKey.generate_from_expanded_seeds(Bytes.new(31), Bytes.new(32), Bytes.new(32))
+      end
+      expect_raises(Beryl::Crypto::KeySizeMismatch) do
+        MLKEM768::DecapsulationKey.generate_from_expanded_seeds(Bytes.new(32), Bytes.new(32), Bytes.new(0))
+      end
     end
 
     it "raises only errors that descend from Beryl::Crypto::Error" do
@@ -128,6 +162,10 @@ describe "SHA-3 and SHAKE streaming" do
     reader.squeezing?.should be_true
     expect_raises(Beryl::Crypto::AbsorbAfterSqueeze) { reader.update("more") }
     reader.reset.update("abc").squeeze(32).should eq(Beryl::Crypto::V1::SHAKE256.digest("abc", 32))
+  end
+
+  it "refuses a negative output size with a Beryl::Crypto::Error" do
+    expect_raises(Beryl::Crypto::OutputSizeMismatch) { Beryl::Crypto::V1::SHAKE128.new.squeeze(-1) }
   end
 
   it "resets a SHA-3 digest to start again" do
