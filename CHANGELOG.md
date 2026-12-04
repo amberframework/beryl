@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.2.7 (2026-12-04)
+
 - TLS: the record layer gathers the records it writes and sends each
   handshake flight in one write (at `flush`), and each
   `write_application_data` call in one write with any handshake records
