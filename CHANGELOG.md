@@ -2,26 +2,31 @@
 
 ## Unreleased
 
-- TLS: the record layer gathers the records it writes and sends each
-  handshake flight in one write (at `flush`), and each
-  `write_application_data` call in one write with any handshake records
-  gathered before it (one write per largest record for longer data). Before,
-  each record, and a plaintext record's header and body, were separate
-  writes; Crystal sockets are unbuffered, so with `TCP_NODELAY` each was its
-  own TCP segment (a 5-byte ServerHello header went out alone). A full
-  handshake and one exchange now take 3 server writes instead of 9.
-- TLS: over a socket, a connection's handshake runs in a fiber of its own
-  while the connection's fiber waits on the handshake deadline. The key
-  exchange and signature reach deep into the stack, and a fiber's stack pages
-  stay resident while it lives; the handshake fiber ends with the handshake,
-  so an idle connection no longer keeps them. Before it ends, the handshake
-  fiber gives the stack pages it touched below its frame back to the kernel
-  (`MADV_DONTNEED`, Linux): Crystal keeps a finished fiber's stack, touched
-  pages and all, for the next fiber it starts, often the next connection's.
-- TLS: once the handshake ends, a connection lets go of the buffers sized
-  for it (the gathered flight, the ClientHello's read-ahead); the next record
-  sizes them again.
+## 0.2.7 (2026-12-04)
 
+Post-quantum key exchange by default, and less memory per TLS connection:
+X25519MLKEM768 becomes the first TLS group (a default change, below), on new
+ML-KEM-768 and SHA-3/SHAKE primitives; and an idle TLS connection keeps no
+handshake stack pages or handshake-sized buffers, while each handshake flight
+goes out in one write.
+
+- **Default change:** TLS: `X25519MLKEM768` (codepoint 0x11EC, draft-ietf-tls-ecdhe-mlkem), the
+  hybrid of ML-KEM-768 and X25519, is Beryl's first group. The defaults are
+  now `[X25519MLKEM768, X25519, Secp256r1]`, and the client's first
+  ClientHello carries shares for `X25519MLKEM768` and `X25519`, so a server
+  without ML-KEM still picks X25519 in one round trip. A server takes
+  `X25519MLKEM768` whenever it is the first of its groups the client lists,
+  asking with a HelloRetryRequest when the client sent no share for it.
+  Malformed hybrid shares end the handshake with `illegal_parameter`.
+  `KeyExchange.respond` gives the server its share and the secret from the
+  client's share, for every group. Interop with OpenSSL 4.1.0, curl, Go
+  1.27.4, headless Chrome and Cloudflare; `bench/handshake_groups.cr` times
+  handshakes by group. `Socket#group` reports `X25519MLKEM768` for a hybrid
+  connection. The first ClientHello is about 1.7 KB, and a hybrid handshake
+  costs about 2.3 KB more on the wire and about 75 µs more CPU than X25519
+  ([docs/tls.md](docs/tls.md)). An application that wants classical groups
+  only sets `list_of_groups` (and, on a client, `list_of_key_share_groups`).
+  (#57)
 - ML-KEM-768 (FIPS 203), `Beryl::Crypto::V1::MLKEM768`: key generation from
   random or given seeds, encapsulation, and decapsulation with implicit
   rejection; `DecapsulationKey#seed` (d ‖ z) and `Encapsulation#wipe`; the
@@ -35,7 +40,7 @@
   cases against OpenSSL 4.1.0 (byte-identical keys from the same seed,
   encapsulation each way, implicit rejection) show 0 mismatches; dudect,
   Valgrind and the compiled-code check cover decapsulation and key
-  generation ([docs/crypto/key-encapsulation.md](docs/crypto/key-encapsulation.md)).
+  generation ([docs/crypto/key-encapsulation.md](docs/crypto/key-encapsulation.md)). (#58)
 - SHA3-256, SHA3-512, SHAKE128 and SHAKE256 (FIPS 202): `V1::SHA3_256` and
   `V1::SHA3_512` are `::Digest` subclasses; `V1::SHAKE128` and
   `V1::SHAKE256` absorb with `update` and read any number of bytes with
@@ -43,32 +48,38 @@
   read). One Keccak-f[1600] permutation on 64-bit lanes. Every NIST CAVP
   SHA-3 and SHAKE byte-oriented case passes (3,992, with Monte Carlo and
   variable output), and 100,000 differential cases per function against
-  OpenSSL 4.1.0 show 0 mismatches.
-
-- TLS: `X25519MLKEM768` (codepoint 0x11EC, draft-ietf-tls-ecdhe-mlkem), the
-  hybrid of ML-KEM-768 and X25519, is Beryl's first group. The defaults are
-  now `[X25519MLKEM768, X25519, Secp256r1]`, and the client's first
-  ClientHello carries shares for `X25519MLKEM768` and `X25519`, so a server
-  without ML-KEM still picks X25519 in one round trip. A server takes
-  `X25519MLKEM768` whenever it is the first of its groups the client lists,
-  asking with a HelloRetryRequest when the client sent no share for it.
-  Malformed hybrid shares end the handshake with `illegal_parameter`.
-  `KeyExchange.respond` gives the server its share and the secret from the
-  client's share, for every group. Interop with OpenSSL 4.1.0, curl, Go
-  1.27.4, headless Chrome and Cloudflare; `bench/handshake_groups.cr` times
-  handshakes by group.
+  OpenSSL 4.1.0 show 0 mismatches. (#58)
 - TLS: ephemeral private keys are wiped as soon as the shared secret exists,
   not left to the garbage collector. `KeyExchange#wipe`, and `wipe` on
   `X25519::PrivateKey`, the P-256 `PrivateKey` and
   `MLKEM768::DecapsulationKey`, zero the secret parts through calls the
-  optimizer keeps.
+  optimizer keeps. (#57, #58)
 - TLS: the client's GREASE now covers signature_algorithms and
   signature_algorithms_cert as well (RFC 8701 §2), and BoGo's
-  `GREASE-Client-TLS13` runs and passes.
+  `GREASE-Client-TLS13` runs and passes. (#57)
 - `Certificates::Certificate.new` gives an out-of-range explicit version its
   own reason, "a certificate version other than v1, v2 or v3"; "an explicit
   version 1" is kept for an explicit v1. The specs also cover a version
-  INTEGER not in its shortest form and one longer than 8 bytes.
+  INTEGER not in its shortest form and one longer than 8 bytes. (#59)
+- TLS: the record layer gathers the records it writes and sends each
+  handshake flight in one write (at `flush`), and each
+  `write_application_data` call in one write with any handshake records
+  gathered before it (one write per largest record for longer data). Before,
+  each record, and a plaintext record's header and body, were separate
+  writes; Crystal sockets are unbuffered, so with `TCP_NODELAY` each was its
+  own TCP segment (a 5-byte ServerHello header went out alone). A full
+  handshake and one exchange now take 3 server writes instead of 9. (#61)
+- TLS: over a socket, a connection's handshake runs in a fiber of its own
+  while the connection's fiber waits on the handshake deadline. The key
+  exchange and signature reach deep into the stack, and a fiber's stack pages
+  stay resident while it lives; the handshake fiber ends with the handshake,
+  so an idle connection no longer keeps them. Before it ends, the handshake
+  fiber gives the stack pages it touched below its frame back to the kernel
+  (`MADV_DONTNEED`, Linux): Crystal keeps a finished fiber's stack, touched
+  pages and all, for the next fiber it starts, often the next connection's. (#61)
+- TLS: once the handshake ends, a connection lets go of the buffers sized
+  for it (the gathered flight, the ClientHello's read-ahead); the next record
+  sizes them again. (#61)
 
 ## 0.2.6 (2026-12-04)
 
