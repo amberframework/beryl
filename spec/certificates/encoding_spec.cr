@@ -179,6 +179,23 @@ describe Beryl::Certificates do
       .verify(chain.first, chain[1..], identity: Beryl::Certificates::ServiceIdentity.new("google.com"), time: time)
     Beryl::Certificates::TrustStore.mozilla.includes?(path.last).should be_true
   end
+
+  # Found by the DER fuzzer (CI run 47295558693): a five-byte version
+  # INTEGER raised OverflowError instead of MalformedCertificate.
+  {
+    "v1 written out"         => DerWriter.small_integer(0),
+    "a version past v3"      => DerWriter.small_integer(3),
+    "a negative version"     => DerWriter.element(0x02_u8, Bytes[0xff]),
+    "a version over 32 bits" => DerWriter.integer(Bytes[0x02, 0x02, 0x11, 0x00, 0x93]),
+    "a version of 64 bits"   => DerWriter.integer(Bytes[0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]),
+  }.each do |description, version_integer|
+    it "refuses a certificate whose explicit version is #{description}" do
+      encoded = DerWriter.sequence(DerWriter.sequence(DerWriter.context(0, version_integer)))
+      expect_raises(Beryl::Certificates::MalformedCertificate, "an explicit version 1") do
+        Beryl::Certificates::Certificate.new(encoded)
+      end
+    end
+  end
 end
 
 private def read_name(attribute_value : Bytes) : Beryl::Certificates::DistinguishedName
