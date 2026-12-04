@@ -45,6 +45,10 @@
 - TLS: the client's GREASE now covers signature_algorithms and
   signature_algorithms_cert as well (RFC 8701 §2), and BoGo's
   `GREASE-Client-TLS13` runs and passes.
+- `Certificates::Certificate.new` gives an out-of-range explicit version its
+  own reason, "a certificate version other than v1, v2 or v3"; "an explicit
+  version 1" is kept for an explicit v1. The specs also cover a version
+  INTEGER not in its shortest form and one longer than 8 bytes.
 
 ## 0.2.6 (2026-12-04)
 
@@ -55,18 +59,18 @@ shard.
 - `crystal:` in shard.yml is now `">= 1.19.0"` (it was `">= 1.21.0"`), with
   no source change. CI runs the type checks, the quick suite and the slow
   vectors on Crystal 1.19.0, installed from its release tarball and checked
-  by sha256, beside the existing 1.21.0 jobs.
+  by sha256, beside the existing 1.21.0 jobs. (#56)
 - `Certificates::Certificate.new` raises `MalformedCertificate` for an
   explicit version INTEGER outside v2 and v3 that does not fit in 32 bits;
   it raised `OverflowError`, which callers rescuing the shard's errors did
-  not catch. The DER fuzzer found it (CI run 47295558693).
+  not catch. The DER fuzzer found it (CI run 47295558693). (#56)
 - `Beryl::TLS::Socket#close_write` ends this side of a connection and keeps the
   other open (RFC 8446 §6.1): it sends what was written, then close_notify,
   then shuts down the write side of the socket below. The peer reads every
   record and then the end of the stream, and this side goes on reading what
   the peer still sends, so closing a connection the peer is still writing to
   no longer turns into a reset that discards records it has not read. A
-  write after it raises `IO::Error`; `#write_closed?` reports it.
+  write after it raises `IO::Error`; `#write_closed?` reports it. (#55)
 
 ## 0.2.5 (2026-11-28)
 

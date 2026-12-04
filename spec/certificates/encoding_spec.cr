@@ -183,15 +183,17 @@ describe Beryl::Certificates do
   # Found by the DER fuzzer (CI run 47295558693): a five-byte version
   # INTEGER raised OverflowError instead of MalformedCertificate.
   {
-    "v1 written out"         => DerWriter.small_integer(0),
-    "a version past v3"      => DerWriter.small_integer(3),
-    "a negative version"     => DerWriter.element(0x02_u8, Bytes[0xff]),
-    "a version over 32 bits" => DerWriter.integer(Bytes[0x02, 0x02, 0x11, 0x00, 0x93]),
-    "a version of 64 bits"   => DerWriter.integer(Bytes[0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]),
-  }.each do |description, version_integer|
+    "v1 written out"                 => {DerWriter.small_integer(0), "an explicit version 1"},
+    "a version past v3"              => {DerWriter.small_integer(3), "a certificate version other than v1, v2 or v3"},
+    "a negative version"             => {DerWriter.element(0x02_u8, Bytes[0xff]), "a certificate version other than v1, v2 or v3"},
+    "a version over 32 bits"         => {DerWriter.integer(Bytes[0x02, 0x02, 0x11, 0x00, 0x93]), "a certificate version other than v1, v2 or v3"},
+    "a version of 64 bits"           => {DerWriter.integer(Bytes[0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]), "a certificate version other than v1, v2 or v3"},
+    "v3 not in its shortest form"    => {DerWriter.element(0x02_u8, Bytes[0x00, 0x02]), "the INTEGER is not in its shortest form"},
+    "an INTEGER longer than 8 bytes" => {DerWriter.element(0x02_u8, Bytes[0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02]), "the INTEGER does not fit in 64 bits"},
+  }.each do |description, (version_integer, reason)|
     it "refuses a certificate whose explicit version is #{description}" do
       encoded = DerWriter.sequence(DerWriter.sequence(DerWriter.context(0, version_integer)))
-      expect_raises(Beryl::Certificates::MalformedCertificate, "an explicit version 1") do
+      expect_raises(Beryl::Certificates::MalformedCertificate, reason) do
         Beryl::Certificates::Certificate.new(encoded)
       end
     end
