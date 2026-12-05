@@ -178,6 +178,12 @@ module Beryl::TLS
        write_scratch: @write_scratch_storage.size, handshake: Math.max(@handshake_storage.size, @handshake_buffer.size)}
     end
 
+    # Whether bytes read from the IO wait here that no record has taken yet:
+    # whole records not yet opened, or the start of one. It never reads.
+    def holds_unopened_bytes? : Bool
+      @read_end > @read_start
+    end
+
     # Returns whether no part of a handshake message is waiting. A key
     # change must not split a message (§5.1).
     def handshake_buffer_empty? : Bool

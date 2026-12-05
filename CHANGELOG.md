@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- TLS: `Socket#count_of_unread_plaintext_bytes` counts the decrypted
+  application data a socket holds that no read has taken (the rest of the
+  record last opened, and any `IO::Buffered` read buffer). It never reads
+  or blocks, so a connection pool can close a connection whose peer sent
+  more than the last exchange read instead of reusing it. Records received
+  but not yet opened are not counted; `Socket#holds_unread_bytes?` counts
+  them.
+- TLS: `Socket#holds_unread_bytes?` is true when any byte the peer sent
+  waits in the socket unread: decrypted application data, or bytes the
+  record layer received from the IO and has not opened yet (a whole record
+  or part of one). It never reads or blocks; a connection pool reuses a
+  connection only when it is false, so no byte of a previous response can
+  reach the next request.
 - TLS: a server chooses its certificate by the client's server_name (SNI),
   so one listener serves several certificates.
   `Context::Server#list_of_certified_keys_by_server_name` maps each name

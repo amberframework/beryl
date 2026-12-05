@@ -158,6 +158,28 @@ module Beryl::TLS
       with_io_errors { plaintext_waiting }
     end
 
+    # How many decrypted application-data bytes this socket holds that no
+    # read has taken yet: what is left of the record last opened, plus any
+    # `IO::Buffered` read buffer. It never reads from the IO and never
+    # blocks, so a connection pool can ask it before reusing a connection:
+    # anything but 0 means the peer sent bytes the last exchange did not
+    # read. Records received from the IO but not yet opened are not
+    # counted; `#holds_unread_bytes?` covers those too.
+    def count_of_unread_plaintext_bytes : Int32
+      @in_buffer_rem.size + @read_buffer.size
+    end
+
+    # Whether any byte the peer sent waits in this socket unread: decrypted
+    # application data (`#count_of_unread_plaintext_bytes` above 0), or
+    # bytes the record layer already received from the IO and has not
+    # opened yet (a whole record, or part of one). It never reads from the
+    # IO and never blocks, so a connection pool can reuse a connection only
+    # when it is false: then no byte of a previous response can reach the
+    # next request. Bytes still in the kernel are not seen.
+    def holds_unread_bytes? : Bool
+      count_of_unread_plaintext_bytes > 0 || @record_layer.holds_unopened_bytes?
+    end
+
     # :nodoc:
     def read_byte : UInt8?
       waiting = peek
