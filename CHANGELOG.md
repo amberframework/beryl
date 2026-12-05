@@ -2,19 +2,15 @@
 
 ## Unreleased
 
-- TLS: `Socket#count_of_unread_plaintext_bytes` counts the decrypted
-  application data a socket holds that no read has taken (the rest of the
-  record last opened, and any `IO::Buffered` read buffer). It never reads
-  or blocks, so a connection pool can close a connection whose peer sent
-  more than the last exchange read instead of reusing it. Records received
-  but not yet opened are not counted; `Socket#holds_unread_bytes?` counts
-  them.
-- TLS: `Socket#holds_unread_bytes?` is true when any byte the peer sent
-  waits in the socket unread: decrypted application data, or bytes the
-  record layer received from the IO and has not opened yet (a whole record
-  or part of one). It never reads or blocks; a connection pool reuses a
-  connection only when it is false, so no byte of a previous response can
-  reach the next request.
+## 0.2.8 (2026-12-05)
+
+One TLS listener for several sites: a server chooses its certificate by the
+name the client asks for (SNI) and refuses names it does not serve, and it
+can choose its ALPN protocols per handshake, for example to stop taking
+HTTP/2 connections under load. Both are off by default, so a server
+configured as before behaves as before. A connection pool can also check
+that a TLS socket holds no unread byte before it reuses the connection.
+
 - TLS: a server chooses its certificate by the client's server_name (SNI),
   so one listener serves several certificates.
   `Context::Server#list_of_certified_keys_by_server_name` maps each name
@@ -30,7 +26,7 @@
   another server than the first ends with `illegal_parameter`. The hash is
   empty by default, which keeps the single-certificate behavior unchanged.
   A ticket issued under one name never resumes under another
-  ([docs/tls.md](docs/tls.md#a-certificate-per-server-name)).
+  ([docs/tls.md](docs/tls.md#a-certificate-per-server-name)). (#64)
 - TLS: `Context::Server#alpn_protocol_chooser`, a `Proc(Array(String))?`,
   chooses the ALPN protocols each handshake selects from, in place of
   `list_of_alpn_protocols`, so a server can offer `http/1.1` alone while it
@@ -40,6 +36,26 @@
   `no_application_protocol`, and a chooser that raises ends it with
   `internal_error`. Nil by default, which keeps the behavior
   unchanged ([docs/tls.md](docs/tls.md#choosing-alpn-per-handshake)).
+  (#64)
+- SECURITY.md: the latest release is supported, and security fixes ship in
+  the next release (it still said Beryl had no release). (#64)
+- TLS: `Socket#count_of_unread_plaintext_bytes` counts the decrypted
+  application data a socket holds that no read has taken (the rest of the
+  record last opened, and any `IO::Buffered` read buffer). It never reads
+  or blocks, so a connection pool can close a connection whose peer sent
+  more than the last exchange read instead of reusing it. Records received
+  but not yet opened are not counted; `Socket#holds_unread_bytes?` counts
+  them. (#66)
+- TLS: `Socket#holds_unread_bytes?` is true when any byte the peer sent
+  waits in the socket unread: decrypted application data, or bytes the
+  record layer received from the IO and has not opened yet (a whole record
+  or part of one). It never reads or blocks. A connection pool reuses a
+  connection only when it is false *and* the kernel receive queue of the
+  underlying socket is empty (for example `recv` with
+  `MSG_PEEK | MSG_DONTWAIT` returning `EAGAIN`); together the two checks
+  mean no byte of a previous response can reach the next request. This
+  method never sees bytes still in the kernel
+  ([docs/tls.md](docs/tls.md#reusing-a-connection)). (#66)
 
 ## 0.2.7 (2026-12-04)
 

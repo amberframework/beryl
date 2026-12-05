@@ -173,9 +173,12 @@ module Beryl::TLS
     # application data (`#count_of_unread_plaintext_bytes` above 0), or
     # bytes the record layer already received from the IO and has not
     # opened yet (a whole record, or part of one). It never reads from the
-    # IO and never blocks, so a connection pool can reuse a connection only
-    # when it is false: then no byte of a previous response can reach the
-    # next request. Bytes still in the kernel are not seen.
+    # IO and never blocks. A connection pool reuses a connection only when
+    # this is false *and* the kernel receive queue of the underlying socket
+    # is empty (for example `recv` with `MSG_PEEK | MSG_DONTWAIT` returning
+    # `EAGAIN`); together the two checks mean no byte of a previous response
+    # can reach the next request. This method never sees bytes still in the
+    # kernel.
     def holds_unread_bytes? : Bool
       count_of_unread_plaintext_bytes > 0 || @record_layer.holds_unopened_bytes?
     end

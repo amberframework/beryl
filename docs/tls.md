@@ -189,7 +189,7 @@ The classes are shaped like `OpenSSL::SSL`, so the crystal-alpha fork can alias 
 
 ### Reusing a connection
 
-Before a connection pool hands a TLS connection to the next request, it asks `socket.holds_unread_bytes?`. The answer is true when any byte the peer sent waits in the socket unread: decrypted application data that no read has taken, or bytes the record layer already received from the IO and has not opened (a whole record, or the start of one). Reuse the connection only when it is false, so no byte of a previous response can reach the next request. `socket.count_of_unread_plaintext_bytes` gives the decrypted part alone, as a count. Neither reads from the IO or blocks, and neither sees bytes still in the kernel.
+Before a connection pool hands a TLS connection to the next request, it asks `socket.holds_unread_bytes?`. The answer is true when any byte the peer sent waits in the socket unread: decrypted application data that no read has taken, or bytes the record layer already received from the IO and has not opened (a whole record, or the start of one). A connection pool reuses a connection only when this is false *and* the kernel receive queue of the underlying socket is empty (for example `recv` with `MSG_PEEK | MSG_DONTWAIT` returning `EAGAIN`); together the two checks mean no byte of a previous response can reach the next request. `socket.count_of_unread_plaintext_bytes` gives the decrypted part alone, as a count. Neither reads from the IO or blocks, and neither ever sees bytes still in the kernel.
 
 ## Evidence
 
