@@ -66,6 +66,10 @@ module Beryl::TLS
       client_hello = Messages::ClientHello.decode(Messages.unwrap(client_hello_message)[1])
       check_client_hello(client_hello)
       selection = select_parameters(client_hello, nil)
+      # The certificate for the name the client asked for. A second
+      # ClientHello repeats the first one's server_name, so this holds for
+      # both; a name the server does not serve is refused before any reply.
+      certified_key = @context.certified_key_for_server_name(selection.server_name)
       refuse_early_data(client_hello, after_hello_retry_request: false)
 
       unless selection.client_key_share
@@ -115,7 +119,7 @@ module Beryl::TLS
           client_certificate_verifier = @context.client_certificate_verifier
         end
         list_of_offered_schemes = client_hello.extension(ExtensionType::SignatureAlgorithms).try { |contents| ExtensionCodec.decode_u16_list(contents) } || [] of UInt16
-        certificate_scheme = @context.certified_key.signature_scheme_for(list_of_offered_schemes) ||
+        certificate_scheme = certified_key.signature_scheme_for(list_of_offered_schemes) ||
                              raise Error.new("the client offers no signature scheme this server's key signs", AlertDescription::HandshakeFailure)
       end
       @transcript.add(client_hello_message)
@@ -163,7 +167,6 @@ module Beryl::TLS
       write_and_record(build_certificate_request) if client_certificate_verifier
 
       if scheme = certificate_scheme
-        certified_key = @context.certified_key
         entries = certified_key.list_of_certificates.map { |certificate| Messages::CertificateEntry.new(certificate.encoded, [] of Messages::Extension) }
         write_and_record(Messages::CertificateMessage.new(Bytes.empty, entries).encode)
         content = Messages::CertificateVerify.signed_content(@transcript.digest(hash), is_server: true)
