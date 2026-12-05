@@ -457,10 +457,15 @@ module Beryl::TLS
     # The ALPN protocols this handshake selects from, in order of
     # preference: what `Context::Server#alpn_protocol_chooser` returns, asked
     # once per handshake (a second ClientHello repeats the first one's ALPN
-    # list), or `list_of_alpn_protocols` when no chooser is set.
+    # list), or `list_of_alpn_protocols` when no chooser is set. A chooser
+    # that raises ends the handshake with internal_error.
     private def list_of_alpn_protocols_to_offer : Array(String)
       @list_of_alpn_protocols_to_offer ||= if chooser = @context.alpn_protocol_chooser
-                                             chooser.call
+                                             begin
+                                               chooser.call
+                                             rescue error
+                                               raise Error.new("the ALPN protocol chooser raised: #{error.message}", AlertDescription::InternalError)
+                                             end
                                            else
                                              @context.list_of_alpn_protocols
                                            end

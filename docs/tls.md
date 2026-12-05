@@ -117,7 +117,7 @@ end
 
 - The chooser is called once per handshake whose client offers ALPN, also when a HelloRetryRequest makes the client send a second ClientHello, and its list replaces `list_of_alpn_protocols` for that handshake, in order of preference.
 - A list with nothing in common with the client's ends with `no_application_protocol`; an empty list negotiates no protocol, as an empty `list_of_alpn_protocols` does.
-- Handshakes run concurrently, so the chooser must be safe to call from several fibers.
+- Handshakes run concurrently, so the chooser must be safe to call from several fibers. A chooser that raises ends that handshake with `internal_error` (a `Beryl::TLS::Error`, so an accepting `Beryl::TLS::Server` reports it as a failed connection).
 - Nil (the default) selects from `list_of_alpn_protocols`, as before.
 
 ## A certificate per server name

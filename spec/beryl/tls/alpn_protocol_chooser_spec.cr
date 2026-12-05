@@ -70,4 +70,18 @@ describe "Beryl::TLS::Context::Server#alpn_protocol_chooser" do
     end
     call_count.should eq(2)
   end
+  it "ends the handshake with internal_error when the chooser raises, sending only the alert" do
+    server_context = TlsHarness.server_context
+    server_context.alpn_protocol_chooser = -> : Array(String) { raise "the connection counter is being reset" }
+    client_output = TlsHarness::ScriptedIO.new(Bytes.empty)
+    expect_raises(IO::EOFError) do
+      TLS::Socket::Client.new(client_output, client_context_offering_h2_and_http1, hostname: "localhost")
+    end
+    server_io = TlsHarness::ScriptedIO.new(client_output.output.to_slice)
+    error = expect_raises(TLS::Error, /the ALPN protocol chooser raised: the connection counter is being reset/) do
+      TLS::Socket::Server.new(server_io, server_context)
+    end
+    error.alert_description.should eq(TLS::AlertDescription::InternalError)
+    server_io.output.to_slice.should eq(Bytes[21, 3, 3, 0, 2, 2, 80])
+  end
 end

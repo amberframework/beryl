@@ -206,7 +206,8 @@ module Beryl::TLS
       # HTTP/2 connections as it serves). An empty list negotiates no
       # protocol, as an empty `list_of_alpn_protocols` does. Nil (the
       # default) uses `list_of_alpn_protocols`. Handshakes run concurrently,
-      # so the proc must be safe to call from several fibers.
+      # so the proc must be safe to call from several fibers. A chooser that
+      # raises ends the handshake with internal_error.
       property alpn_protocol_chooser : Proc(Array(String))? = nil
       @certified_key : CertifiedKey? = nil
       @list_of_chain_certificates : Array(Certificates::Certificate)? = nil

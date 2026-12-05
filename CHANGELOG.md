@@ -24,7 +24,8 @@
   holds as many HTTP/2 connections as it serves. It is asked once per
   handshake whose client offers ALPN (a HelloRetryRequest included); a list
   with nothing in common with the client ends with
-  `no_application_protocol`. Nil by default, which keeps the behavior
+  `no_application_protocol`, and a chooser that raises ends it with
+  `internal_error`. Nil by default, which keeps the behavior
   unchanged ([docs/tls.md](docs/tls.md#choosing-alpn-per-handshake)).
 
 ## 0.2.7 (2026-12-04)
