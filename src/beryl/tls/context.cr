@@ -190,8 +190,10 @@ module Beryl::TLS
       # The certificate presented for each server name, keyed by the name in
       # lowercase without a trailing dot. Names match exactly: a wildcard
       # certificate is listed under each name it serves. Empty (the default)
-      # presents `certified_key` to every client.
-      property list_of_certified_keys_by_server_name : Hash(String, CertifiedKey) = {} of String => CertifiedKey
+      # presents `certified_key` to every client. Set it with
+      # `list_of_certified_keys_by_server_name=`; the hash returned here is
+      # the context's own and is not to be changed in place.
+      getter list_of_certified_keys_by_server_name : Hash(String, CertifiedKey) = {} of String => CertifiedKey
       # Whether a client that names no server, or a server
       # `list_of_certified_keys_by_server_name` does not list, is refused
       # with unrecognized_name. When false, such a client gets
@@ -224,13 +226,29 @@ module Beryl::TLS
         @certified_key = certified_key
       end
 
-      # The chain and key the server presents.
+      # The single chain and key: presented to every client while
+      # `list_of_certified_keys_by_server_name` is empty, and to clients the
+      # hash does not list when `refuses_unrecognized_server_names?` is
+      # false.
       def certified_key : CertifiedKey
         @certified_key ||= begin
           chain = @list_of_chain_certificates || raise Error.new("the server context has no certificate chain")
           key = @private_key || raise Error.new("the server context has no private key")
           CertifiedKey.new(chain, key)
         end
+      end
+
+      # Lists a certificate per server name, keeping a copy of
+      # *certified_key_by_server_name*. Raises `ArgumentError` for a name that
+      # is empty, not in lowercase, ends with a dot or holds a wildcard, since
+      # no client name could ever match it.
+      def list_of_certified_keys_by_server_name=(certified_key_by_server_name : Hash(String, CertifiedKey)) : Hash(String, CertifiedKey)
+        certified_key_by_server_name.each_key do |server_name|
+          if server_name.empty? || server_name != server_name.downcase || server_name.ends_with?('.') || server_name.includes?('*')
+            raise ArgumentError.new("the server name #{server_name.inspect} must be listed in lowercase, without a trailing dot or a wildcard")
+          end
+        end
+        @list_of_certified_keys_by_server_name = certified_key_by_server_name.dup
       end
 
       # The chain and key presented to a client that asked for

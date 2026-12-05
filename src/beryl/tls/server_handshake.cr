@@ -101,6 +101,11 @@ module Beryl::TLS
         unless second_selection.client_key_share && second_selection.group == selection.group && second_selection.cipher_suite == selection.cipher_suite
           raise Error.new("the second ClientHello does not answer the HelloRetryRequest", AlertDescription::IllegalParameter)
         end
+        # The certificate was chosen by the first ClientHello's name, so the
+        # second must name the same server (or, like the first, none).
+        unless second_selection.server_name == selection.server_name
+          raise Error.new("the second ClientHello names another server", AlertDescription::IllegalParameter)
+        end
         client_hello, client_hello_message, selection = second_hello, second_message, second_selection
         @record_layer.is_skipping_plaintext_early_data = false
         @record_layer.early_data_skip_budget = 0

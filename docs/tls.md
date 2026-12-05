@@ -118,9 +118,10 @@ context.list_of_certified_keys_by_server_name = {
 context.refuses_unrecognized_server_names = true # the default
 ```
 
-- The client's name is lowercased and a trailing dot removed, then matched exactly against the hash's keys, which are written the same way. There is no wildcard expansion: a wildcard certificate is listed under each name it serves.
+- The client's name is lowercased and a trailing dot removed, then matched exactly against the hash's keys, which are written the same way: the setter raises `ArgumentError` for a key in uppercase, with a trailing dot, with a wildcard, or empty, and keeps its own copy of the hash. There is no wildcard expansion: a wildcard certificate is listed under each name it serves.
 - The chosen key gives both the Certificate message and the CertificateVerify signature and its scheme, so names can carry keys of different types.
 - With `refuses_unrecognized_server_names?` (the default), a ClientHello that names no server, or a server the hash does not list, ends with the `unrecognized_name` alert (112) before any ServerHello. Set it to false to present the single certificate (`certified_key=`, or `certificate_chain=` with `private_key=`) to such clients instead.
+- The certificate is chosen from the first ClientHello. A second ClientHello (after a HelloRetryRequest) that names another server, or names one where the first named none, ends with `illegal_parameter`.
 - An empty hash (the default) presents the single certificate to every client, as before.
 - `certified_key_for_server_name(name)` answers which key a name gets, for checks at boot.
 - A session ticket records the server name it was issued under and resumes only under that same name, so a ticket never carries a connection from one certificate to another.
