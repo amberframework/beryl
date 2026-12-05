@@ -25,7 +25,8 @@ advisory unless you would rather stay anonymous.
 
 ## Supported versions
 
-Beryl has no release yet. Security fixes land on `main`.
+The latest release is supported. Security fixes land on `main` and ship in
+the next release ([CHANGELOG.md](CHANGELOG.md)).
 
 ## What Beryl checks on every pull request
 

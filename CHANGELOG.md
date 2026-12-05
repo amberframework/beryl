@@ -2,6 +2,32 @@
 
 ## Unreleased
 
+- TLS: a server chooses its certificate by the client's server_name (SNI),
+  so one listener serves several certificates.
+  `Context::Server#list_of_certified_keys_by_server_name` maps each name
+  (lowercase, no trailing dot; matched exactly, with no wildcard expansion;
+  the setter raises `ArgumentError` for any other key and keeps its own copy)
+  to a `CertifiedKey`, which gives both the Certificate message and the
+  CertificateVerify scheme and signature. While it has entries, a
+  ClientHello that names no server or an unlisted one ends with
+  `unrecognized_name` (112) before any ServerHello, unless
+  `refuses_unrecognized_server_names` is set to false, which presents the
+  single certificate instead. `certified_key_for_server_name` answers which
+  key a name gets. A second ClientHello after a HelloRetryRequest that names
+  another server than the first ends with `illegal_parameter`. The hash is
+  empty by default, which keeps the single-certificate behavior unchanged.
+  A ticket issued under one name never resumes under another
+  ([docs/tls.md](docs/tls.md#a-certificate-per-server-name)).
+- TLS: `Context::Server#alpn_protocol_chooser`, a `Proc(Array(String))?`,
+  chooses the ALPN protocols each handshake selects from, in place of
+  `list_of_alpn_protocols`, so a server can offer `http/1.1` alone while it
+  holds as many HTTP/2 connections as it serves. It is asked once per
+  handshake whose client offers ALPN (a HelloRetryRequest included); a list
+  with nothing in common with the client ends with
+  `no_application_protocol`, and a chooser that raises ends it with
+  `internal_error`. Nil by default, which keeps the behavior
+  unchanged ([docs/tls.md](docs/tls.md#choosing-alpn-per-handshake)).
+
 ## 0.2.7 (2026-12-04)
 
 Post-quantum key exchange by default, and less memory per TLS connection:

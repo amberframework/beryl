@@ -104,6 +104,44 @@ socket.list_of_peer_certificates            # the client's chain, leaf first
 - The chain goes through `ClientCertificateVerifier`: B4's `ChainVerification` to the client trust store, purpose `clientAuth`, the digitalSignature key usage when present, no name check. Failures map to alerts as on the client: expired `certificate_expired`, no trusted path `unknown_ca`, revoked `certificate_revoked`, anything else `bad_certificate`. A CertificateVerify that does not verify ends the handshake with `decrypt_error`. `client_certificate_verifier=` replaces the verifier. There is no default trust store: a server that asks for client certificates names the authorities that issue them.
 - Resumption keeps the identity: a ticket records the client's chain (up to 32 KiB; after a larger chain no tickets are sent), and a resumed connection has the same `peer_certificate`. A server that asks for certificates verifies that chain again when it resumes (a trust store change or an expired leaf gives a full handshake), and one that requires a certificate gives a full handshake to a ticket from a session without one. Tickets sealed by an earlier Beryl (format 1) are not resumed.
 
+## Choosing ALPN per handshake
+
+A server can choose the ALPN protocols it selects from for each handshake, for example to stop taking HTTP/2 connections while it holds as many as it serves:
+
+```crystal
+context.alpn_protocols = ["h2", "http/1.1"]
+context.alpn_protocol_chooser = -> do
+  http2_connections.count < 64 ? ["h2", "http/1.1"] : ["http/1.1"]
+end
+```
+
+- The chooser is called once per handshake whose client offers ALPN, also when a HelloRetryRequest makes the client send a second ClientHello, and its list replaces `list_of_alpn_protocols` for that handshake, in order of preference.
+- A list with nothing in common with the client's ends with `no_application_protocol`; an empty list negotiates no protocol, as an empty `list_of_alpn_protocols` does.
+- Handshakes run concurrently, so the chooser must be safe to call from several fibers. A chooser that raises ends that handshake with `internal_error` (a `Beryl::TLS::Error`, so an accepting `Beryl::TLS::Server` reports it as a failed connection).
+- Nil (the default) selects from `list_of_alpn_protocols`, as before.
+
+## A certificate per server name
+
+One server can present a different certificate for each name a client asks for in its server_name (SNI, RFC 6066 §3):
+
+```crystal
+site = Beryl::TLS::CertifiedKey.from_pem(File.read("site-chain.pem"), File.read("site-private-key.pem"))
+docs = Beryl::TLS::CertifiedKey.from_pem(File.read("docs-chain.pem"), File.read("docs-private-key.pem"))
+context = Beryl::TLS::Context::Server.new
+context.list_of_certified_keys_by_server_name = {
+  "example.com" => site, "www.example.com" => site, "docs.example.org" => docs,
+}
+context.refuses_unrecognized_server_names = true # the default
+```
+
+- The client's name is lowercased and a trailing dot removed, then matched exactly against the hash's keys, which are written the same way: the setter raises `ArgumentError` for a key in uppercase, with a trailing dot, with a wildcard, or empty, and keeps its own copy of the hash. There is no wildcard expansion: a wildcard certificate is listed under each name it serves.
+- The chosen key gives both the Certificate message and the CertificateVerify signature and its scheme, so names can carry keys of different types.
+- With `refuses_unrecognized_server_names?` (the default), a ClientHello that names no server, or a server the hash does not list, ends with the `unrecognized_name` alert (112) before any ServerHello. Set it to false to present the single certificate (`certified_key=`, or `certificate_chain=` with `private_key=`) to such clients instead.
+- The certificate is chosen from the first ClientHello. A second ClientHello (after a HelloRetryRequest) that names another server, or names one where the first named none, ends with `illegal_parameter`.
+- An empty hash (the default) presents the single certificate to every client, as before.
+- `certified_key_for_server_name(name)` answers which key a name gets, for checks at boot.
+- A session ticket records the server name it was issued under and resumes only under that same name, so a ticket never carries a connection from one certificate to another.
+
 ## Limits
 
 Set through `Context#limits = Beryl::TLS::Limits.new(...)`; the defaults are the plan's (§4).
@@ -152,7 +190,7 @@ The classes are shaped like `OpenSSL::SSL`, so the crystal-alpha fork can alias 
 ## Evidence
 
 - RFC 8448: every secret, key, IV and Finished value of §3 to §5 (`spec/beryl/tls/key_schedule_spec.cr`); every protected record of §3 and §5 (`record_layer_spec.cr`); the client engine reproduces §3's Finished, application data and close_notify records byte for byte from the trace's server flight, the server engine reproduces §3's ServerHello and handshake secrets, and every handshake message of §3 to §7 decodes and re-encodes byte for byte (`rfc8448_handshake_spec.cr`). The trace server key is RSA-1024, which Beryl refuses by design; the specs check its signatures with a spec-only verifier.
-- Loopback handshakes for every suite, group and key type, HelloRetryRequest, resumption, ALPN, KeyUpdate, close_notify and each refusal (`handshake_spec.cr`); `X25519MLKEM768` defaults, its wire layout, each malformed share on both sides, and the HelloRetryRequest paths to and from it (`hybrid_key_exchange_spec.cr`).
+- Loopback handshakes for every suite, group and key type, HelloRetryRequest, resumption, ALPN, KeyUpdate, close_notify and each refusal (`handshake_spec.cr`); the certificate per server name, its `unrecognized_name` refusals and tickets bound to one name (`server_name_certificate_spec.cr`); the ALPN chooser (`alpn_protocol_chooser_spec.cr`); `X25519MLKEM768` defaults, its wire layout, each malformed share on both sides, and the HelloRetryRequest paths to and from it (`hybrid_key_exchange_spec.cr`).
 - Interop: 62 cells against OpenSSL 4.1.0 (`s_client`, `s_server`), curl 8.23.0 and Go 1.27.4's crypto/tls, in both roles, each tool pinned and checked by sha256 (`scripts/interop/`, `TOOLS.md` there; CI job `tls-interop`), `X25519MLKEM768` with each of them included. `--chrome PATH` adds headless Google Chrome loading a page from the example server, and `--cloudflare` adds the example client fetching Cloudflare's `/cdn-cgi/trace`; both negotiate `X25519MLKEM768` (65 cells in all).
 - Fuzzing: `spec/fuzz/tls_handshake_fuzz.cr` mutates recorded handshakes through every decoder and both state machines; 200,000 iterations in CI (`tls-fuzz`).
 - BoGo, BoringSSL's TLS test suite at a pinned commit, through `spec/bogo/beryl_bogo_shim.cr` (CI job `tls-bogo`). Every enabled test passes. `spec/bogo/config.json` gives a reason for each disabled test: the test needs TLS 1.2 (B6), a group or feature Beryl does not have, or a behavior where Beryl follows RFC 9846 and BoringSSL is stricter or picks another alert. The shim declines a test (exit 89) that asks for something Beryl does not do and logs the flag that declined it.

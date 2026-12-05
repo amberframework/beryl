@@ -62,6 +62,24 @@ The calls on `Beryl::Crypto` always use the algorithm Beryl recommends today. `B
 | Certificates | X.509 certificates, CRLs and private key files; chain verification against the pinned Mozilla roots or the system bundle; host names checked | RFC 5280, RFC 9525, RFC 7468 | [certificates.md](docs/certificates.md) |
 | TLS | TLS 1.3 client and server (`Beryl::TLS`), shaped like `OpenSSL::SSL`: groups X25519MLKEM768 (post-quantum hybrid, offered first), X25519 and secp256r1; session tickets, HelloRetryRequest, ALPN, SNI, KeyUpdate, record size limit; TLS 1.3 only | RFC 8446 (9846), draft-ietf-tls-ecdhe-mlkem, RFC 8448, RFC 8449, RFC 7301, RFC 6066, RFC 8701 | [tls.md](docs/tls.md) |
 
+### Two certificates on one TLS server
+
+A Beryl TLS server chooses its certificate by the name the client asks for (SNI), so one listener can serve several sites:
+
+```crystal
+site = Beryl::TLS::CertifiedKey.from_pem(File.read("example-com-chain.pem"), File.read("example-com-private-key.pem"))
+docs = Beryl::TLS::CertifiedKey.from_pem(File.read("example-org-chain.pem"), File.read("example-org-private-key.pem"))
+context = Beryl::TLS::Context::Server.new
+context.list_of_certified_keys_by_server_name = {
+  "example.com" => site, "www.example.com" => site, "example.org" => docs,
+}
+server = HTTP::Server.new { |http_context| http_context.response.print "hello" }
+server.bind(Beryl::TLS::Server.new(TCPServer.new("0.0.0.0", 8443), context))
+server.listen
+```
+
+Names match exactly, in lowercase. A client that names no server, or one not listed, gets the `unrecognized_name` alert; `refuses_unrecognized_server_names = false` gives it the single certificate set with `certificate_chain=` and `private_key=` instead ([docs/tls.md](docs/tls.md#a-certificate-per-server-name)).
+
 ### Processor instructions, and Data Independent Timing
 
 | Processor | Hashes | AES-GCM and AES-CBC | Curves and RSA |

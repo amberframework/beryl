@@ -39,6 +39,7 @@ module Beryl::TLS
 
     @transcript = TranscriptHash.new
     @has_sent_change_cipher_spec = false
+    @list_of_alpn_protocols_to_offer : Array(String)? = nil
     @secrets = HandshakeSecrets.new
 
     def initialize(@record_layer : RecordLayer, @context : Context::Server)
@@ -66,6 +67,10 @@ module Beryl::TLS
       client_hello = Messages::ClientHello.decode(Messages.unwrap(client_hello_message)[1])
       check_client_hello(client_hello)
       selection = select_parameters(client_hello, nil)
+      # The certificate for the name the client asked for. A second
+      # ClientHello repeats the first one's server_name, so this holds for
+      # both; a name the server does not serve is refused before any reply.
+      certified_key = @context.certified_key_for_server_name(selection.server_name)
       refuse_early_data(client_hello, after_hello_retry_request: false)
 
       unless selection.client_key_share
@@ -97,6 +102,11 @@ module Beryl::TLS
         unless second_selection.client_key_share && second_selection.group == selection.group && second_selection.cipher_suite == selection.cipher_suite
           raise Error.new("the second ClientHello does not answer the HelloRetryRequest", AlertDescription::IllegalParameter)
         end
+        # The certificate was chosen by the first ClientHello's name, so the
+        # second must name the same server (or, like the first, none).
+        unless second_selection.server_name == selection.server_name
+          raise Error.new("the second ClientHello names another server", AlertDescription::IllegalParameter)
+        end
         client_hello, client_hello_message, selection = second_hello, second_message, second_selection
         @record_layer.is_skipping_plaintext_early_data = false
         @record_layer.early_data_skip_budget = 0
@@ -115,7 +125,7 @@ module Beryl::TLS
           client_certificate_verifier = @context.client_certificate_verifier
         end
         list_of_offered_schemes = client_hello.extension(ExtensionType::SignatureAlgorithms).try { |contents| ExtensionCodec.decode_u16_list(contents) } || [] of UInt16
-        certificate_scheme = @context.certified_key.signature_scheme_for(list_of_offered_schemes) ||
+        certificate_scheme = certified_key.signature_scheme_for(list_of_offered_schemes) ||
                              raise Error.new("the client offers no signature scheme this server's key signs", AlertDescription::HandshakeFailure)
       end
       @transcript.add(client_hello_message)
@@ -163,7 +173,6 @@ module Beryl::TLS
       write_and_record(build_certificate_request) if client_certificate_verifier
 
       if scheme = certificate_scheme
-        certified_key = @context.certified_key
         entries = certified_key.list_of_certificates.map { |certificate| Messages::CertificateEntry.new(certificate.encoded, [] of Messages::Extension) }
         write_and_record(Messages::CertificateMessage.new(Bytes.empty, entries).encode)
         content = Messages::CertificateVerify.signed_content(@transcript.digest(hash), is_server: true)
@@ -431,8 +440,9 @@ module Beryl::TLS
       alpn_protocol = nil
       if contents = client_hello.extension(ExtensionType::ApplicationLayerProtocolNegotiation)
         list_of_offered = ExtensionCodec.decode_protocol_names(contents)
-        unless @context.list_of_alpn_protocols.empty?
-          alpn_protocol = @context.list_of_alpn_protocols.find { |protocol| list_of_offered.includes?(protocol) } ||
+        list_of_server_protocols = list_of_alpn_protocols_to_offer
+        unless list_of_server_protocols.empty?
+          alpn_protocol = list_of_server_protocols.find { |protocol| list_of_offered.includes?(protocol) } ||
                           raise Error.new("no ALPN protocol in common", AlertDescription::NoApplicationProtocol)
         end
       end
@@ -442,6 +452,23 @@ module Beryl::TLS
         @record_layer.largest_outgoing_fragment_bytesize = Math.min(RecordLayer::LARGEST_FRAGMENT_BYTESIZE, limit - 1)
       end
       Selection.new(cipher_suite, group, share, alpn_protocol, server_name, record_size_limit)
+    end
+
+    # The ALPN protocols this handshake selects from, in order of
+    # preference: what `Context::Server#alpn_protocol_chooser` returns, asked
+    # once per handshake (a second ClientHello repeats the first one's ALPN
+    # list), or `list_of_alpn_protocols` when no chooser is set. A chooser
+    # that raises ends the handshake with internal_error.
+    private def list_of_alpn_protocols_to_offer : Array(String)
+      @list_of_alpn_protocols_to_offer ||= if chooser = @context.alpn_protocol_chooser
+                                             begin
+                                               chooser.call
+                                             rescue error
+                                               raise Error.new("the ALPN protocol chooser raised: #{error.message}", AlertDescription::InternalError)
+                                             end
+                                           else
+                                             @context.list_of_alpn_protocols
+                                           end
     end
 
     # The group for the first ClientHello and the client's share for it, or

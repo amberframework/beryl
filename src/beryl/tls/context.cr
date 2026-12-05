@@ -167,6 +167,18 @@ module Beryl::TLS
     # context.private_key = "server.key"
     # context.alpn_protocols = ["h2", "http/1.1"]
     # ```
+    #
+    # One server can present a certificate per name the client asks for
+    # (its server_name, RFC 6066 §3). Each name is listed in lowercase
+    # without a trailing dot:
+    #
+    # ```
+    # site = Beryl::TLS::CertifiedKey.from_pem(site_chain_pem, site_private_key_pem)
+    # docs = Beryl::TLS::CertifiedKey.from_pem(docs_chain_pem, docs_private_key_pem)
+    # context.list_of_certified_keys_by_server_name = {
+    #   "example.com" => site, "www.example.com" => site, "docs.example.org" => docs,
+    # }
+    # ```
     class Server < Context
       # The ticket lifetime the server states (and enforces).
       property ticket_lifetime : Time::Span = 2.hours
@@ -175,6 +187,28 @@ module Beryl::TLS
 
       # How many tickets the server sends after a full handshake.
       getter session_ticket_count : Int32 = 1
+      # The certificate presented for each server name, keyed by the name in
+      # lowercase without a trailing dot. Names match exactly: a wildcard
+      # certificate is listed under each name it serves. Empty (the default)
+      # presents `certified_key` to every client. Set it with
+      # `list_of_certified_keys_by_server_name=`; the hash returned here is
+      # the context's own and is not to be changed in place.
+      getter list_of_certified_keys_by_server_name : Hash(String, CertifiedKey) = {} of String => CertifiedKey
+      # Whether a client that names no server, or a server
+      # `list_of_certified_keys_by_server_name` does not list, is refused
+      # with unrecognized_name. When false, such a client gets
+      # `certified_key`. Consulted only when that hash has entries.
+      property? refuses_unrecognized_server_names : Bool = true
+      # Chooses the ALPN protocols a handshake selects from, in order of
+      # preference, in place of `list_of_alpn_protocols`. Called once per
+      # handshake whose client offers ALPN, so the list can follow the
+      # server's load (for example, `http/1.1` alone once it holds as many
+      # HTTP/2 connections as it serves). An empty list negotiates no
+      # protocol, as an empty `list_of_alpn_protocols` does. Nil (the
+      # default) uses `list_of_alpn_protocols`. Handshakes run concurrently,
+      # so the proc must be safe to call from several fibers. A chooser that
+      # raises ends the handshake with internal_error.
+      property alpn_protocol_chooser : Proc(Array(String))? = nil
       @certified_key : CertifiedKey? = nil
       @list_of_chain_certificates : Array(Certificates::Certificate)? = nil
       @private_key : Certificates::SigningKey? = nil
@@ -202,13 +236,50 @@ module Beryl::TLS
         @certified_key = certified_key
       end
 
-      # The chain and key the server presents.
+      # The single chain and key: presented to every client while
+      # `list_of_certified_keys_by_server_name` is empty, and to clients the
+      # hash does not list when `refuses_unrecognized_server_names?` is
+      # false.
       def certified_key : CertifiedKey
         @certified_key ||= begin
           chain = @list_of_chain_certificates || raise Error.new("the server context has no certificate chain")
           key = @private_key || raise Error.new("the server context has no private key")
           CertifiedKey.new(chain, key)
         end
+      end
+
+      # Lists a certificate per server name, keeping a copy of
+      # *certified_key_by_server_name*. Raises `ArgumentError` for a name that
+      # is empty, not in lowercase, ends with a dot or holds a wildcard, since
+      # no client name could ever match it.
+      def list_of_certified_keys_by_server_name=(certified_key_by_server_name : Hash(String, CertifiedKey)) : Hash(String, CertifiedKey)
+        certified_key_by_server_name.each_key do |server_name|
+          if server_name.empty? || server_name != server_name.downcase || server_name.ends_with?('.') || server_name.includes?('*')
+            raise ArgumentError.new("the server name #{server_name.inspect} must be listed in lowercase, without a trailing dot or a wildcard")
+          end
+        end
+        @list_of_certified_keys_by_server_name = certified_key_by_server_name.dup
+      end
+
+      # The chain and key presented to a client that asked for
+      # *server_name*: the entry of `list_of_certified_keys_by_server_name`
+      # for the name in lowercase without a trailing dot, or
+      # `certified_key` when that hash is empty. When the hash does not
+      # list the name (or there is no name), raises an `Error` with
+      # unrecognized_name if `refuses_unrecognized_server_names?`, and
+      # returns `certified_key` otherwise.
+      def certified_key_for_server_name(server_name : String?) : CertifiedKey
+        return certified_key if @list_of_certified_keys_by_server_name.empty?
+        if server_name
+          if listed_key = @list_of_certified_keys_by_server_name[server_name.downcase.rchop('.')]?
+            return listed_key
+          end
+        end
+        if refuses_unrecognized_server_names?
+          message = server_name ? "no certificate for the server name the client asked for" : "the client named no server, and this server presents a certificate per name"
+          raise Error.new(message, AlertDescription::UnrecognizedName)
+        end
+        certified_key
       end
 
       # The 32-byte key session tickets are sealed under. Random per
