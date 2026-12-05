@@ -39,6 +39,7 @@ module Beryl::TLS
 
     @transcript = TranscriptHash.new
     @has_sent_change_cipher_spec = false
+    @list_of_alpn_protocols_to_offer : Array(String)? = nil
     @secrets = HandshakeSecrets.new
 
     def initialize(@record_layer : RecordLayer, @context : Context::Server)
@@ -439,8 +440,9 @@ module Beryl::TLS
       alpn_protocol = nil
       if contents = client_hello.extension(ExtensionType::ApplicationLayerProtocolNegotiation)
         list_of_offered = ExtensionCodec.decode_protocol_names(contents)
-        unless @context.list_of_alpn_protocols.empty?
-          alpn_protocol = @context.list_of_alpn_protocols.find { |protocol| list_of_offered.includes?(protocol) } ||
+        list_of_server_protocols = list_of_alpn_protocols_to_offer
+        unless list_of_server_protocols.empty?
+          alpn_protocol = list_of_server_protocols.find { |protocol| list_of_offered.includes?(protocol) } ||
                           raise Error.new("no ALPN protocol in common", AlertDescription::NoApplicationProtocol)
         end
       end
@@ -450,6 +452,18 @@ module Beryl::TLS
         @record_layer.largest_outgoing_fragment_bytesize = Math.min(RecordLayer::LARGEST_FRAGMENT_BYTESIZE, limit - 1)
       end
       Selection.new(cipher_suite, group, share, alpn_protocol, server_name, record_size_limit)
+    end
+
+    # The ALPN protocols this handshake selects from, in order of
+    # preference: what `Context::Server#alpn_protocol_chooser` returns, asked
+    # once per handshake (a second ClientHello repeats the first one's ALPN
+    # list), or `list_of_alpn_protocols` when no chooser is set.
+    private def list_of_alpn_protocols_to_offer : Array(String)
+      @list_of_alpn_protocols_to_offer ||= if chooser = @context.alpn_protocol_chooser
+                                             chooser.call
+                                           else
+                                             @context.list_of_alpn_protocols
+                                           end
     end
 
     # The group for the first ClientHello and the client's share for it, or

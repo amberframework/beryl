@@ -18,6 +18,14 @@
   empty by default, which keeps the single-certificate behavior unchanged.
   A ticket issued under one name never resumes under another
   ([docs/tls.md](docs/tls.md#a-certificate-per-server-name)).
+- TLS: `Context::Server#alpn_protocol_chooser`, a `Proc(Array(String))?`,
+  chooses the ALPN protocols each handshake selects from, in place of
+  `list_of_alpn_protocols`, so a server can offer `http/1.1` alone while it
+  holds as many HTTP/2 connections as it serves. It is asked once per
+  handshake whose client offers ALPN (a HelloRetryRequest included); a list
+  with nothing in common with the client ends with
+  `no_application_protocol`. Nil by default, which keeps the behavior
+  unchanged ([docs/tls.md](docs/tls.md#choosing-alpn-per-handshake)).
 
 ## 0.2.7 (2026-12-04)
 

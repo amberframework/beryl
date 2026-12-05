@@ -199,6 +199,15 @@ module Beryl::TLS
       # with unrecognized_name. When false, such a client gets
       # `certified_key`. Consulted only when that hash has entries.
       property? refuses_unrecognized_server_names : Bool = true
+      # Chooses the ALPN protocols a handshake selects from, in order of
+      # preference, in place of `list_of_alpn_protocols`. Called once per
+      # handshake whose client offers ALPN, so the list can follow the
+      # server's load (for example, `http/1.1` alone once it holds as many
+      # HTTP/2 connections as it serves). An empty list negotiates no
+      # protocol, as an empty `list_of_alpn_protocols` does. Nil (the
+      # default) uses `list_of_alpn_protocols`. Handshakes run concurrently,
+      # so the proc must be safe to call from several fibers.
+      property alpn_protocol_chooser : Proc(Array(String))? = nil
       @certified_key : CertifiedKey? = nil
       @list_of_chain_certificates : Array(Certificates::Certificate)? = nil
       @private_key : Certificates::SigningKey? = nil
