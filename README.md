@@ -25,7 +25,7 @@
 dependencies:
   beryl:
     github: amberframework/beryl
-    version: 0.2.7
+    version: 0.2.8
 ```
 
 ```crystal
