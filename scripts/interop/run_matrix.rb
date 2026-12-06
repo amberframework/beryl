@@ -579,40 +579,39 @@ Dir.mktmpdir("beryl-interop") do |work|
   end
   record.call("Beryl client -> openssl s_server", "mldsa87 client certificate, -Verify 1", output, [/negotiated: TLSv1\.3/, pq_client_subject])
 
-# The CNSA 2.0 profile for TLS (draft-becker-cnsa2-tls-profile-07), with
-# `--cnsa-2-profile` on the Beryl end: it connects with a peer that
-# offers what the profile names and with no other.
-cnsa_arguments = ["-groups", "MLKEM1024", "-ciphersuites", "TLS_AES_256_GCM_SHA384", "-sigalgs", "mldsa87"]
-output = with_beryl_server_log.call(["--cnsa-2-profile"], "mldsa87") do |port|
-  client_output(pq_s_client.(port, *cnsa_arguments, "-ign_eof"), stdin_data: get)
-end
-record.call("openssl s_client -> Beryl server, CNSA 2.0 profile", "MLKEM1024, TLS_AES_256_GCM_SHA384 and mldsa87", output,
-            [/Negotiated TLS1\.3 group: MLKEM1024/, /Peer signature type: mldsa87/, /tls: \S+ TLSv1\.3 TLS_AES_256_GCM_SHA384 MLKEM1024/, /hello from beryl/])
-output = with_beryl_server_log.call(["--cnsa-2-profile"], "mldsa87") do |port|
-  client_output(pq_s_client.(port, "-ign_eof"), stdin_data: get)
-end
-record.call("openssl s_client -> Beryl server, CNSA 2.0 profile", "OpenSSL's defaults, which list MLKEM1024, AES-256-GCM and mldsa87 among others", output,
-            [/Negotiated TLS1\.3 group: MLKEM1024/, /Peer signature type: mldsa87/, /tls: \S+ TLSv1\.3 TLS_AES_256_GCM_SHA384 MLKEM1024/])
-{"another group alone" => ["-groups", "X25519MLKEM768", "-ciphersuites", "TLS_AES_256_GCM_SHA384", "-sigalgs", "mldsa87"],
- "another suite alone" => ["-groups", "MLKEM1024", "-ciphersuites", "TLS_AES_128_GCM_SHA256", "-sigalgs", "mldsa87"],
- "other signature schemes alone" => ["-groups", "MLKEM1024", "-ciphersuites", "TLS_AES_256_GCM_SHA384", "-sigalgs", "mldsa65:ecdsa_secp256r1_sha256"]}.each do |case_name, arguments|
-  with_beryl_server.call("mldsa87", ["--cnsa-2-profile"]) do |port|
-    output = client_output(pq_s_client.(port, *arguments, "-ign_eof"), stdin_data: get)
-    record.call("openssl s_client -> Beryl server, CNSA 2.0 profile", "#{case_name} (handshake_failure)", output, [/alert handshake failure/])
+  # The CNSA 2.0 profile for TLS (draft-becker-cnsa2-tls-profile-07), with
+  # `--cnsa-2-profile` on the Beryl end: it connects with a peer that
+  # offers what the profile names and with no other.
+  cnsa_arguments = ["-groups", "MLKEM1024", "-ciphersuites", "TLS_AES_256_GCM_SHA384", "-sigalgs", "mldsa87"]
+  output = with_beryl_server_log.call(["--cnsa-2-profile"], "mldsa87") do |port|
+    client_output(pq_s_client.(port, *cnsa_arguments, "-ign_eof"), stdin_data: get)
   end
-end
-output = pq_s_server.call("mldsa87", []) { |port| client_output(pq_beryl.(port, "--cnsa-2-profile")) }
-record.call("Beryl client, CNSA 2.0 profile -> openssl s_server", "s_server's defaults with an ML-DSA-87 chain", output, [/negotiated: TLSv1\.3 TLS_AES_256_GCM_SHA384 MLKEM1024 /])
-output = pq_s_server.call("mldsa65", []) { |port| client_output(pq_beryl.(port, "--cnsa-2-profile")) }
-record.call("Beryl client, CNSA 2.0 profile -> openssl s_server", "an ML-DSA-65 leaf (handshake_failure)", output, [/the peer sent the alert HandshakeFailure/])
-port = free_port
-pid, = start_server([OPENSSL, "s_server", "-accept", port.to_s, "-cert", File.join(work, "p256.pem"), "-cert_chain", ca, "-key", key.("p256"), "-tls1_3", "-www"], port: port)
-begin
-  output = client_output([beryl_client, "--host", "localhost", "--connect", "127.0.0.1", "--port", port.to_s, "--ca-certificates", ca, "--cnsa-2-profile"])
-ensure
-  stop_server(pid)
-end
-record.call("Beryl client, CNSA 2.0 profile -> openssl s_server", "a P-256 chain (handshake_failure)", output, [/the peer sent the alert HandshakeFailure/])
+  record.call("openssl s_client -> Beryl server, CNSA 2.0 profile", "MLKEM1024, TLS_AES_256_GCM_SHA384 and mldsa87", output,
+              [/Negotiated TLS1\.3 group: MLKEM1024/, /Peer signature type: mldsa87/, /tls: \S+ TLSv1\.3 TLS_AES_256_GCM_SHA384 MLKEM1024/, /hello from beryl/])
+  output = with_beryl_server_log.call(["--cnsa-2-profile"], "mldsa87") do |port|
+    client_output(pq_s_client.(port, "-ign_eof"), stdin_data: get)
+  end
+  record.call("openssl s_client -> Beryl server, CNSA 2.0 profile", "OpenSSL's default groups, which leave MLKEM1024 out (handshake_failure)", output, [/alert handshake failure/])
+  {"another group alone" => ["-groups", "X25519MLKEM768", "-ciphersuites", "TLS_AES_256_GCM_SHA384", "-sigalgs", "mldsa87"],
+   "another suite alone" => ["-groups", "MLKEM1024", "-ciphersuites", "TLS_AES_128_GCM_SHA256", "-sigalgs", "mldsa87"],
+   "other signature schemes alone" => ["-groups", "MLKEM1024", "-ciphersuites", "TLS_AES_256_GCM_SHA384", "-sigalgs", "mldsa65:ecdsa_secp256r1_sha256"]}.each do |case_name, arguments|
+    with_beryl_server.call("mldsa87", ["--cnsa-2-profile"]) do |port|
+      output = client_output(pq_s_client.(port, *arguments, "-ign_eof"), stdin_data: get)
+      record.call("openssl s_client -> Beryl server, CNSA 2.0 profile", "#{case_name} (handshake_failure)", output, [/alert handshake failure/])
+    end
+  end
+  output = pq_s_server.call("mldsa87", ["-groups", "MLKEM1024"]) { |port| client_output(pq_beryl.(port, "--cnsa-2-profile")) }
+  record.call("Beryl client, CNSA 2.0 profile -> openssl s_server", "an ML-DSA-87 chain, s_server listing MLKEM1024", output, [/negotiated: TLSv1\.3 TLS_AES_256_GCM_SHA384 MLKEM1024 /])
+  output = pq_s_server.call("mldsa65", ["-groups", "MLKEM1024"]) { |port| client_output(pq_beryl.(port, "--cnsa-2-profile")) }
+  record.call("Beryl client, CNSA 2.0 profile -> openssl s_server", "an ML-DSA-65 leaf (handshake_failure)", output, [/the peer sent the alert HandshakeFailure/])
+  port = free_port
+  pid, = start_server([OPENSSL, "s_server", "-accept", port.to_s, "-cert", File.join(work, "p256.pem"), "-cert_chain", ca, "-key", key.("p256"), "-tls1_3", "-www", "-groups", "MLKEM1024"], port: port)
+  begin
+    output = client_output([beryl_client, "--host", "localhost", "--connect", "127.0.0.1", "--port", port.to_s, "--ca-certificates", ca, "--cnsa-2-profile"])
+  ensure
+    stop_server(pid)
+  end
+  record.call("Beryl client, CNSA 2.0 profile -> openssl s_server", "a P-256 chain (handshake_failure)", output, [/the peer sent the alert HandshakeFailure/])
 
   # Google Chrome, headless with its own throwaway profile, trusting the
   # leaf's key by its SPKI hash.

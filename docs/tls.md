@@ -81,7 +81,7 @@ context.list_of_cipher_suites = [Beryl::TLS::CipherSuite::TLS_AES_256_GCM_SHA384
 
 - A share of the wrong length, or an encapsulation key that fails the FIPS 203 §7.2 modulus check, ends the handshake with `illegal_parameter`. An altered ciphertext of the right length decapsulates to a secret the server does not hold (implicit rejection), so the client cannot open the server's first encrypted record (EncryptedExtensions) and the handshake ends with `bad_record_mac`.
 - A server that lists `MLKEM1024` first asks for it with a HelloRetryRequest when the client lists it without a share, as for the hybrid.
-- This gives the key exchange and the suite of that profile. The profile also requires ML-DSA-87 for CertificateVerify and for every certificate in the chain: see the next section. A single setting that applies the whole profile and refuses everything outside it is a separate change.
+- This gives the key exchange and the suite of that profile. The profile also requires ML-DSA-87 for CertificateVerify and for every certificate in the chain: see the next section. One call applies the whole profile and refuses everything outside it: see [The CNSA 2.0 profile](#the-cnsa-20-profile).
 
 ## ML-DSA signatures (opt-in)
 
@@ -102,6 +102,37 @@ Beryl signs and verifies CertificateVerify with ML-DSA (FIPS 204): the schemes `
 With `MLKEM1024` and `TLS_AES_256_GCM_SHA384` listed as above and an ML-DSA-87 chain, every part of the handshake is post-quantum. The interop matrix runs that handshake against OpenSSL 4.1.0 in both roles, each parameter set in both roles, and ML-DSA-87 client certificates in both roles.
 
 One size to know: an ML-DSA-87 certificate is about 7.4 KB and its signature 4.6 KB, so a chain of two with CertificateVerify is about 20 KB, and a session ticket for a client that presented such a chain carries that chain (tickets are skipped past 32 KiB of client certificates).
+
+## The CNSA 2.0 profile
+
+`Context#require_cnsa_2_profile` holds every connection made with a context to the Commercial National Security Algorithm Suite 2.0 profile for TLS 1.3 (draft-becker-cnsa2-tls-profile-07), with no fallback: a peer that cannot meet it gets no connection.
+
+```crystal
+context = Beryl::TLS::Context::Server.new
+context.certificate_chain = "server-mldsa87-chain.pem"
+context.private_key = "server-mldsa87.key"
+context.require_cnsa_2_profile
+```
+
+> [!IMPORTANT]
+> This applies the profile's negotiation rules. It is not a validation: use in a national security system also requires validated cryptographic modules, and Beryl has none. Certificate status (§11) and the CNSA certificate profile stay with whoever issues the certificates.
+
+| Rule of the profile | What Beryl does under it | Section |
+|---|---|---|
+| TLS 1.3 alone | as always | §6 |
+| `TLS_AES_256_GCM_SHA384`, first and alone | the one suite offered and accepted | §7.1 |
+| ML-KEM-1024, first and alone, in supported_groups and key_share | the one group and the one share; a server asks for it with HelloRetryRequest when a client lists it without a share | §7.2 |
+| FIPS 203 checks, `illegal_parameter` on failure | as always for `MLKEM1024` | §5 |
+| `mldsa87` first and alone in signature_algorithms, signature_algorithms_cert and CertificateRequest | the one scheme in each; no GREASE value ahead of it (GREASE is turned off) | §8.1 to §8.3 |
+| Certificates signed with ML-DSA-87, CertificateVerify with ML-DSA-87 | a peer's chain must have an ML-DSA-87 leaf key and an ML-DSA-87 signature on every certificate, else `unsupported_certificate`; the context's own chains are held to the same | §8.4, §8.5 |
+| The client authenticates the server | a client that skips verification starts no handshake | §8 |
+| An empty client Certificate ends the handshake | `ClientVerifyMode::Optional` starts no handshake; `Required` answers `certificate_required` | §8.4 |
+| `psk_dhe_ke` alone; resumption allowed | as always; a session is resumed only when it was established under the profile, and tickets and cached sessions from before the call are dropped | §9, §10 |
+| No early_data | as always | §12 |
+
+The lists stay ordinary properties, and a handshake checks them first: when one was changed after the call, when a chain the context presents is not an ML-DSA-87 chain, or when another setting above breaks the profile, the handshake does not start and the error says which. `Context#cnsa_2_profile_violation` returns the same words, or nil.
+
+Not covered: external pre-shared keys (§9; Beryl has none), DTLS (§13; Beryl has none), and fetching revocation lists or OCSP answers (§11).
 
 ## Client certificates on the client
 
