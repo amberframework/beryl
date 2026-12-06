@@ -23,10 +23,12 @@ module Beryl::Crypto::V1
   #
   # Nothing that touches the private key (s₁, s₂, t₀, K, the mask y and
   # the values computed from them before a signature is accepted) branches
-  # on it or indexes memory by it, with the exceptions FIPS 204 allows:
-  # whether an attempt is rejected, and how many attempts were made, which
-  # are independent of the key. The private seed ρ″, the mask and every
-  # intermediate vector are wiped before signing returns.
+  # on it or indexes memory by it. What the time of signing does show is
+  # whether an attempt is rejected and how many attempts were made, which
+  # tells about the message and the randomness and not about the key (FIPS
+  # 204 §3.4, footnote 3; the reference code has the same property). The
+  # private seed ρ″, the mask and every intermediate vector are wiped
+  # before signing returns.
   module ModuleLatticeDigitalSignature
     private alias Ring = PolynomialRing
 
@@ -381,7 +383,15 @@ module Beryl::Crypto::V1
         sponge.absorb(mu)
         sponge.absorb(packed_commitment)
         sponge.squeeze(expected_hash)
-        expected_hash == challenge_hash
+        is_valid = expected_hash == challenge_hash
+
+        # FIPS 204 §3.6.3 asks verification to destroy its intermediate
+        # values too, since a caller may hold the message or the signature
+        # in confidence.
+        {response, commitment, high_part, scaled, challenge, hint, matrix}.each { |values| Ring.wipe(values) }
+        SecretWiping.wipe(packed_commitment)
+        SecretWiping.wipe(expected_hash)
+        is_valid
       end
 
       # Returns H(*verification_key*, 64), the tr of that key.

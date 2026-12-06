@@ -47,10 +47,11 @@ Errors all descend from `Beryl::Crypto::Error`: `InvalidPublicKey` for a public 
 The design follows the pq-crystals reference code (`ref/sign.c`, `poly.c`, `rounding.c`, `reduce.c`).
 
 - **Coefficients** are `Int32` values. Products are reduced by Montgomery's method with the wrapping operators, and `reduce`, `canonical`, `power2round` and `decompose` are shifts, multiplications and masks, so no arithmetic on a coefficient branches or indexes memory by its value.
-- **Norm checks** scan every coefficient and join the verdicts with a mask before deciding. Whether an attempt is rejected, and how many attempts a signature took, are independent of the key (FIPS 204 §3.6 lists them as allowed to show).
+- **Norm checks** scan every coefficient and join the verdicts with a mask before deciding. Whether an attempt is rejected, and how many attempts a signature took, do show in the time of signing; they tell about the message and the randomness and not about the key (FIPS 204 §3.4, footnote 3), and hedged signing keeps them from telling about the message.
 - **Samplers.** The matrix sampler runs on the public ρ. The sampler of s₁ and s₂ rejects half-bytes of its hash output; the ones it drops are independent of the ones it keeps. The challenge sampler runs on c̃, which the signature publishes.
 - **The hint** is computed only for an attempt that has passed the three norm checks, when its inputs are values of the signature about to be published.
 - **Wiping.** The mask seed ρ″, the decoded s₁, s₂ and t₀, their transforms, the mask y, and every intermediate vector of the signing loop are overwritten before `sign` returns; a key wipes its expanded form and seed in `wipe` and when it is collected.
+- **Verification wipes too.** FIPS 204 §3.6.3 asks verification to destroy its intermediate values, since a caller may hold a message or a signature in confidence; `verify` overwrites them before it returns.
 - **Data Independent Timing.** Key generation, reading a private key and signing run inside `DataIndependentTiming.run`.
 
 A timing-leak measurement and a secret-flow probe for ML-DSA, of the kind that cover ML-KEM-768, are not written yet.

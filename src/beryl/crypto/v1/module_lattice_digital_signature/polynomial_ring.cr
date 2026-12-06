@@ -12,7 +12,7 @@ module Beryl::Crypto::V1::ModuleLatticeDigitalSignature
   # functions are sequences of shifts, multiplications and masks, so no
   # operation on a coefficient branches or indexes memory by its value.
   #
-  # The exceptions are the ones FIPS 204 allows: the matrix sampler runs on
+  # The exceptions are the ones the reference code has: the matrix sampler runs on
   # the public seed ρ; the sampler of the secret vectors rejects half-bytes
   # of its own hash output, which tells nothing about the coefficients it
   # keeps; and the challenge sampler runs on c̃, which the signature
