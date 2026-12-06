@@ -485,7 +485,7 @@ describe "Beryl::TLS X25519MLKEM768" do
 
   context "supported groups" do
     it "lists exactly the groups KeyExchange.generate has an exchange for" do
-      TLS::NamedGroup.values.select(&.supported?).should eq([TLS::NamedGroup::Secp256r1, TLS::NamedGroup::X25519, HYBRID])
+      TLS::NamedGroup.values.select(&.supported?).should eq([TLS::NamedGroup::Secp256r1, TLS::NamedGroup::X25519, HYBRID, TLS::NamedGroup::MLKEM1024])
       TLS::NamedGroup.values.select(&.supported?).each do |group|
         TLS::NamedGroup.supported_value?(group.value).should be_true
         TLS::KeyExchange.generate(group, TLS::HandshakeRandomness.new).group.should eq(group)
