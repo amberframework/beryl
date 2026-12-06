@@ -19,6 +19,20 @@
   (CRYPTO_ERROR `0x0100` plus the alert, or PROTOCOL_VIOLATION).
   `QUIC.retry_integrity_tag` computes the Retry Integrity Tag. Checked
   against every packet in RFC 9001 Appendix A.
+- QUIC: `EndpointSecrets`, the keys a QUIC server endpoint holds beside its
+  connections, derived from one `secret_key_base` (at least 32 bytes) with
+  HKDF-SHA256 under distinct labels, so every process started from the same
+  secret agrees. `seal_token` and `open_token` seal address-validation
+  tokens (RFC 9000 §8.1) under AES-256-GCM with a key per rotation
+  generation (the clock's Unix time divided by the rotation period, 24 hours
+  by default); tokens of the current and the previous generation open, and
+  every other token returns nil. `stateless_reset_token` is the first 16
+  bytes of HMAC-SHA256 under a reset key that never rotates (RFC 9000
+  §10.3.2). `retry_integrity_tag` delegates to `QUIC.retry_integrity_tag`,
+  and `wipe` zeroes every key held.
+- QUIC: `PacketProtection#confidentiality_limit` and `#integrity_limit`
+  state the RFC 9001 §6.6 AEAD limits of the cipher suite (AES-GCM 2^23 and
+  2^52 packets, ChaCha20-Poly1305 2^62 and 2^36).
 - TLS: the ClientHello checks and the choice of suite, group, ALPN protocol
   and server name moved from `ServerHandshake` into
   `NegotiateParametersFromClientHello`, which the TLS and QUIC servers
@@ -27,7 +41,8 @@
   with `unsupported_extension` (RFC 9001 §8.2); otherwise the TLS server
   behaves as before.
 - Secret-flow checks: QUIC header protection (keying from a traffic secret,
-  and the mask) joins `spec/probes/secret_flow.cr` and
+  and the mask) and `EndpointSecrets` (keying, the stateless reset token and
+  token sealing) join `spec/probes/secret_flow.cr` and
   `spec/probes/secret_taint.cr`. `scripts/check_secret_flow.rb` now also
   treats the buffers of a cipher object passed to a probe entry point as
   key material, so a method the optimizer inlined there is still checked.

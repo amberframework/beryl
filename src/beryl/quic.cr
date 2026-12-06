@@ -4,6 +4,7 @@ require "./quic/handshake_error"
 require "./quic/header_protection_key"
 require "./quic/packet_protection"
 require "./quic/retry_integrity_tag"
+require "./quic/endpoint_secrets"
 require "./quic/installed_keys"
 require "./quic/server_handshake"
 

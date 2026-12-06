@@ -74,6 +74,22 @@ module Beryl::QUIC
       16
     end
 
+    # The most packets one key may seal (RFC 9001 §6.6): 2^23 for
+    # AES-128-GCM and AES-256-GCM, and 2^62 for ChaCha20-Poly1305, whose
+    # limit is past the number of possible packets. The transport updates the
+    # key before reaching it.
+    def confidentiality_limit : UInt64
+      @cipher_suite.tls_chacha20_poly1305_sha256? ? 1_u64 << 62 : 1_u64 << 23
+    end
+
+    # The most packets that may fail authentication across every key of a
+    # connection (RFC 9001 §6.6): 2^52 for AES-128-GCM and AES-256-GCM, and
+    # 2^36 for ChaCha20-Poly1305. The transport closes the connection with
+    # AEAD_LIMIT_REACHED on reaching it.
+    def integrity_limit : UInt64
+      @cipher_suite.tls_chacha20_poly1305_sha256? ? 1_u64 << 36 : 1_u64 << 52
+    end
+
     # Returns the protected payload: *plaintext* encrypted and followed by
     # the tag, with *header* (the unprotected header, packet number
     # included) as associated data and the IV XORed with the packet number

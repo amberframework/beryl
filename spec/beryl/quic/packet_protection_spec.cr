@@ -299,6 +299,28 @@ describe Beryl::QUIC::PacketProtection do
     end
   end
 
+  describe "#confidentiality_limit and #integrity_limit" do
+    it "states the RFC 9001 §6.6 limits of each cipher suite" do
+      secret = Bytes.new(48, 3_u8)
+      aes_128 = Beryl::QUIC::PacketProtection.new(Beryl::TLS::CipherSuite::TLS_AES_128_GCM_SHA256, secret[0, 32])
+      aes_256 = Beryl::QUIC::PacketProtection.new(Beryl::TLS::CipherSuite::TLS_AES_256_GCM_SHA384, secret)
+      chacha20 = Beryl::QUIC::PacketProtection.new(Beryl::TLS::CipherSuite::TLS_CHACHA20_POLY1305_SHA256, secret[0, 32])
+      aes_128.confidentiality_limit.should eq(8_388_608_u64)
+      aes_128.integrity_limit.should eq(4_503_599_627_370_496_u64)
+      aes_256.confidentiality_limit.should eq(8_388_608_u64)
+      aes_256.integrity_limit.should eq(4_503_599_627_370_496_u64)
+      chacha20.confidentiality_limit.should eq(4_611_686_018_427_387_904_u64)
+      chacha20.integrity_limit.should eq(68_719_476_736_u64)
+    end
+
+    it "keeps the limits across a key update" do
+      protection = Beryl::QUIC::PacketProtection.new(Beryl::TLS::CipherSuite::TLS_CHACHA20_POLY1305_SHA256, Rfc9001Appendix::CHACHA20_SECRET)
+      next_protection = protection.next_generation
+      next_protection.confidentiality_limit.should eq(protection.confidentiality_limit)
+      next_protection.integrity_limit.should eq(protection.integrity_limit)
+    end
+  end
+
   describe "#open" do
     it "returns nil when any bit of the payload, the tag or the header was flipped" do
       {Beryl::TLS::CipherSuite::TLS_AES_128_GCM_SHA256, Beryl::TLS::CipherSuite::TLS_AES_256_GCM_SHA384,
