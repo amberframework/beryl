@@ -238,6 +238,17 @@ describe Beryl::QUIC::PacketProtection do
     it "computes the published header protection mask" do
       protection = Beryl::QUIC::PacketProtection.new(Beryl::TLS::CipherSuite::TLS_CHACHA20_POLY1305_SHA256, Rfc9001Appendix::CHACHA20_SECRET)
       protection.header_protection_mask(Rfc9001Appendix::CHACHA20_SAMPLE).should eq(Rfc9001Appendix::CHACHA20_MASK)
+      mask = Bytes.new(5, 0xaa_u8)
+      protection.header_protection_mask(Rfc9001Appendix::CHACHA20_SAMPLE, into: mask)
+      mask.should eq(Rfc9001Appendix::CHACHA20_MASK)
+    end
+
+    it "writes the AES header protection mask into caller storage" do
+      read_protection, _ = Beryl::QUIC::PacketProtection.initial_pair_for_server(Rfc9001Appendix::DESTINATION_CONNECTION_ID)
+      mask = Bytes.new(5, 0xaa_u8)
+      read_protection.header_protection_mask(Rfc9001Appendix::CLIENT_INITIAL_SAMPLE, into: mask)
+      mask.should eq(Rfc9001Appendix::CLIENT_INITIAL_MASK)
+      expect_raises(Beryl::Crypto::OutputSizeMismatch) { read_protection.header_protection_mask(Rfc9001Appendix::CLIENT_INITIAL_SAMPLE, into: Bytes.new(4)) }
     end
 
     it "protects the packet into the published 21 bytes and opens it again" do

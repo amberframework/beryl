@@ -135,6 +135,14 @@ module Beryl::QUIC
       @header_protection_key.mask(sample)
     end
 
+    # Writes the mask for *sample* into *mask*, which holds 5 bytes, as
+    # `header_protection_mask` returns it; allocates nothing, for a
+    # transport's per-packet path.
+    def header_protection_mask(sample : Bytes, into mask : Bytes) : Nil
+      raise Crypto::KeyWiped.new("this packet protection was wiped") if @is_wiped
+      @header_protection_key.mask(sample, into: mask)
+    end
+
     # Returns the next key phase's protection (§6.1): the traffic secret
     # moved forward with the label `quic ku`, and the same header
     # protection key. This generation stays usable until it is wiped.

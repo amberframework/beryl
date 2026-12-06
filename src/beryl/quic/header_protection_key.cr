@@ -51,20 +51,29 @@ module Beryl::QUIC
     # counter the sample's first four bytes (little-endian) and its nonce
     # the other twelve, over five zero bytes (§5.4.4).
     def mask(sample : Bytes) : Bytes
+      mask = Bytes.new(MASK_BYTESIZE)
+      mask(sample, into: mask)
+      mask
+    end
+
+    # Writes the mask for *sample* into *mask* (5 bytes), allocating nothing.
+    def mask(sample : Bytes, *, into mask : Bytes) : Nil
       raise Crypto::KeyWiped.new("the header protection key was wiped") if @generation_count == 0
       unless sample.size == SAMPLE_BYTESIZE
         raise ArgumentError.new("a header protection sample is #{SAMPLE_BYTESIZE} bytes, not #{sample.size}")
       end
-      mask = Bytes.new(MASK_BYTESIZE)
+      unless mask.size == MASK_BYTESIZE
+        raise Crypto::OutputSizeMismatch.new("a header protection mask is #{MASK_BYTESIZE} bytes, the buffer holds #{mask.size}")
+      end
       Crypto::DataIndependentTiming.run do
         if @cipher_suite.tls_chacha20_poly1305_sha256?
+          mask.fill(0_u8)
           counter = IO::ByteFormat::LittleEndian.decode(UInt32, sample[0, 4])
           Crypto::V1::ChaCha20StreamCipher.xor_keystream(@chacha20_key, sample[4, 12], counter, mask, mask)
         else
           write_aes_mask(sample, mask)
         end
       end
-      mask
     end
 
     # Notes one more `PacketProtection` generation holding this key.
