@@ -105,7 +105,8 @@ module Beryl::TLS
     received_at : Time::Instant,
     lifetime : Time::Span,
     alpn_protocol : String?,
-    certificate_verifier : CertificateVerifier do
+    certificate_verifier : CertificateVerifier,
+    is_established_under_cnsa_2_profile : Bool = false do
     # Returns whether the ticket is still within its lifetime.
     def usable_at?(now : Time::Instant) : Bool
       now - received_at < lifetime

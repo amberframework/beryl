@@ -86,6 +86,7 @@ list_of_alpn_protocols = [] of String
 list_of_groups = [] of Beryl::TLS::NamedGroup
 list_of_cipher_suites = [] of Beryl::TLS::CipherSuite
 list_of_signature_schemes = [] of Beryl::TLS::SignatureScheme
+is_requiring_cnsa_2_profile = false
 client_verify_mode = Beryl::TLS::ClientVerifyMode::None
 client_ca_path = nil
 is_accepting_any_client_chain = false
@@ -113,6 +114,9 @@ OptionParser.parse do |parser|
   parser.on("--signature-schemes LIST", "Comma-separated CertificateVerify schemes to ask clients for, e.g. MlDsa87") do |value|
     list_of_signature_schemes = value.split(',').map { |name| Beryl::TLS::SignatureScheme.parse(name) }
   end
+  parser.on("--cnsa-2-profile", "Hold every connection to the CNSA 2.0 profile: TLS_AES_256_GCM_SHA384, MLKEM1024 and mldsa87 alone") do
+    is_requiring_cnsa_2_profile = true
+  end
   parser.on("-h", "--help", "Show this help") do
     STDOUT.puts parser
     exit
@@ -131,6 +135,7 @@ if path = client_ca_path
   context.client_ca_certificates = path
 end
 context.client_certificate_verifier = Beryl::TLS::InsecureVerifier.new if is_accepting_any_client_chain
+context.require_cnsa_2_profile if is_requiring_cnsa_2_profile
 
 tcp_server = TCPServer.new(host, port)
 tls_server = ClientCertificateServer.new(tcp_server, context)

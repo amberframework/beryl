@@ -697,7 +697,7 @@ module Beryl::TLS
           hostname, outcome.cipher_suite,
           KeySchedule.resumption_pre_shared_key(hash, outcome.resumption_master_secret, ticket.ticket_nonce),
           ticket.ticket, ticket.ticket_age_add, Time.instant, ticket.ticket_lifetime.seconds, outcome.alpn_protocol,
-          @context.certificate_verifier))
+          @context.certificate_verifier, @context.requires_cnsa_2_profile?))
       end
     end
 

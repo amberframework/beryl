@@ -3,6 +3,7 @@ require "./certificate_verifier"
 require "./session_ticket"
 require "./limits"
 require "./client_verify_mode"
+require "./cnsa_2_profile"
 
 module Beryl::TLS
   # Whether a client checks the server's certificate chain.
@@ -31,6 +32,75 @@ module Beryl::TLS
     #
     # Where random values come from; replaced only by specs.
     property randomness : HandshakeRandomness = HandshakeRandomness.new
+
+    # Whether this context holds every connection to the CNSA 2.0 profile
+    # for TLS (see `require_cnsa_2_profile`).
+    getter? requires_cnsa_2_profile : Bool = false
+
+    # Holds every connection made with this context to the CNSA 2.0 profile
+    # for TLS 1.3 (draft-becker-cnsa2-tls-profile-07), with no fallback: a
+    # peer that cannot meet it gets no connection (§5, "the session MUST
+    # fail if any aspect of CNSA compliance is not achieved").
+    #
+    # It sets the cipher suites to TLS_AES_256_GCM_SHA384, the groups and
+    # key shares to MLKEM1024 and the signature schemes to mldsa87, each on
+    # its own, and from then on:
+    # - a handshake does not start while any of those lists holds anything
+    #   else, while a client skips server verification, while a server
+    #   asks for client certificates without requiring one, or while a
+    #   chain this context presents is not an ML-DSA-87 chain;
+    # - a peer's chain must have an ML-DSA-87 leaf key and ML-DSA-87
+    #   signatures on every certificate, and is refused with
+    #   `unsupported_certificate` otherwise;
+    # - a session is resumed only when it was established under the profile.
+    #
+    # Tickets and cached sessions from before this call are dropped. The
+    # rest of the profile is how Beryl always behaves: TLS 1.3 alone,
+    # `psk_dhe_ke` alone, no early data.
+    #
+    # This is not a validation. Certificate status (§11) and the CNSA
+    # certificate profile stay with whoever issues and distributes the
+    # certificates and their revocation lists.
+    def require_cnsa_2_profile : Nil
+      @requires_cnsa_2_profile = true
+      @list_of_cipher_suites = [Cnsa2Profile::CIPHER_SUITE]
+      @list_of_groups = [Cnsa2Profile::GROUP]
+      apply_cnsa_2_profile
+    end
+
+    # :nodoc:
+    #
+    # Raises `Error` when this context requires the CNSA 2.0 profile and
+    # its settings no longer meet it. Each handshake calls it first.
+    def check_cnsa_2_profile : Nil
+      return unless requires_cnsa_2_profile?
+      violation = cnsa_2_profile_violation
+      raise Error.new("this context requires the CNSA 2.0 profile, and #{violation}") if violation
+    end
+
+    # Returns the first setting of this context that breaks the CNSA 2.0
+    # profile, in words, or nil when every setting meets it.
+    def cnsa_2_profile_violation : String?
+      unless list_of_cipher_suites == [Cnsa2Profile::CIPHER_SUITE]
+        return "its cipher suites are not TLS_AES_256_GCM_SHA384 alone"
+      end
+      return "its groups are not MLKEM1024 alone" unless list_of_groups == [Cnsa2Profile::GROUP]
+      role_cnsa_2_profile_violation
+    end
+
+    private abstract def apply_cnsa_2_profile : Nil
+    private abstract def role_cnsa_2_profile_violation : String?
+
+    # :nodoc:
+    #
+    # Raises `Error` with `unsupported_certificate` when this context
+    # requires the CNSA 2.0 profile and the peer's *list_of_certificates*
+    # does not meet it.
+    def check_cnsa_2_profile_of_peer_chain(list_of_certificates : Array(Certificates::Certificate)) : Nil
+      return unless requires_cnsa_2_profile?
+      violation = Cnsa2Profile.chain_violation(list_of_certificates)
+      raise Error.new("the CNSA 2.0 profile is required, and #{violation}", AlertDescription::UnsupportedCertificate) if violation
+    end
 
     # Sets one ALPN protocol, as `OpenSSL::SSL::Context#alpn_protocol=`.
     def alpn_protocol=(protocol : String) : String
@@ -159,6 +229,23 @@ module Beryl::TLS
       def verify_mode=(mode : VerifyMode) : VerifyMode
         @certificate_verifier = nil
         @verify_mode = mode
+      end
+
+      private def apply_cnsa_2_profile : Nil
+        @list_of_key_share_groups = [Cnsa2Profile::GROUP]
+        # The profile puts its own values first in every list, where a
+        # GREASE value would otherwise lead.
+        @is_sending_grease = false
+        @list_of_signature_schemes = [Cnsa2Profile::SIGNATURE_SCHEME]
+        @session_cache = SessionCache.new
+      end
+
+      private def role_cnsa_2_profile_violation : String?
+        return "its key shares are not MLKEM1024 alone" unless list_of_key_share_groups == [Cnsa2Profile::GROUP]
+        return "its signature schemes are not mldsa87 alone" unless list_of_signature_schemes == [Cnsa2Profile::SIGNATURE_SCHEME]
+        return "it does not verify the server's certificate" unless verify_mode.peer?
+        return "it sends GREASE values, which would lead its lists" if is_sending_grease?
+        certified_key?.try { |key| Cnsa2Profile.chain_violation(key.list_of_certificates).try { |violation| "in its own chain, #{violation}" } }
       end
     end
 
@@ -315,6 +402,24 @@ module Beryl::TLS
       # Whether the server sends session tickets.
       def session_tickets_enabled? : Bool
         @session_ticket_count > 0
+      end
+
+      private def apply_cnsa_2_profile : Nil
+        @list_of_signature_schemes = [Cnsa2Profile::SIGNATURE_SCHEME]
+        @ticket_key = Random::Secure.random_bytes(32)
+      end
+
+      private def role_cnsa_2_profile_violation : String?
+        return "its signature schemes are not mldsa87 alone" unless list_of_signature_schemes == [Cnsa2Profile::SIGNATURE_SCHEME]
+        if client_verify_mode.optional?
+          return "it asks for a client certificate without requiring one (§8.4: an empty Certificate ends the handshake)"
+        end
+        list_of_own_keys = list_of_certified_keys_by_server_name.values
+        list_of_own_keys << certified_key if @certified_key || @list_of_chain_certificates || list_of_own_keys.empty?
+        list_of_own_keys.each do |key|
+          Cnsa2Profile.chain_violation(key.list_of_certificates).try { |violation| return "in a chain it presents, #{violation}" }
+        end
+        nil
       end
 
       # Whether the server asks for a client certificate, and whether one is

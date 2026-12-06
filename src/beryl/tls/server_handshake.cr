@@ -58,6 +58,7 @@ module Beryl::TLS
     end
 
     private def run_handshake : HandshakeOutcome
+      @context.check_cnsa_2_profile
       # The compatibility change_cipher_spec may come only after the first
       # ClientHello (RFC 9846 §5).
       @record_layer.is_change_cipher_spec_allowed = false
@@ -226,7 +227,9 @@ module Beryl::TLS
     # limit.
     private def build_certificate_request : Bytes
       list_of_schemes = @context.list_of_signature_schemes.map(&.value)
-      list_of_certificate_schemes = list_of_schemes + [SignatureScheme::RsaPkcs1Sha256, SignatureScheme::RsaPkcs1Sha384, SignatureScheme::RsaPkcs1Sha512].map(&.value)
+      # Under the CNSA 2.0 profile a client chain is held to the same one
+      # scheme (§8.3).
+      list_of_certificate_schemes = @context.requires_cnsa_2_profile? ? list_of_schemes : list_of_schemes + [SignatureScheme::RsaPkcs1Sha256, SignatureScheme::RsaPkcs1Sha384, SignatureScheme::RsaPkcs1Sha512].map(&.value)
       list_of_extensions = [
         Messages::Extension.new(ExtensionType::SignatureAlgorithms.value, ExtensionCodec.encode_u16_list(list_of_schemes)),
         Messages::Extension.new(ExtensionType::SignatureAlgorithmsCert.value, ExtensionCodec.encode_u16_list(list_of_certificate_schemes)),
@@ -279,6 +282,7 @@ module Beryl::TLS
         raise Error.new("the client certificate's key usage leaves out digitalSignature", AlertDescription::BadCertificate)
       end
       verifier.verify_chain(list_of_certificates, nil)
+      @context.check_cnsa_2_profile_of_peer_chain(list_of_certificates)
       @transcript.add(message)
 
       certificate_verify_message = @record_layer.read_handshake_message
@@ -518,6 +522,9 @@ module Beryl::TLS
         state = SealedSessionState.open(identity.identity, @context.ticket_key)
         next unless state
         next unless state.cipher_suite.hash_algorithm == hash
+        # A context held to the CNSA 2.0 profile resumes only a session
+        # that used its suite (its ticket key dates from the switch).
+        next if @context.requires_cnsa_2_profile? && state.cipher_suite != Cnsa2Profile::CIPHER_SUITE
         # A ticket from the future (another process's clock, or a forged
         # issue time under a shared key) is never resumed.
         age_milliseconds = now_milliseconds - state.issued_at_unix_milliseconds
@@ -553,6 +560,7 @@ module Beryl::TLS
       end
       list_of_certificates = state.list_of_peer_certificate_data.map { |data| Certificates::Certificate.new(data) }
       @context.client_certificate_verifier.verify_chain(list_of_certificates, nil)
+      return nil if @context.requires_cnsa_2_profile? && Cnsa2Profile.chain_violation(list_of_certificates)
       list_of_certificates
     rescue Certificates::Error | CertificateRejected
       nil

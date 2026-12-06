@@ -41,6 +41,7 @@ module Beryl::TLS
 
     # Runs the handshake.
     def perform : HandshakeOutcome
+      @context.check_cnsa_2_profile
       offer = build_first_offer
       @record_layer.write_handshake(offer.message, legacy_record_version: ProtocolVersion::TLS_1_0)
       @record_layer.flush
@@ -150,6 +151,7 @@ module Beryl::TLS
         end
         check_leaf_entry(certificate_message.list_of_entries.first, list_of_peer_certificates.first)
         @context.certificate_verifier.verify_chain(list_of_peer_certificates, @hostname)
+        @context.check_cnsa_2_profile_of_peer_chain(list_of_peer_certificates)
         @transcript.add(message)
 
         message = read_message(HandshakeType::CertificateVerify)
@@ -426,7 +428,9 @@ module Beryl::TLS
       # same value leads signature_algorithms_cert, which copies this list.
       list_of_schemes.unshift(grease[5]) if grease
       list_of_extensions << Messages::Extension.new(ExtensionType::SignatureAlgorithms.value, ExtensionCodec.encode_u16_list(list_of_schemes))
-      list_of_certificate_schemes = list_of_schemes + [SignatureScheme::RsaPkcs1Sha256, SignatureScheme::RsaPkcs1Sha384, SignatureScheme::RsaPkcs1Sha512].map(&.value)
+      # Under the CNSA 2.0 profile the chain is held to the same one scheme
+      # (§8.2); otherwise RSA PKCS #1 v1.5 is accepted inside a chain too.
+      list_of_certificate_schemes = @context.requires_cnsa_2_profile? ? list_of_schemes : list_of_schemes + [SignatureScheme::RsaPkcs1Sha256, SignatureScheme::RsaPkcs1Sha384, SignatureScheme::RsaPkcs1Sha512].map(&.value)
       list_of_extensions << Messages::Extension.new(ExtensionType::SignatureAlgorithmsCert.value, ExtensionCodec.encode_u16_list(list_of_certificate_schemes))
       list_of_shares = list_of_key_exchanges.map { |exchange| ExtensionCodec::KeyShareEntry.new(exchange.group.value, exchange.public_key_bytes) }
       list_of_shares.unshift(ExtensionCodec::KeyShareEntry.new(grease[2], Bytes[0])) if grease
@@ -458,6 +462,9 @@ module Beryl::TLS
       # Resumption skips certificate checks, so a ticket is used only by a
       # context that would have verified its server the same way.
       return nil unless ticket.certificate_verifier.same?(@context.certificate_verifier)
+      # Nor does it stand in for a connection held to the CNSA 2.0 profile
+      # unless it came from one.
+      return nil if @context.requires_cnsa_2_profile? && !ticket.is_established_under_cnsa_2_profile
       ticket
     end
 
