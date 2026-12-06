@@ -71,35 +71,35 @@ module TestCertificates
                File.read(File.join(directory, "#{name}.pem")) + File.read(File.join(directory, "ca.pem")))
   end
 
-# The ML-DSA parameter sets and OpenSSL's names for their keys.
-LIST_OF_POST_QUANTUM_KEY_KINDS = { "mldsa44" => "ML-DSA-44", "mldsa65" => "ML-DSA-65", "mldsa87" => "ML-DSA-87" }.freeze
+  # The ML-DSA parameter sets and OpenSSL's names for their keys.
+  LIST_OF_POST_QUANTUM_KEY_KINDS = { "mldsa44" => "ML-DSA-44", "mldsa65" => "ML-DSA-65", "mldsa87" => "ML-DSA-87" }.freeze
 
-# Makes a second root, with an ML-DSA-87 key (pq-ca.pem), and under it a
-# leaf of each ML-DSA parameter set for localhost and 127.0.0.1
-# (KIND.key, KIND.pem and KIND-chain.pem, leaf then root) and one
-# ML-DSA-87 client certificate (client-mldsa87.*). `generate` runs first:
-# it writes the leaf's extension file. OpenSSL writes each private key in
-# the "both" form of RFC 9881 §6 (seed and expanded key).
-def self.generate_post_quantum(openssl, environment, directory)
-  run(environment, openssl, "req", "-x509", "-newkey", "ML-DSA-87", "-nodes",
-      "-keyout", "pq-ca.key", "-out", "pq-ca.pem", "-days", "30", "-subj", "/CN=Beryl Interop Post-Quantum Root",
-      "-addext", "basicConstraints=critical,CA:TRUE", "-addext", "keyUsage=critical,keyCertSign,cRLSign", chdir: directory)
-  LIST_OF_POST_QUANTUM_KEY_KINDS.each do |kind, algorithm|
-    run(environment, openssl, "req", "-newkey", algorithm, "-nodes", "-keyout", "#{kind}.key", "-out", "#{kind}.csr",
-        "-subj", "/CN=localhost", chdir: directory)
-    run(environment, openssl, "x509", "-req", "-in", "#{kind}.csr", "-CA", "pq-ca.pem", "-CAkey", "pq-ca.key",
-        "-CAcreateserial", "-out", "#{kind}.pem", "-days", "20", "-extfile", "leaf.ext", chdir: directory)
-    File.write(File.join(directory, "#{kind}-chain.pem"),
-               File.read(File.join(directory, "#{kind}.pem")) + File.read(File.join(directory, "pq-ca.pem")))
+  # Makes a second root, with an ML-DSA-87 key (pq-ca.pem), and under it a
+  # leaf of each ML-DSA parameter set for localhost and 127.0.0.1
+  # (KIND.key, KIND.pem and KIND-chain.pem, leaf then root) and one
+  # ML-DSA-87 client certificate (client-mldsa87.*). `generate` runs first:
+  # it writes the leaf's extension file. OpenSSL writes each private key in
+  # the "both" form of RFC 9881 §6 (seed and expanded key).
+  def self.generate_post_quantum(openssl, environment, directory)
+    run(environment, openssl, "req", "-x509", "-newkey", "ML-DSA-87", "-nodes",
+        "-keyout", "pq-ca.key", "-out", "pq-ca.pem", "-days", "30", "-subj", "/CN=Beryl Interop Post-Quantum Root",
+        "-addext", "basicConstraints=critical,CA:TRUE", "-addext", "keyUsage=critical,keyCertSign,cRLSign", chdir: directory)
+    LIST_OF_POST_QUANTUM_KEY_KINDS.each do |kind, algorithm|
+      run(environment, openssl, "req", "-newkey", algorithm, "-nodes", "-keyout", "#{kind}.key", "-out", "#{kind}.csr",
+          "-subj", "/CN=localhost", chdir: directory)
+      run(environment, openssl, "x509", "-req", "-in", "#{kind}.csr", "-CA", "pq-ca.pem", "-CAkey", "pq-ca.key",
+          "-CAcreateserial", "-out", "#{kind}.pem", "-days", "20", "-extfile", "leaf.ext", chdir: directory)
+      File.write(File.join(directory, "#{kind}-chain.pem"),
+                 File.read(File.join(directory, "#{kind}.pem")) + File.read(File.join(directory, "pq-ca.pem")))
+    end
+    File.write(File.join(directory, "client.ext"), CLIENT_EXTENSIONS)
+    run(environment, openssl, "req", "-newkey", "ML-DSA-87", "-nodes", "-keyout", "client-mldsa87.key",
+        "-out", "client-mldsa87.csr", "-subj", "/#{CLIENT_SUBJECT} mldsa87", chdir: directory)
+    run(environment, openssl, "x509", "-req", "-in", "client-mldsa87.csr", "-CA", "pq-ca.pem", "-CAkey", "pq-ca.key", "-CAcreateserial",
+        "-out", "client-mldsa87.pem", "-days", "20", "-extfile", "client.ext", chdir: directory)
+    File.write(File.join(directory, "client-mldsa87-chain.pem"),
+               File.read(File.join(directory, "client-mldsa87.pem")) + File.read(File.join(directory, "pq-ca.pem")))
   end
-  File.write(File.join(directory, "client.ext"), CLIENT_EXTENSIONS)
-  run(environment, openssl, "req", "-newkey", "ML-DSA-87", "-nodes", "-keyout", "client-mldsa87.key",
-      "-out", "client-mldsa87.csr", "-subj", "/#{CLIENT_SUBJECT} mldsa87", chdir: directory)
-  run(environment, openssl, "x509", "-req", "-in", "client-mldsa87.csr", "-CA", "pq-ca.pem", "-CAkey", "pq-ca.key", "-CAcreateserial",
-      "-out", "client-mldsa87.pem", "-days", "20", "-extfile", "client.ext", chdir: directory)
-  File.write(File.join(directory, "client-mldsa87-chain.pem"),
-             File.read(File.join(directory, "client-mldsa87.pem")) + File.read(File.join(directory, "pq-ca.pem")))
-end
 
   def self.run(environment, *command, chdir:)
     output, status = Open3.capture2e(environment, *command, chdir: chdir)
