@@ -20,6 +20,7 @@
 # on macOS arm64.
 require "../../src/beryl/crypto"
 require "../../src/beryl/quic/header_protection_key"
+require "../../src/beryl/quic/endpoint_secrets"
 
 # Returns *word_count* words that Memcheck treats as secret.
 def secret_words(word_count : Int32) : Slice(UInt64)
@@ -275,6 +276,19 @@ Beryl::TLS::CipherSuite.each do |cipher_suite|
   header_protection_key.release
   header_protection_key.release
 end
+
+# A QUIC endpoint's keys (RFC 9000 §8.1.3, §10.3.2) from a secret
+# application secret: the stateless reset token of a public connection ID,
+# and address-validation tokens sealed over secret contents under the token
+# keys of two generations. Opening is left out, as `exercise` leaves out the
+# branch on a tag check: `open_token` returns the AEAD's verdict.
+token_clock_time = Time.unix(1_765_000_000)
+endpoint_secrets = Beryl::QUIC::EndpointSecrets.new(secret_bytes(64), clock: -> { token_clock_time })
+keep(result_storage, endpoint_secrets.stateless_reset_token(Bytes.new(8) { |index| index.to_u8 }))
+keep(result_storage, endpoint_secrets.seal_token(secret_bytes(100)))
+token_clock_time += 1.day
+keep(result_storage, endpoint_secrets.seal_token(secret_bytes(100)))
+endpoint_secrets.wipe
 
 # The public-key operations: secret scalars, seeds and messages; public
 # peer keys. The build leaves the Data Independent Timing mode alone (see

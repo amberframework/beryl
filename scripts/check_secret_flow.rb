@@ -54,7 +54,7 @@
 # field. The memory-checker run (spec/probes/secret_taint.cr under Valgrind)
 # and the timing check cover the same code by two other methods.
 
-ANALYZED_FUNCTION = /Beryl::Crypto|Beryl::QUIC::HeaderProtectionKey|SecretFlowProbe|Crypto::Subtle/.freeze
+ANALYZED_FUNCTION = /Beryl::Crypto|Beryl::QUIC::HeaderProtectionKey|Beryl::QUIC::EndpointSecrets|SecretFlowProbe|Crypto::Subtle/.freeze
 
 # Functions whose every pointer argument leads to secret memory: the cipher
 # and authenticator cores, which work on keys, round keys, accumulators and

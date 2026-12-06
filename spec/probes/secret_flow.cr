@@ -12,6 +12,7 @@
 # the faults the check exists to catch and must be reported.
 require "../../src/beryl/crypto"
 require "../../src/beryl/quic/header_protection_key"
+require "../../src/beryl/quic/endpoint_secrets"
 require "../support/wycheproof"
 
 module SecretFlowProbe
@@ -151,6 +152,29 @@ module SecretFlowProbe
   @[NoInline]
   def self.header_protection_mask(header_protection_key : HeaderProtectionKey, sample : Bytes, mask : Bytes) : Nil
     header_protection_key.mask(sample, into: mask)
+  end
+
+  alias EndpointSecrets = Beryl::QUIC::EndpointSecrets
+
+  # A QUIC endpoint's keys (RFC 9000 §8.1.3, §10.3.2): the reset key and the
+  # token keys are expanded from the application's secret, the stateless
+  # reset token follows from the reset key, and a sealed address-validation
+  # token from a token key and secret contents. `open_token` is left out: it
+  # branches on the token's format byte and generation, which travel in the
+  # clear, and the tag check inside it is the AEAD's, probed above.
+  @[NoInline]
+  def self.endpoint_secrets_keying(secret_key_base : Bytes) : EndpointSecrets
+    EndpointSecrets.new(secret_key_base)
+  end
+
+  @[NoInline]
+  def self.stateless_reset_token(endpoint_secrets : EndpointSecrets, connection_id : Bytes) : Bytes
+    endpoint_secrets.stateless_reset_token(connection_id)
+  end
+
+  @[NoInline]
+  def self.address_validation_token_sealing(endpoint_secrets : EndpointSecrets, token_contents : Bytes) : Bytes
+    endpoint_secrets.seal_token(token_contents)
   end
 
   alias X25519 = Beryl::Crypto::V1::X25519
@@ -368,6 +392,13 @@ Beryl::TLS::CipherSuite.each do |cipher_suite|
   SecretFlowProbe.header_protection_mask(header_protection_key, plaintext[0, SecretFlowProbe::HeaderProtectionKey::SAMPLE_BYTESIZE], header_protection_mask)
   header_protection_key.release
 end
+# The endpoint's keys from a 64-byte secret, a reset token and a token.
+endpoint_secrets = SecretFlowProbe.endpoint_secrets_keying(Bytes.new(64) { |index| (index &* 11 &+ 2).to_u8! })
+reset_token = SecretFlowProbe.stateless_reset_token(endpoint_secrets, key[0, 8])
+is_verified &= reset_token.size == SecretFlowProbe::EndpointSecrets::STATELESS_RESET_TOKEN_BYTESIZE
+address_validation_token = SecretFlowProbe.address_validation_token_sealing(endpoint_secrets, plaintext)
+is_verified &= endpoint_secrets.open_token(address_validation_token) == plaintext
+endpoint_secrets.wipe
 is_verified &= SecretFlowProbe.leaky_table_selection(Slice(UInt64).new(16) { |index| index.to_u64 }, key) == key[0].to_u64 & 0x0f_u64
 
 # The public-key operations on secret scalars, seeds and messages. The peer
