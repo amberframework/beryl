@@ -14,6 +14,21 @@
   used by TLS or by certificate verification
   ([docs/crypto/module-lattice-signatures.md](docs/crypto/module-lattice-signatures.md)).
 
+- TLS: the `MLKEM1024` group (codepoint 0x0202, draft-ietf-tls-mlkem),
+  ML-KEM-1024 with no classical part, the group of the CNSA 2.0 profile for
+  TLS. Supported on both ends and left out of the defaults: a context uses
+  it when `list_of_groups` (and, on a client, `list_of_key_share_groups`)
+  names it. Interop cells against OpenSSL 4.1.0 and curl 8.23.0 run in both
+  roles ([docs/tls.md](docs/tls.md#ml-kem-1024-on-its-own-opt-in)).
+
+- ML-KEM-1024 (FIPS 203), `Beryl::Crypto::V1::MLKEM1024`: key generation,
+  encapsulation and decapsulation with the calls of `MLKEM768`, from one
+  definition shared by both parameter sets. Every ML-KEM-1024 case of NIST
+  ACVP (80) and of Wycheproof (580) passes. `MLKEM768` keeps its API and
+  its bytes; the internal modules `ModuleLatticeKeyEncapsulation768::PolynomialRing`
+  and `::HashFunctions` moved to `ModuleLatticeKeyEncapsulation`
+  ([docs/crypto/key-encapsulation.md](docs/crypto/key-encapsulation.md#ml-kem-1024)).
+
 ## 0.2.8 (2026-12-05)
 
 One TLS listener for several sites: a server chooses its certificate by the

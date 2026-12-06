@@ -124,6 +124,8 @@ describe "Beryl::TLS handshakes over a socket pair" do
           server_context.list_of_cipher_suites = [suite]
           server_context.list_of_groups = [group]
           client_context = TlsHarness.client_context
+          # A group outside the defaults (MLKEM1024) is listed as well as shared.
+          client_context.list_of_groups |= [group]
           client_context.list_of_key_share_groups = [group]
           TlsHarness.connect(server_context, client_context) do |client_result, server_result|
             client, server = expect_connected(client_result, server_result)

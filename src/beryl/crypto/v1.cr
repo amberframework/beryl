@@ -18,6 +18,7 @@ require "./v1/elliptic_curve_p256"
 require "./v1/elliptic_curve_p384"
 require "./v1/rivest_shamir_adleman"
 require "./v1/module_lattice_key_encapsulation_768"
+require "./v1/module_lattice_key_encapsulation_1024"
 require "./v1/module_lattice_digital_signature_44"
 require "./v1/module_lattice_digital_signature_65"
 require "./v1/module_lattice_digital_signature_87"
@@ -47,6 +48,7 @@ require "./v1/module_lattice_digital_signature_87"
 # | `P384` | `EllipticCurveP384` (ECDSA verification) | FIPS 186-5, SP 800-186 |
 # | `RSA` | `RivestShamirAdleman` | RFC 8017 (PKCS #1 v1.5 and PSS signatures, OAEP) |
 # | `MLKEM768` | `ModuleLatticeKeyEncapsulation768` | FIPS 203 |
+# | `MLKEM1024` | `ModuleLatticeKeyEncapsulation1024` | FIPS 203 |
 # | `MLDSA44`, `MLDSA65`, `MLDSA87` | `ModuleLatticeDigitalSignature44`, `65`, `87` | FIPS 204 |
 #
 # Code that must keep producing the same bytes names its algorithm here. Code

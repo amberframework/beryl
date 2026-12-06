@@ -100,6 +100,10 @@ module Beryl::TLS
     # ML-KEM-768 combined with X25519 (draft-ietf-tls-ecdhe-mlkem), the
     # hybrid group Chrome, Firefox, Cloudflare and OpenSSL 3.5+ offer first.
     X25519MLKEM768 = 0x11EC
+    # ML-KEM-1024 on its own (draft-ietf-tls-mlkem), the one group of the
+    # CNSA 2.0 profile for TLS (draft-becker-cnsa2-tls-profile). Supported,
+    # and offered only by a context that lists it.
+    MLKEM1024 = 0x0202
 
     # Returns whether Beryl can run a key exchange on *value*.
     def self.supported_value?(value : UInt16) : Bool
@@ -109,14 +113,14 @@ module Beryl::TLS
 
     # Returns whether `KeyExchange.generate` has an exchange for this group.
     def supported? : Bool
-      in?(X25519MLKEM768, X25519, Secp256r1)
+      in?(X25519MLKEM768, MLKEM1024, X25519, Secp256r1)
     end
 
     # Returns whether the exchange on this group holds against an attacker
     # with a quantum computer. A server picks such a group whenever the
     # client supports it, even at the cost of a HelloRetryRequest.
     def post_quantum? : Bool
-      self == X25519MLKEM768
+      in?(X25519MLKEM768, MLKEM1024)
     end
   end
 
