@@ -1,4 +1,4 @@
-# Key encapsulation: ML-KEM-768
+# Key encapsulation: ML-KEM-768 and ML-KEM-1024
 
 `Beryl::Crypto::V1::MLKEM768` (`ModuleLatticeKeyEncapsulation768`) is the module-lattice key-encapsulation mechanism of FIPS 203 (final, August 2024) with the ML-KEM-768 parameters: k = 3, η₁ = η₂ = 2, d_u = 10, d_v = 4. It is the post-quantum half of TLS's X25519MLKEM768 key exchange. It runs on SHA3-256, SHA3-512, SHAKE128 and SHAKE256 (FIPS 202), which Beryl also exposes on their own ([hashes-and-macs.md](hashes-and-macs.md#sha-3-and-shake)). Nothing here calls OpenSSL or any other C library.
 
@@ -41,6 +41,20 @@ Errors all descend from `Beryl::Crypto::Error`: `InvalidEncapsulationKey` for an
 
 - **The embedded encapsulation key is checked too.** FIPS 203 §7.3 asks only for the hash check when a 2,400-byte key is read; Beryl also runs the §7.2 modulus check on the encapsulation key inside it. ŝ itself is reduced mod q as it is read, as ByteDecode₁₂ specifies, rather than checked, so reading it does not branch on secret data.
 - **The matrix Â is expanded once per key.** An `EncapsulationKey` keeps Â (4.5 KiB) beside t̂, so encapsulating to the same key many times, and the re-encryption inside every decapsulation, skip the nine SHAKE128 samplings.
+
+## ML-KEM-1024
+
+`Beryl::Crypto::V1::MLKEM1024` (`ModuleLatticeKeyEncapsulation1024`) is the same mechanism with the ML-KEM-1024 parameters (k = 4, η₁ = η₂ = 2, d_u = 11, d_v = 5): security category 5, the parameter set the NSA's CNSA 2.0 suite names for key establishment. Its calls, errors and guarantees are those of `MLKEM768` above, because both come from one definition (`ModuleLatticeKeyEncapsulation.define_parameter_set` in `src/beryl/crypto/v1/module_lattice_key_encapsulation.cr`); only the sizes differ.
+
+| | ML-KEM-768 | ML-KEM-1024 |
+|---|---|---|
+| `ENCAPSULATION_KEY_SIZE` | 1,184 | 1,568 |
+| `DECAPSULATION_KEY_SIZE` | 2,400 | 3,168 |
+| `CIPHERTEXT_SIZE` | 1,088 | 1,568 |
+| `SHARED_SECRET_SIZE` | 32 | 32 |
+| Matrix Â kept with a key | 4.5 KiB | 8 KiB |
+
+Published vectors for ML-KEM-1024, every one passing: 80 NIST ACVP cases (25 keyGen, 25 encapsulation, 10 decapsulation, 10 encapsulation-key checks, 10 decapsulation-key checks) and 580 Wycheproof cases (`mlkem_1024_keygen_seed_test.json` 100, `mlkem_1024_test.json` 202, `mlkem_1024_encaps_test.json` 269, `mlkem_1024_semi_expanded_decaps_test.json` 9), pinned by sha256 in `spec/vectors/manifest.json`. The differential run against libcrypto, the timing-leak measurement and the secret-flow probes described below cover ML-KEM-768; they exercise the shared code, and a run of each on the ML-KEM-1024 sizes is future work.
 
 ## How the code avoids leaking secrets
 
