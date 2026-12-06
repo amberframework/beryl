@@ -1,0 +1,211 @@
+require "./hmac_timing_spec"
+
+# Constant-time check of the steps of ML-DSA signing that compute on the
+# private key, by timing (see `TimingLeakMeasurement`).
+#
+#     crystal-alpha spec --release --tag constant_time spec/constant_time/signature_timing_spec.cr
+#
+# A whole signature cannot be timed this way: the number of attempts it
+# takes differs from one signature to the next, by design, and tells about
+# the message and the randomness (FIPS 204 §3.4, footnote 3). So the checks
+# time the arithmetic of one attempt, with the sizes of ML-DSA-87, on an
+# all-zero secret against random secrets:
+#   - the response: NTT(s₁), ĉ ∘ ŝ₁, the inverse transform, adding the mask
+#     y, reducing, and the scan for a coefficient at or past γ₁ − β;
+#   - the rounding: Decompose of every coefficient of w and the scan of the
+#     low parts for one at or past γ₂ − β;
+#   - packing s₁ (the private key's encoding) and the mask's unpacking;
+#   - the challenge sampler in its fixed-work form, on one fixed c̃ against
+#     random ones: the challenge of a rejected attempt is secret;
+#   - the hint bits and their count, on all-zero inputs against random ones.
+#
+# Verification runs on the public key, the signature and the message alone
+# and returns early on a malformed signature, so it has no check here.
+#
+# 20,000 measurements per class by default
+# (BERYL_SIGNATURE_CONSTANT_TIME_MEASUREMENTS overrides it): one response
+# step takes about as long as ten X25519 multiplications.
+module SignatureTimingCheck
+  DEFAULT_MEASUREMENTS_PER_CLASS = 20_000
+  BATCH_SIZE                     = TimingLeakMeasurement::BATCH_SIZE
+  PARAMETERS                     = Beryl::Crypto::V1::ModuleLatticeDigitalSignature::ML_DSA_87
+  N                              = Beryl::Crypto::V1::ModuleLatticeDigitalSignature::PolynomialRing::COEFFICIENT_COUNT
+
+  def self.measurements_per_class : Int32
+    ENV["BERYL_SIGNATURE_CONSTANT_TIME_MEASUREMENTS"]?.try(&.to_i) || DEFAULT_MEASUREMENTS_PER_CLASS
+  end
+
+  def self.new_measurement(stream : UInt64) : {TimingLeakMeasurement, Random::PCG32}
+    generator = Random::PCG32.new(Random::Secure.rand(UInt64), stream)
+    {TimingLeakMeasurement.new(measurements_per_class, generator), generator}
+  end
+
+  # The coefficients of slot *slot* in *storage*, *count* to a slot.
+  def self.slot_of(storage : Slice(Int32), slot : Int32, count : Int32) : Slice(Int32)
+    storage[slot * count, count]
+  end
+
+  # Fills each slot of *storage* with zeros for the first class and with
+  # values drawn from *range* for the second.
+  def self.fill(storage : Slice(Int32), count : Int32, list_of_classes : Array(Bool), generator : Random::PCG32, range : Range(Int32, Int32)) : Nil
+    list_of_classes.each_with_index do |is_second_class, slot|
+      target = slot_of(storage, slot, count)
+      if is_second_class
+        count.times { |index| target[index] = generator.rand(range) }
+      else
+        target.fill(0)
+      end
+    end
+  end
+end
+
+private alias SignatureRing = Beryl::Crypto::V1::ModuleLatticeDigitalSignature::PolynomialRing
+
+if RequestedSpecTag.includes?("constant_time")
+  describe "ML-DSA-87 signing arithmetic timing", tags: "constant_time" do
+    it "computes the response z = y + c · s₁ and its norm scan in the same time for an all-zero s₁ as for random ones" do
+      measurement, generator = SignatureTimingCheck.new_measurement(71_u64)
+      parameters = SignatureTimingCheck::PARAMETERS
+      n = SignatureTimingCheck::N
+      count = parameters.column_count * n
+      list_of_secrets = Slice(Int32).new(SignatureTimingCheck::BATCH_SIZE * count)
+      challenge = Slice(Int32).new(n, 0)
+      SignatureRing.sample_challenge(challenge.to_unsafe, Random::Secure.random_bytes(64), parameters.challenge_weight)
+      SignatureRing.ntt(challenge.to_unsafe)
+      mask = Slice(Int32).new(count) { Random::Secure.rand(-parameters.mask_range + 1..parameters.mask_range) }
+      secret_ntt = Slice(Int32).new(count, 0)
+      response = Slice(Int32).new(count, 0)
+      verdicts = 0
+
+      fill_batch = ->(list_of_classes : Array(Bool)) do
+        SignatureTimingCheck.fill(list_of_secrets, count, list_of_classes, generator, -parameters.eta..parameters.eta)
+      end
+      prepare = ->(slot : Int32) { nil }
+      Beryl::Crypto::DataIndependentTiming.run do
+        measurement.run(fill_batch, prepare) do |slot|
+          SignatureTimingCheck.slot_of(list_of_secrets, slot, count).copy_to(secret_ntt)
+          response.fill(0)
+          parameters.column_count.times do |index|
+            SignatureRing.ntt(secret_ntt.to_unsafe + index * n)
+            target = response.to_unsafe + index * n
+            SignatureRing.add_pointwise_product(target, challenge.to_unsafe, secret_ntt.to_unsafe + index * n)
+            SignatureRing.inverse_ntt(target)
+            n.times { |position| target[position] = SignatureRing.reduce(target[position] &+ mask[index * n + position]) }
+          end
+          verdicts += 1 if SignatureRing.any_at_least?(response.to_unsafe, count, parameters.mask_range - parameters.beta)
+        end
+      end
+
+      HmacTimingCheck.report("ML-DSA-87 response step, all-zero s₁ against random s₁", measurement)
+      measurement.shows_no_leak?.should be_true
+    end
+
+    it "decomposes w and scans its low parts in the same time for an all-zero w as for random ones" do
+      measurement, generator = SignatureTimingCheck.new_measurement(72_u64)
+      parameters = SignatureTimingCheck::PARAMETERS
+      count = parameters.row_count * SignatureTimingCheck::N
+      list_of_commitments = Slice(Int32).new(SignatureTimingCheck::BATCH_SIZE * count)
+      high_parts = Slice(Int32).new(count, 0)
+      low_parts = Slice(Int32).new(count, 0)
+      verdicts = 0
+
+      fill_batch = ->(list_of_classes : Array(Bool)) do
+        SignatureTimingCheck.fill(list_of_commitments, count, list_of_classes, generator, 0..SignatureRing::Q - 1)
+      end
+      prepare = ->(slot : Int32) { nil }
+      Beryl::Crypto::DataIndependentTiming.run do
+        measurement.run(fill_batch, prepare) do |slot|
+          commitment = SignatureTimingCheck.slot_of(list_of_commitments, slot, count)
+          count.times do |index|
+            high, low = SignatureRing.decompose(SignatureRing.canonical(commitment[index]), parameters.low_order_range)
+            high_parts[index] = high
+            low_parts[index] = low
+          end
+          verdicts += 1 if SignatureRing.any_at_least?(low_parts.to_unsafe, count, parameters.low_order_range - parameters.beta)
+        end
+      end
+
+      HmacTimingCheck.report("ML-DSA-87 Decompose and low-part scan, all-zero w against random w", measurement)
+      measurement.shows_no_leak?.should be_true
+    end
+
+    it "packs s₁ and unpacks a mask in the same time for all-zero values as for random ones" do
+      measurement, generator = SignatureTimingCheck.new_measurement(73_u64)
+      parameters = SignatureTimingCheck::PARAMETERS
+      n = SignatureTimingCheck::N
+      list_of_secrets = Slice(Int32).new(SignatureTimingCheck::BATCH_SIZE * n)
+      packed_secret = Bytes.new(32 * parameters.eta_bit_count)
+      packed_mask = Bytes.new(32 * (parameters.mask_bit_count + 1))
+      mask = Slice(Int32).new(n, 0)
+
+      fill_batch = ->(list_of_classes : Array(Bool)) do
+        SignatureTimingCheck.fill(list_of_secrets, n, list_of_classes, generator, -parameters.eta..parameters.eta)
+      end
+      prepare = ->(slot : Int32) { nil }
+      Beryl::Crypto::DataIndependentTiming.run do
+        measurement.run(fill_batch, prepare) do |slot|
+          secret = SignatureTimingCheck.slot_of(list_of_secrets, slot, n)
+          SignatureRing.pack(packed_secret, secret.to_unsafe, parameters.eta_bit_count, parameters.eta)
+          # The same values, widened, stand in for a packed mask.
+          SignatureRing.pack(packed_mask, secret.to_unsafe, parameters.mask_bit_count + 1, parameters.mask_range)
+          SignatureRing.unpack_offset(mask.to_unsafe, packed_mask, parameters.mask_bit_count + 1, parameters.mask_range)
+        end
+      end
+
+      HmacTimingCheck.report("ML-DSA-87 packing of s₁ and unpacking of a mask, all-zero against random", measurement)
+      measurement.shows_no_leak?.should be_true
+    end
+
+    it "samples the challenge in the same time for one fixed c̃ as for random ones" do
+      measurement, generator = SignatureTimingCheck.new_measurement(74_u64)
+      parameters = SignatureTimingCheck::PARAMETERS
+      hash_size = parameters.challenge_hash_size
+      fixed_hash = Random::Secure.random_bytes(hash_size)
+      list_of_hashes = Bytes.new(SignatureTimingCheck::BATCH_SIZE * hash_size)
+      challenge = Slice(Int32).new(SignatureTimingCheck::N, 0)
+
+      fill_batch = ->(list_of_classes : Array(Bool)) do
+        generator.random_bytes(list_of_hashes)
+        list_of_classes.each_with_index do |is_second_class, slot|
+          next if is_second_class
+          fixed_hash.copy_to(HmacTimingCheck.slot_of(list_of_hashes, slot, hash_size))
+        end
+        nil
+      end
+      prepare = ->(slot : Int32) { nil }
+      Beryl::Crypto::DataIndependentTiming.run do
+        measurement.run(fill_batch, prepare) do |slot|
+          SignatureRing.sample_challenge_in_constant_time(challenge.to_unsafe, HmacTimingCheck.slot_of(list_of_hashes, slot, hash_size), parameters.challenge_weight)
+        end
+      end
+
+      HmacTimingCheck.report("ML-DSA-87 challenge sampler in fixed work, one c̃ against random c̃", measurement)
+      measurement.shows_no_leak?.should be_true
+    end
+
+    it "makes the hint in the same time for all-zero inputs as for random ones" do
+      measurement, generator = SignatureTimingCheck.new_measurement(75_u64)
+      parameters = SignatureTimingCheck::PARAMETERS
+      count = parameters.row_count * SignatureTimingCheck::N
+      low_order_range = parameters.low_order_range
+      # Three vectors a slot: the low parts, the addend c · t₀ and the high parts.
+      list_of_inputs = Slice(Int32).new(SignatureTimingCheck::BATCH_SIZE * 3 * count)
+      hint = Slice(Int32).new(count, 0)
+      weights = 0
+
+      fill_batch = ->(list_of_classes : Array(Bool)) do
+        SignatureTimingCheck.fill(list_of_inputs, 3 * count, list_of_classes, generator, -low_order_range..low_order_range)
+      end
+      prepare = ->(slot : Int32) { nil }
+      Beryl::Crypto::DataIndependentTiming.run do
+        measurement.run(fill_batch, prepare) do |slot|
+          inputs = SignatureTimingCheck.slot_of(list_of_inputs, slot, 3 * count)
+          weights &+= SignatureRing.make_hint(hint.to_unsafe, inputs.to_unsafe, inputs.to_unsafe + count, inputs.to_unsafe + 2 * count, count, low_order_range)
+        end
+      end
+
+      HmacTimingCheck.report("ML-DSA-87 hint bits and their count, all-zero inputs against random inputs", measurement)
+      measurement.shows_no_leak?.should be_true
+    end
+  end
+end
