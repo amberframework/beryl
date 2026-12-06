@@ -11,9 +11,13 @@
 #       spec/probes/secret_taint.cr -o secret_taint
 #     valgrind --error-exitcode=99 ./secret_taint          # must exit 0
 #     valgrind --error-exitcode=99 ./secret_taint leaky    # must exit 99
+#     valgrind --error-exitcode=99 ./secret_taint leaky-signature-key    # must exit 99
 #
 # The second run compares secrets with an early exit, which is exactly the
-# fault this check exists to catch; it proves the detector is awake.
+# fault this check exists to catch; it proves the detector is awake. The
+# third does the same on the bytes of s₁ in an ML-DSA-87 private key made
+# from a secret seed: it proves that what Memcheck tracks from the seed
+# reaches the key through SHAKE256 and the sampler.
 #
 # `-Dgc_none` keeps the garbage collector, which scans memory without regard
 # for what is defined, out of the report. Linux only: Valgrind does not run
@@ -111,6 +115,12 @@ public_message = "a message everyone may read".to_slice
 
 if ARGV.first? == "leaky"
   keep(result_storage, leaky_equal?(secret_bytes(32), secret_bytes(32)))
+  exit 0
+end
+
+if ARGV.first? == "leaky-signature-key"
+  leaky_signing_key = Beryl::Crypto::V1::MLDSA87::SigningKey.from_seed(secret_bytes(32))
+  keep(result_storage, leaky_equal?(leaky_signing_key.to_slice[128, 96], Bytes.new(96)))
   exit 0
 end
 
@@ -314,5 +324,25 @@ memcheck_request(MEMCHECK_MAKE_MEM_UNDEFINED, (expanded_key.to_unsafe + 2368).as
 read_key = MLKEM768::DecapsulationKey.new(expanded_key)
 keep(result_storage, read_key.decapsulate(public_ciphertext))
 keep(result_storage, read_key.decapsulate(altered_ciphertext))
+
+# ML-DSA-44, ML-DSA-65 and ML-DSA-87: key generation from a secret seed ξ,
+# hedged signing of a secret message, reading the expanded private key
+# back, signing with that key, and verification of a secret message. What
+# is public passes through Declassification.reveal inside the library: ρ
+# and t₁ (the verification key), which half-bytes the sampler of s₁ and s₂
+# drops, the two verdicts of each signing attempt, and c̃, z and h once an
+# attempt passes. So the signature and the verification key arrive here
+# defined, and verification runs on them as on any public input, with only
+# its verdict revealed. A signature takes several attempts on average, so
+# the two signatures of each set walk the rejection paths too.
+{% for parameter_set in [44, 65, 87] %}
+  mldsa_key_{{ parameter_set }} = Beryl::Crypto::V1::MLDSA{{ parameter_set }}::SigningKey.from_seed(secret_bytes(32))
+  mldsa_message_{{ parameter_set }} = secret_bytes(100)
+  mldsa_signature_{{ parameter_set }} = mldsa_key_{{ parameter_set }}.sign(mldsa_message_{{ parameter_set }})
+  keep(result_storage, mldsa_signature_{{ parameter_set }}[0, 64])
+  keep(result_storage, mldsa_key_{{ parameter_set }}.verification_key.verify(mldsa_message_{{ parameter_set }}, mldsa_signature_{{ parameter_set }}))
+  mldsa_key_read_back_{{ parameter_set }} = Beryl::Crypto::V1::MLDSA{{ parameter_set }}::SigningKey.new(mldsa_key_{{ parameter_set }}.to_slice)
+  keep(result_storage, mldsa_key_read_back_{{ parameter_set }}.sign(mldsa_message_{{ parameter_set }}, "context".to_slice)[0, 64])
+{% end %}
 
 exit 0

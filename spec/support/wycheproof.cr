@@ -363,4 +363,43 @@ module Wycheproof
     @[JSON::Field(key: "tests")]
     getter list_of_tests : Array(MlKemTest) = [] of MlKemTest
   end
+
+  # One case of `mldsa_*_verify_test.json` or `mldsa_*_sign_seed_test.json`.
+  # A field a case does not carry reads as nil, since an absent message
+  # (a case that gives μ alone) differs from an empty one.
+  struct MlDsaTest
+    include JSON::Serializable
+
+    @[JSON::Field(key: "tcId")]
+    getter test_case_id : Int32 = 0
+    getter comment : String = ""
+    @[JSON::Field(key: "flags")]
+    getter list_of_flags : Array(String) = [] of String
+    @[JSON::Field(key: "msg")]
+    getter message : String? = nil
+    @[JSON::Field(key: "ctx")]
+    getter context : String? = nil
+    @[JSON::Field(key: "mu")]
+    getter message_representative : String? = nil
+    @[JSON::Field(key: "rnd")]
+    getter randomness : String? = nil
+    @[JSON::Field(key: "sig")]
+    getter signature : String = ""
+    getter result : String = ""
+  end
+
+  struct MlDsaTestGroup
+    include JSON::Serializable
+
+    @[JSON::Field(key: "type")]
+    getter group_type : String = ""
+    # Verify files: the encoded public key, of any length.
+    @[JSON::Field(key: "publicKey")]
+    getter verification_key : String = ""
+    # Sign files: the seed ξ, of any length.
+    @[JSON::Field(key: "privateSeed")]
+    getter seed : String = ""
+    @[JSON::Field(key: "tests")]
+    getter list_of_tests : Array(MlDsaTest) = [] of MlDsaTest
+  end
 end

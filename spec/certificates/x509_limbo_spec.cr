@@ -9,7 +9,7 @@ require "../spec_helper"
 
 # Cases Beryl does not run, by feature, with the reason.
 LIMBO_SKIPPED_FEATURES = {
-  "has-mldsa" => "ML-DSA (RFC 9881) keys and signatures: Beryl has no ML-DSA",
+  "has-mldsa" => "ML-DSA (RFC 9881) keys and signatures: ML-DSA in certificate verification is not written yet",
 }
 
 # Cases whose expected result Beryl departs from: one side of a

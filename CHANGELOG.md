@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- ML-DSA (FIPS 204), `Beryl::Crypto::V1::MLDSA44`, `MLDSA65` and `MLDSA87`:
+  key generation from a seed, hedged signing with a context string, and
+  verification, written in Crystal on the design of the pq-crystals
+  reference code. Every pure ML-DSA case of NIST ACVP (480) and of
+  Wycheproof's verification and seeded-signing files (918) passes. Signing
+  keeps the challenge of a rejected attempt secret (a fixed-work
+  SampleInBall), and the Valgrind and LLVM IR secret-flow probes cover key
+  generation, signing and verification. A context longer than 255 bytes
+  raises the new `Beryl::Crypto::ContextTooLong`. Not yet
+  used by TLS or by certificate verification
+  ([docs/crypto/module-lattice-signatures.md](docs/crypto/module-lattice-signatures.md)).
+
 - TLS: the `MLKEM1024` group (codepoint 0x0202, draft-ietf-tls-mlkem),
   ML-KEM-1024 with no classical part, the group of the CNSA 2.0 profile for
   TLS. Supported on both ends and left out of the defaults: a context uses

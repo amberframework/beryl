@@ -8,12 +8,13 @@
 # `scripts/check_secret_flow.rb` follows them through the optimized LLVM IR
 # and reports any branch, table index or division that depends on one.
 # `leaky_comparison`, `leaky_comparison_of_round_keys`,
-# `leaky_table_selection`, `leaky_limb_lookup` and `leaky_flags_clobber` are
-# the faults the check exists to catch and must be reported.
+# `leaky_table_selection`, `leaky_limb_lookup`, `leaky_flags_clobber` and
+# `leaky_coefficient_scan` are the faults the check exists to catch and must be reported.
 require "../../src/beryl/crypto"
 require "../support/wycheproof"
 
 module SecretFlowProbe
+  alias MLDSA87 = Beryl::Crypto::V1::MLDSA87
   alias HMACSHA256 = Beryl::Crypto::V1::HMAC(Beryl::Crypto::V1::SHA256)
   alias HMACSHA512 = Beryl::Crypto::V1::HMAC(Beryl::Crypto::V1::SHA512)
 
@@ -244,6 +245,24 @@ module SecretFlowProbe
     decapsulation_key.decapsulate(ciphertext)
   end
 
+  # ML-DSA-87: the seed ξ, the expanded private key and the message are
+  # the secrets. Verification is left out, as for the other signature
+  # schemes: its inputs are public.
+  @[NoInline]
+  def self.mldsa_key_generation(seed : Bytes) : MLDSA87::SigningKey
+    MLDSA87::SigningKey.from_seed(seed)
+  end
+
+  @[NoInline]
+  def self.mldsa_key_reading(expanded : Bytes) : MLDSA87::SigningKey
+    MLDSA87::SigningKey.new(expanded)
+  end
+
+  @[NoInline]
+  def self.mldsa_signing(signing_key : MLDSA87::SigningKey, message : Bytes) : Bytes
+    signing_key.sign(message)
+  end
+
   # Stops at the first round key word that is zero: a leak in the form
   # cipher code would have it, which the check must report as well.
   @[NoInline]
@@ -283,6 +302,21 @@ module SecretFlowProbe
   @[NoInline]
   def self.leaky_table_selection(table : Slice(UInt64), exponent : Bytes) : UInt64
     table[exponent[0] & 0x0f_u8]
+  end
+
+  # Unpacks a polynomial of an ML-DSA private key and stops at the first
+  # coefficient above a bound: the fault signing would have if a rejection
+  # check returned early. The coefficients sit in a buffer this function
+  # made and only the ring arithmetic wrote, so the check has to know that
+  # such a buffer is secret in the caller.
+  @[NoInline]
+  def self.leaky_coefficient_scan(packed_polynomial : Bytes) : Bool
+    coefficients = Slice(Int32).new(256)
+    Beryl::Crypto::V1::ModuleLatticeDigitalSignature::PolynomialRing.unpack_offset(coefficients.to_unsafe, packed_polynomial, 3, 2)
+    coefficients.each do |coefficient|
+      return true if coefficient > 1
+    end
+    false
   end
 
   # Compares with an early exit: the textbook timing leak.
@@ -387,6 +421,14 @@ is_verified &= SecretFlowProbe.shake256_output(plaintext).size == 300
 mlkem_key = SecretFlowProbe.mlkem_key_generation(key, tag)
 mlkem_encapsulation = SecretFlowProbe.mlkem_encapsulation(mlkem_key.encapsulation_key, key)
 is_verified &= SecretFlowProbe.mlkem_decapsulation(mlkem_key, mlkem_encapsulation.ciphertext) == mlkem_encapsulation.shared_secret
+
+# ML-DSA-87: key generation, reading the expanded form back, signing.
+mldsa_key = SecretFlowProbe.mldsa_key_generation(key)
+mldsa_key_read_back = SecretFlowProbe.mldsa_key_reading(mldsa_key.to_slice)
+is_verified &= SecretFlowProbe.mldsa_signing(mldsa_key, plaintext).size == SecretFlowProbe::MLDSA87::SIGNATURE_SIZE
+is_verified &= SecretFlowProbe.mldsa_signing(mldsa_key_read_back, plaintext).size == SecretFlowProbe::MLDSA87::SIGNATURE_SIZE
+# s₁ of an ML-DSA-87 private key starts after ρ, K and tr; a polynomial of it is 96 bytes.
+is_verified &= SecretFlowProbe.leaky_coefficient_scan(mldsa_key.to_slice[128, 96])
 
 list_of_digests = [
   Beryl::Crypto::Compatibility::MD5.digest(key), Beryl::Crypto::Compatibility::SHA1.digest(key),
