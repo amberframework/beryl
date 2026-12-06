@@ -35,7 +35,7 @@ decapsulation_key.decapsulate(encapsulation.ciphertext)
 
 Sizes are the constants `ENCAPSULATION_KEY_SIZE`, `DECAPSULATION_KEY_SIZE`, `CIPHERTEXT_SIZE` and `SHARED_SECRET_SIZE`: 1,184, 2,400, 1,088 and 32 bytes for ML-KEM-768, and 1,568, 3,168, 1,568 and 32 for ML-KEM-1024.
 
-Errors all descend from `Beryl::Crypto::Error`: `InvalidEncapsulationKey` for an encapsulation key of the wrong size or with a coefficient not below q; `InvalidDecapsulationKey` for a decapsulation key of the wrong size, whose stored hash does not match its encapsulation key, or whose embedded encapsulation key fails the modulus check, `KeySizeMismatch` for seeds or a message that are not 32 bytes; `CiphertextSizeMismatch` when a ciphertext is not 1,088 bytes. That is the only way `decapsulate` raises: any 1,088-byte ciphertext gets a secret, and one that was not made for this key gets J(z ‖ c), a value unrelated to the real secret, so a caller learns nothing from which it got.
+Errors all descend from `Beryl::Crypto::Error`: `InvalidEncapsulationKey` for an encapsulation key of the wrong size or with a coefficient not below q; `InvalidDecapsulationKey` for a decapsulation key of the wrong size, whose stored hash does not match its encapsulation key, or whose embedded encapsulation key fails the modulus check, `KeySizeMismatch` for seeds or a message that are not 32 bytes; `CiphertextSizeMismatch` when a ciphertext is not `CIPHERTEXT_SIZE` bytes. That is the only way `decapsulate` raises: any ciphertext of that size gets a secret, and one that was not made for this key gets J(z ‖ c), a value unrelated to the real secret, so a caller learns nothing from which it got.
 
 ### Choices that differ from some other libraries
 
@@ -91,7 +91,7 @@ The quick suite also runs 1,000 random key pairs through encapsulate and decapsu
 
 `spec/differential/libcrypto_kem_differential_spec.cr`, 100,000 cases for each parameter set in CI. Each case draws d, z and two messages and checks that:
 
-- both libraries derive byte-identical 1,184-byte and 2,400-byte keys from (d, z);
+- both libraries derive byte-identical encapsulation and decapsulation keys from (d, z);
 - OpenSSL, encapsulating to Beryl's key with the message as its `ikme`, produces the ciphertext and secret Beryl's `encapsulate(message)` produces, and Beryl decapsulates it to that secret;
 - Beryl, encapsulating to OpenSSL's key, produces a ciphertext OpenSSL decapsulates to Beryl's secret;
 - with one random bit of that ciphertext flipped, both reject implicitly to the same secret.

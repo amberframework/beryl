@@ -7,13 +7,13 @@ require "./hmac_timing_spec"
 #
 # A whole signature cannot be timed this way: the number of attempts it
 # takes differs from one signature to the next, by design, and tells about
-# the message and the randomness (FIPS 204 §3.4, footnote 3). So the checks
+# the message and the randomness (FIPS 204 §3.6.1, footnote 3). So the checks
 # time the arithmetic of one attempt, with the sizes of ML-DSA-87, on an
 # all-zero secret against random secrets:
 #   - the response: NTT(s₁), ĉ ∘ ŝ₁, the inverse transform, adding the mask
 #     y, reducing, and the scan for a coefficient at or past γ₁ − β;
-#   - the rounding: Decompose of every coefficient of w and the scan of the
-#     low parts for one at or past γ₂ − β;
+#   - the rounding: Decompose of every coefficient of w;
+#   - the scan of the low parts for one at or past γ₂ − β;
 #   - packing s₁ (the private key's encoding) and the mask's unpacking;
 #   - the challenge sampler in its fixed-work form, on one fixed c̃ against
 #     random ones: the challenge of a rejected attempt is secret;
@@ -75,7 +75,9 @@ if RequestedSpecTag.includes?("constant_time")
       mask = Slice(Int32).new(count) { Random::Secure.rand(-parameters.mask_range + 1..parameters.mask_range) }
       secret_ntt = Slice(Int32).new(count, 0)
       response = Slice(Int32).new(count, 0)
-      verdicts = 0
+      # The verdict of each scan is joined in with an OR: a branch on it
+      # here would be a branch on the secret, inside the timed block.
+      joined_verdicts = 0
 
       fill_batch = ->(list_of_classes : Array(Bool)) do
         SignatureTimingCheck.fill(list_of_secrets, count, list_of_classes, generator, -parameters.eta..parameters.eta)
@@ -92,7 +94,7 @@ if RequestedSpecTag.includes?("constant_time")
             SignatureRing.inverse_ntt(target)
             n.times { |position| target[position] = SignatureRing.reduce(target[position] &+ mask[index * n + position]) }
           end
-          verdicts += 1 if SignatureRing.any_at_least?(response.to_unsafe, count, parameters.mask_range - parameters.beta)
+          joined_verdicts |= SignatureRing.any_at_least?(response.to_unsafe, count, parameters.mask_range - parameters.beta).to_unsafe
         end
       end
 
@@ -100,14 +102,13 @@ if RequestedSpecTag.includes?("constant_time")
       measurement.shows_no_leak?.should be_true
     end
 
-    it "decomposes w and scans its low parts in the same time for an all-zero w as for random ones" do
+    it "decomposes w in the same time for an all-zero w as for random ones" do
       measurement, generator = SignatureTimingCheck.new_measurement(72_u64)
       parameters = SignatureTimingCheck::PARAMETERS
       count = parameters.row_count * SignatureTimingCheck::N
       list_of_commitments = Slice(Int32).new(SignatureTimingCheck::BATCH_SIZE * count)
       high_parts = Slice(Int32).new(count, 0)
       low_parts = Slice(Int32).new(count, 0)
-      verdicts = 0
 
       fill_batch = ->(list_of_classes : Array(Bool)) do
         SignatureTimingCheck.fill(list_of_commitments, count, list_of_classes, generator, 0..SignatureRing::Q - 1)
@@ -121,11 +122,34 @@ if RequestedSpecTag.includes?("constant_time")
             high_parts[index] = high
             low_parts[index] = low
           end
-          verdicts += 1 if SignatureRing.any_at_least?(low_parts.to_unsafe, count, parameters.low_order_range - parameters.beta)
         end
       end
 
-      HmacTimingCheck.report("ML-DSA-87 Decompose and low-part scan, all-zero w against random w", measurement)
+      HmacTimingCheck.report("ML-DSA-87 Decompose, all-zero w against random w", measurement)
+      measurement.shows_no_leak?.should be_true
+    end
+
+    it "scans low parts for one at or past γ₂ − β in the same time for all-zero values as for random ones" do
+      measurement, generator = SignatureTimingCheck.new_measurement(76_u64)
+      parameters = SignatureTimingCheck::PARAMETERS
+      count = parameters.row_count * SignatureTimingCheck::N
+      list_of_low_parts = Slice(Int32).new(SignatureTimingCheck::BATCH_SIZE * count)
+      # Joined with an OR, as above: the scan of all-zero values never finds
+      # one and the scan of random values nearly always does.
+      joined_verdicts = 0
+
+      fill_batch = ->(list_of_classes : Array(Bool)) do
+        SignatureTimingCheck.fill(list_of_low_parts, count, list_of_classes, generator, -parameters.low_order_range..parameters.low_order_range)
+      end
+      prepare = ->(slot : Int32) { nil }
+      Beryl::Crypto::DataIndependentTiming.run do
+        measurement.run(fill_batch, prepare) do |slot|
+          low_parts = SignatureTimingCheck.slot_of(list_of_low_parts, slot, count)
+          joined_verdicts |= SignatureRing.any_at_least?(low_parts.to_unsafe, count, parameters.low_order_range - parameters.beta).to_unsafe
+        end
+      end
+
+      HmacTimingCheck.report("ML-DSA-87 norm scan, all-zero low parts against random low parts", measurement)
       measurement.shows_no_leak?.should be_true
     end
 

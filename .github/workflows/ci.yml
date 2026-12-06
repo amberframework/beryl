@@ -407,7 +407,7 @@ jobs:
         run: ./curve_differential_spec --tag differential -e "curve "
 
   kem-differential:
-    name: Differential against libcrypto 4.1.0, SHA-3, SHAKE and ML-KEM-768 (${{ matrix.runner }})
+    name: Differential against libcrypto 4.1.0, SHA-3, SHAKE, ML-KEM-768 and ML-KEM-1024 (${{ matrix.runner }})
     strategy:
       fail-fast: false
       matrix:
