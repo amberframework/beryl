@@ -8,8 +8,8 @@
 # `scripts/check_secret_flow.rb` follows them through the optimized LLVM IR
 # and reports any branch, table index or division that depends on one.
 # `leaky_comparison`, `leaky_comparison_of_round_keys`,
-# `leaky_table_selection`, `leaky_limb_lookup` and `leaky_flags_clobber` are
-# the faults the check exists to catch and must be reported.
+# `leaky_table_selection`, `leaky_limb_lookup`, `leaky_flags_clobber` and
+# `leaky_coefficient_scan` are the faults the check exists to catch and must be reported.
 require "../../src/beryl/crypto"
 require "../support/wycheproof"
 
@@ -322,6 +322,21 @@ module SecretFlowProbe
     table[exponent[0] & 0x0f_u8]
   end
 
+  # Unpacks a polynomial of an ML-DSA private key and stops at the first
+  # coefficient above a bound: the fault signing would have if a rejection
+  # check returned early. The coefficients sit in a buffer this function
+  # made and only the ring arithmetic wrote, so the check has to know that
+  # such a buffer is secret in the caller.
+  @[NoInline]
+  def self.leaky_coefficient_scan(packed_polynomial : Bytes) : Bool
+    coefficients = Slice(Int32).new(256)
+    Beryl::Crypto::V1::ModuleLatticeDigitalSignature::PolynomialRing.unpack_offset(coefficients.to_unsafe, packed_polynomial, 3, 2)
+    coefficients.each do |coefficient|
+      return true if coefficient > 1
+    end
+    false
+  end
+
   # Compares with an early exit: the textbook timing leak.
   @[NoInline]
   def self.leaky_comparison(first : Bytes, second : Bytes) : Bool
@@ -433,6 +448,8 @@ mldsa_key = SecretFlowProbe.mldsa_key_generation(key)
 mldsa_key_read_back = SecretFlowProbe.mldsa_key_reading(mldsa_key.to_slice)
 is_verified &= SecretFlowProbe.mldsa_signing(mldsa_key, plaintext).size == SecretFlowProbe::MLDSA87::SIGNATURE_SIZE
 is_verified &= SecretFlowProbe.mldsa_signing(mldsa_key_read_back, plaintext).size == SecretFlowProbe::MLDSA87::SIGNATURE_SIZE
+# s₁ of an ML-DSA-87 private key starts after ρ, K and tr; a polynomial of it is 96 bytes.
+is_verified &= SecretFlowProbe.leaky_coefficient_scan(mldsa_key.to_slice[128, 96])
 
 list_of_digests = [
   Beryl::Crypto::Compatibility::MD5.digest(key), Beryl::Crypto::Compatibility::SHA1.digest(key),

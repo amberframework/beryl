@@ -185,6 +185,14 @@ jobs:
           set -e
           echo "exit status $exit_status (99 means the leak was reported)"
           test "$exit_status" -eq 99
+      - name: "Memory checker: a leak on an ML-DSA private key is caught"
+        run: |
+          set +e
+          valgrind --error-exitcode=99 ./secret_taint leaky-signature-key
+          exit_status=$?
+          set -e
+          echo "exit status $exit_status (99 means the leak was reported)"
+          test "$exit_status" -eq 99
       - name: "Compiled code: no branch or index depends on a secret"
         run: |
           crystal build --release --emit llvm-ir -Dwithout_openssl spec/probes/secret_flow.cr -o secret_flow
@@ -254,6 +262,14 @@ jobs:
         run: |
           set +e
           valgrind --error-exitcode=99 ./secret_taint leaky
+          exit_status=$?
+          set -e
+          echo "exit status $exit_status (99 means the leak was reported)"
+          test "$exit_status" -eq 99
+      - name: "Memory checker: a leak on an ML-DSA private key is caught"
+        run: |
+          set +e
+          valgrind --error-exitcode=99 ./secret_taint leaky-signature-key
           exit_status=$?
           set -e
           echo "exit status $exit_status (99 means the leak was reported)"

@@ -11,9 +11,13 @@
 #       spec/probes/secret_taint.cr -o secret_taint
 #     valgrind --error-exitcode=99 ./secret_taint          # must exit 0
 #     valgrind --error-exitcode=99 ./secret_taint leaky    # must exit 99
+#     valgrind --error-exitcode=99 ./secret_taint leaky-signature-key    # must exit 99
 #
 # The second run compares secrets with an early exit, which is exactly the
-# fault this check exists to catch; it proves the detector is awake.
+# fault this check exists to catch; it proves the detector is awake. The
+# third does the same on the bytes of s₁ in an ML-DSA-87 private key made
+# from a secret seed: it proves that what Memcheck tracks from the seed
+# reaches the key through SHAKE256 and the sampler.
 #
 # `-Dgc_none` keeps the garbage collector, which scans memory without regard
 # for what is defined, out of the report. Linux only: Valgrind does not run
@@ -111,6 +115,12 @@ public_message = "a message everyone may read".to_slice
 
 if ARGV.first? == "leaky"
   keep(result_storage, leaky_equal?(secret_bytes(32), secret_bytes(32)))
+  exit 0
+end
+
+if ARGV.first? == "leaky-signature-key"
+  leaky_signing_key = Beryl::Crypto::V1::MLDSA87::SigningKey.from_seed(secret_bytes(32))
+  keep(result_storage, leaky_equal?(leaky_signing_key.to_slice[128, 96], Bytes.new(96)))
   exit 0
 end
 

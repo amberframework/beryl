@@ -46,15 +46,16 @@ module SignatureTimingCheck
   end
 
   # Fills each slot of *storage* with zeros for the first class and with
-  # values drawn from *range* for the second.
+  # values drawn from *range* for the second. Both classes are written by
+  # the same loop, drawing a value for each coefficient and masking it: a
+  # block fill for the zeros (which a processor may do with a cache-line
+  # zeroing instruction) would leave the memory of one class in another
+  # cache state than the other's, and the timed code would show that.
   def self.fill(storage : Slice(Int32), count : Int32, list_of_classes : Array(Bool), generator : Random::PCG32, range : Range(Int32, Int32)) : Nil
     list_of_classes.each_with_index do |is_second_class, slot|
       target = slot_of(storage, slot, count)
-      if is_second_class
-        count.times { |index| target[index] = generator.rand(range) }
-      else
-        target.fill(0)
-      end
+      mask = is_second_class ? -1 : 0
+      count.times { |index| target[index] = generator.rand(range) & mask }
     end
   end
 end
