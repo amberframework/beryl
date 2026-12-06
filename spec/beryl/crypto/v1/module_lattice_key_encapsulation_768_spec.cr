@@ -6,6 +6,9 @@ private ROUND_TRIP_KEY_COUNT = 1_000
 
 describe Beryl::Crypto::V1::ModuleLatticeKeyEncapsulation768 do
   it "has the sizes of FIPS 203 for ML-KEM-768" do
+    MLKEM768::ENCAPSULATION_KEY_SIZE.should eq(1184)
+    MLKEM768::DECAPSULATION_KEY_SIZE.should eq(2400)
+    MLKEM768::CIPHERTEXT_SIZE.should eq(1088)
     key = MLKEM768::DecapsulationKey.generate
     key.to_slice.size.should eq(MLKEM768::DECAPSULATION_KEY_SIZE)
     key.encapsulation_key.to_slice.size.should eq(MLKEM768::ENCAPSULATION_KEY_SIZE)

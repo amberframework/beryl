@@ -1,6 +1,6 @@
 require "../keccak_sponge"
 
-module Beryl::Crypto::V1::ModuleLatticeKeyEncapsulation768
+module Beryl::Crypto::V1::ModuleLatticeKeyEncapsulation
   # :nodoc:
   #
   # The hash functions of FIPS 203 §4.1, each over the concatenation of its

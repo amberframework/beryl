@@ -396,6 +396,22 @@ License: Apache-2.0 (C2SP/wycheproof)
   - Pinned at: commit 65ca494727a52944c204441c860b039e6786b99b (2026-11-11)
   - Download sha256: `e4438ab7d4dd7b6ace7165e45aeed4403082f981f86300c8369f69d3d071060a`
   - `spec/vectors/wycheproof/mlkem_768_semi_expanded_decaps_test.json` sha256 `e4438ab7d4dd7b6ace7165e45aeed4403082f981f86300c8369f69d3d071060a`
+- Download: https://raw.githubusercontent.com/C2SP/wycheproof/65ca494727a52944c204441c860b039e6786b99b/testvectors_v1/mlkem_1024_test.json
+  - Pinned at: commit 65ca494727a52944c204441c860b039e6786b99b (2026-11-11)
+  - Download sha256: `17c5b764d78c05522f1980fcb41d82add573f11de5d13004ae0b83bf46d9c43a`
+  - `spec/vectors/wycheproof/mlkem_1024_test.json` sha256 `17c5b764d78c05522f1980fcb41d82add573f11de5d13004ae0b83bf46d9c43a`
+- Download: https://raw.githubusercontent.com/C2SP/wycheproof/65ca494727a52944c204441c860b039e6786b99b/testvectors_v1/mlkem_1024_encaps_test.json
+  - Pinned at: commit 65ca494727a52944c204441c860b039e6786b99b (2026-11-11)
+  - Download sha256: `da41e8daf57e40a6b334a722e3f56067817352f5583fdb2434da1a2cd611358e`
+  - `spec/vectors/wycheproof/mlkem_1024_encaps_test.json` sha256 `da41e8daf57e40a6b334a722e3f56067817352f5583fdb2434da1a2cd611358e`
+- Download: https://raw.githubusercontent.com/C2SP/wycheproof/65ca494727a52944c204441c860b039e6786b99b/testvectors_v1/mlkem_1024_keygen_seed_test.json
+  - Pinned at: commit 65ca494727a52944c204441c860b039e6786b99b (2026-11-11)
+  - Download sha256: `cd9241bf5d65a78e005866ea2c660615c17f50caa9afc2b96fd1573cc65617b5`
+  - `spec/vectors/wycheproof/mlkem_1024_keygen_seed_test.json` sha256 `cd9241bf5d65a78e005866ea2c660615c17f50caa9afc2b96fd1573cc65617b5`
+- Download: https://raw.githubusercontent.com/C2SP/wycheproof/65ca494727a52944c204441c860b039e6786b99b/testvectors_v1/mlkem_1024_semi_expanded_decaps_test.json
+  - Pinned at: commit 65ca494727a52944c204441c860b039e6786b99b (2026-11-11)
+  - Download sha256: `a4a7c88152df3d8d4b3f33aad584167dfaff67195cfde08aac4b981030b4d05c`
+  - `spec/vectors/wycheproof/mlkem_1024_semi_expanded_decaps_test.json` sha256 `a4a7c88152df3d8d4b3f33aad584167dfaff67195cfde08aac4b981030b4d05c`
 
 ## rfc
 
