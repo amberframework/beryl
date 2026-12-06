@@ -11,6 +11,7 @@
 # `leaky_table_selection`, `leaky_limb_lookup` and `leaky_flags_clobber` are
 # the faults the check exists to catch and must be reported.
 require "../../src/beryl/crypto"
+require "../../src/beryl/quic/header_protection_key"
 require "../support/wycheproof"
 
 module SecretFlowProbe
@@ -134,6 +135,22 @@ module SecretFlowProbe
   @[NoInline]
   def self.opened_message(encrypted_message : Bytes, key : Bytes) : Bytes?
     Beryl::Crypto.decrypt(encrypted_message, key: key)
+  end
+
+  alias HeaderProtectionKey = Beryl::QUIC::HeaderProtectionKey
+
+  # QUIC header protection (RFC 9001 §5.4), keyed like the ciphers above:
+  # the traffic secret the "quic hp" key is expanded from is the secret,
+  # the sample stands in for ciphertext, and the mask is the derived value
+  # the check follows out of the key's AES round keys or ChaCha20 key.
+  @[NoInline]
+  def self.header_protection_keying(cipher_suite : Beryl::TLS::CipherSuite, traffic_secret : Bytes) : HeaderProtectionKey
+    HeaderProtectionKey.new(cipher_suite, traffic_secret)
+  end
+
+  @[NoInline]
+  def self.header_protection_mask(header_protection_key : HeaderProtectionKey, sample : Bytes, mask : Bytes) : Nil
+    header_protection_key.mask(sample, into: mask)
   end
 
   alias X25519 = Beryl::Crypto::V1::X25519
@@ -341,6 +358,15 @@ is_verified &= opened == plaintext
   SecretFlowProbe::BitslicedAES.expand_key(key[0, key_bytesize], round_keys)
   SecretFlowProbe.aes_block_decryption(round_keys, key_bytesize // 4 + 6, ciphertext[0, 64], opened[0, 64])
   SecretFlowProbe.leaky_comparison_of_round_keys(round_keys)
+end
+# QUIC header protection under each suite, from a traffic secret of the
+# suite's hash size.
+header_protection_mask = Bytes.new(SecretFlowProbe::HeaderProtectionKey::MASK_BYTESIZE)
+Beryl::TLS::CipherSuite.each do |cipher_suite|
+  traffic_secret = Bytes.new(cipher_suite.hash_algorithm.bytesize) { |index| (index &+ 5).to_u8! }
+  header_protection_key = SecretFlowProbe.header_protection_keying(cipher_suite, traffic_secret)
+  SecretFlowProbe.header_protection_mask(header_protection_key, plaintext[0, SecretFlowProbe::HeaderProtectionKey::SAMPLE_BYTESIZE], header_protection_mask)
+  header_protection_key.release
 end
 is_verified &= SecretFlowProbe.leaky_table_selection(Slice(UInt64).new(16) { |index| index.to_u64 }, key) == key[0].to_u64 & 0x0f_u64
 

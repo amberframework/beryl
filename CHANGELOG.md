@@ -26,6 +26,11 @@
   the TLS server refuse a ClientHello carrying `quic_transport_parameters`
   with `unsupported_extension` (RFC 9001 §8.2); otherwise the TLS server
   behaves as before.
+- Secret-flow checks: QUIC header protection (keying from a traffic secret,
+  and the mask) joins `spec/probes/secret_flow.cr` and
+  `spec/probes/secret_taint.cr`. `scripts/check_secret_flow.rb` now also
+  treats the buffers of a cipher object passed to a probe entry point as
+  key material, so a method the optimizer inlined there is still checked.
 
 ## 0.2.8 (2026-12-05)
 
