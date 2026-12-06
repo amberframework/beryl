@@ -26,6 +26,7 @@ module TlsHarness
     getter list_of_x25519_keys = [] of Beryl::Crypto::V1::X25519::PrivateKey
     getter list_of_p256_keys = [] of Beryl::Crypto::V1::P256::PrivateKey
     getter list_of_mlkem768_keys = [] of Beryl::Crypto::V1::MLKEM768::DecapsulationKey
+    getter list_of_mlkem1024_keys = [] of Beryl::Crypto::V1::MLKEM1024::DecapsulationKey
 
     def random_bytes(bytesize : Int32) : Bytes
       if queued = @list_of_byte_strings.shift?
@@ -45,6 +46,10 @@ module TlsHarness
 
     def generate_mlkem768_key : Beryl::Crypto::V1::MLKEM768::DecapsulationKey
       @list_of_mlkem768_keys.shift? || super
+    end
+
+    def generate_mlkem1024_key : Beryl::Crypto::V1::MLKEM1024::DecapsulationKey
+      @list_of_mlkem1024_keys.shift? || super
     end
   end
 

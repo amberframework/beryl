@@ -96,7 +96,7 @@ OptionParser.parse do |parser|
   parser.on("--certificate-chain PATH", "PEM chain, leaf first") { |value| certificate_chain_path = value }
   parser.on("--private-key PATH", "PEM private key") { |value| private_key_path = value }
   parser.on("--alpn LIST", "Comma-separated ALPN protocols, in preference order") { |value| list_of_alpn_protocols = value.split(',') }
-  parser.on("--groups LIST", "Comma-separated groups: X25519MLKEM768, X25519, Secp256r1") do |value|
+  parser.on("--groups LIST", "Comma-separated groups: X25519MLKEM768, MLKEM1024, X25519, Secp256r1") do |value|
     list_of_groups = value.split(',').map { |name| Beryl::TLS::NamedGroup.parse(name) }
   end
   parser.on("--cipher-suites LIST", "Comma-separated TLS 1.3 suites") do |value|
