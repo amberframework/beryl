@@ -15,6 +15,7 @@
   x509-limbo's six ML-DSA cases pass; interop cells against OpenSSL 4.1.0
   run in both roles ([docs/tls.md](docs/tls.md#ml-dsa-signatures-opt-in),
   [docs/certificates.md](docs/certificates.md#ml-dsa-rfc-9881)).
+
 - Checks: the timing-leak measurement, the Valgrind and LLVM IR secret-flow
   probes and the differential against OpenSSL 4.1.0 now run on ML-KEM-1024
   as well as ML-KEM-768, and a timing-leak measurement covers the arithmetic
