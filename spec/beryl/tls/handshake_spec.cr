@@ -689,6 +689,26 @@ describe "Beryl::TLS handshakes over a socket pair" do
       error.alert_description.should eq(TLS::AlertDescription::ProtocolVersion)
       io.output.to_slice.should eq(Bytes[21, 3, 3, 0, 2, 2, 70])
     end
+
+    it "refuses a ClientHello carrying quic_transport_parameters (unsupported_extension, RFC 9001 §8.2)" do
+      client_output = TlsHarness::ScriptedIO.new(Bytes.empty)
+      expect_raises(IO::EOFError) do
+        TLS::Socket::Client.new(client_output, TlsHarness.client_context, hostname: "localhost")
+      end
+      # The client's own ClientHello, past its record header, with the QUIC
+      # extension added first so pre_shared_key could still come last.
+      client_hello_message = client_output.output.to_slice[5..]
+      client_hello = TLS::Messages::ClientHello.decode(TLS::Messages.unwrap(client_hello_message)[1])
+      quic_transport_parameters = TLS::Messages::Extension.new(TLS::ExtensionType::QuicTransportParameters.value, Bytes[0x01, 0x02, 0x40, 0x64])
+      client_hello.list_of_extensions.unshift(quic_transport_parameters)
+      message_with_quic_extension = client_hello.encode
+      record_length = message_with_quic_extension.size
+      record = Bytes[22, 3, 1, (record_length >> 8).to_u8, (record_length & 0xff).to_u8] + message_with_quic_extension
+      io = TlsHarness::ScriptedIO.new(record)
+      error = expect_raises(TLS::Error) { TLS::Socket::Server.new(io, TlsHarness.server_context) }
+      error.alert_description.should eq(TLS::AlertDescription::UnsupportedExtension)
+      io.output.to_slice.should eq(Bytes[21, 3, 3, 0, 2, 2, 110])
+    end
   end
 
   context "record_size_limit (RFC 8449)" do

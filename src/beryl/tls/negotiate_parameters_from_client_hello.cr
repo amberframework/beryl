@@ -11,9 +11,17 @@ module Beryl::TLS
   # and the QUIC one (`Beryl::QUIC::ServerHandshake`) use it, so the two
   # can never choose differently. One instance serves one handshake: it
   # asks the ALPN chooser once and keeps the answer for a second
-  # ClientHello.
+  # ClientHello. The transport it serves decides whether the
+  # `quic_transport_parameters` extension belongs in a ClientHello.
   class NegotiateParametersFromClientHello
     alias ExtensionCodec = Messages::ExtensionCodec
+
+    # What carries the handshake: TLS records over a byte stream, or QUIC
+    # CRYPTO frames (RFC 9001).
+    enum Transport
+      TCP
+      QUIC
+    end
 
     # The choices made from one ClientHello.
     record Selection,
@@ -26,10 +34,11 @@ module Beryl::TLS
 
     @list_of_alpn_protocols_to_offer : Array(String)? = nil
 
-    def initialize(@context : Context::Server)
+    def initialize(@context : Context::Server, *, @transport : Transport)
     end
 
-    # The checks on any ClientHello (§4.1.2, §4.2, §9.2).
+    # The checks on any ClientHello (§4.1.2, §4.2, §9.2, and RFC 9001
+    # §8.2 over TCP).
     def check_client_hello(client_hello : Messages::ClientHello) : Nil
       # SSL 3.0 and older are never negotiated (Appendix D.5), so such a
       # legacy_version is no TLS 1.3 ClientHello.
@@ -48,6 +57,12 @@ module Beryl::TLS
         if extension.type_value == ExtensionType::PreSharedKey.value && index != list_of_extensions.size - 1
           raise Error.new("pre_shared_key is not the last extension", AlertDescription::IllegalParameter)
         end
+      end
+      # quic_transport_parameters has no meaning outside QUIC, so a TLS
+      # server over TCP refuses it (RFC 9001 §8.2). The QUIC server requires
+      # it, in `Beryl::QUIC::ServerHandshake`.
+      if @transport.tcp? && client_hello.has_extension?(ExtensionType::QuicTransportParameters)
+        raise Error.new("quic_transport_parameters in a ClientHello over TCP", AlertDescription::UnsupportedExtension)
       end
       has_key_share = client_hello.has_extension?(ExtensionType::KeyShare)
       has_groups = client_hello.has_extension?(ExtensionType::SupportedGroups)

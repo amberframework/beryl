@@ -37,7 +37,7 @@ module Beryl::TLS
 
     def initialize(@record_layer : RecordLayer, @context : Context::Server)
       @randomness = @context.randomness
-      @negotiation = NegotiateParametersFromClientHello.new(@context)
+      @negotiation = NegotiateParametersFromClientHello.new(@context, transport: NegotiateParametersFromClientHello::Transport::TCP)
     end
 
     # Runs the handshake. Every secret it derived and does not hand on is

@@ -22,7 +22,10 @@
 - TLS: the ClientHello checks and the choice of suite, group, ALPN protocol
   and server name moved from `ServerHandshake` into
   `NegotiateParametersFromClientHello`, which the TLS and QUIC servers
-  share, so the two choose alike. The TLS server behaves as before.
+  share, so the two choose alike. Told which transport it serves, it has
+  the TLS server refuse a ClientHello carrying `quic_transport_parameters`
+  with `unsupported_extension` (RFC 9001 §8.2); otherwise the TLS server
+  behaves as before.
 
 ## 0.2.8 (2026-12-05)
 

@@ -75,7 +75,7 @@ module Beryl::QUIC
         raise ArgumentError.new("the QUIC server handshake does not request client certificates")
       end
       @randomness = @context.randomness
-      @negotiation = TLS::NegotiateParametersFromClientHello.new(@context)
+      @negotiation = TLS::NegotiateParametersFromClientHello.new(@context, transport: TLS::NegotiateParametersFromClientHello::Transport::QUIC)
     end
 
     # Takes the next contiguous CRYPTO bytes the client sent at *level*, in
