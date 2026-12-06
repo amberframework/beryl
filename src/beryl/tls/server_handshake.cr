@@ -225,7 +225,7 @@ module Beryl::TLS
     # names of the client trust store's roots when they fit the context's
     # limit.
     private def build_certificate_request : Bytes
-      list_of_schemes = CertificateVerifier::LIST_OF_VERIFIED_SIGNATURE_SCHEMES.map(&.value)
+      list_of_schemes = @context.list_of_signature_schemes.map(&.value)
       list_of_certificate_schemes = list_of_schemes + [SignatureScheme::RsaPkcs1Sha256, SignatureScheme::RsaPkcs1Sha384, SignatureScheme::RsaPkcs1Sha512].map(&.value)
       list_of_extensions = [
         Messages::Extension.new(ExtensionType::SignatureAlgorithms.value, ExtensionCodec.encode_u16_list(list_of_schemes)),
@@ -285,7 +285,7 @@ module Beryl::TLS
       expect_type(certificate_verify_message, HandshakeType::CertificateVerify)
       certificate_verify = Messages::CertificateVerify.decode(Messages.unwrap(certificate_verify_message)[1])
       scheme = SignatureScheme.from_value?(certificate_verify.signature_scheme_value)
-      unless scheme && CertificateVerifier::LIST_OF_VERIFIED_SIGNATURE_SCHEMES.includes?(scheme)
+      unless scheme && @context.list_of_signature_schemes.includes?(scheme)
         raise Error.new("the client signed with scheme #{certificate_verify.signature_scheme_value}, which was not requested", AlertDescription::IllegalParameter)
       end
       # A scheme for another key type (or another curve) is a wrong

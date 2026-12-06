@@ -174,6 +174,8 @@ module TlsHandshakeFuzz
         client_context = TlsHarness.client_context
         client_context.list_of_cipher_suites = [suite]
         client_context.alpn_protocols = ["http/1.1"]
+        # A signature scheme outside the defaults (ML-DSA) is listed as well.
+        client_context.list_of_signature_schemes |= server_context.certified_key.list_of_signature_schemes
         list_of_recordings << record("#{key_kind} #{suite} x25519", server_context, client_context)
         # The same client again, resuming with the ticket it was sent.
         list_of_recordings << record("#{key_kind} #{suite} resumed", server_context, client_context)

@@ -18,17 +18,22 @@ module TestCertificateAuthority
     P256
     Rsa2048
     Ed25519
+    MlDsa44
+    MlDsa65
+    MlDsa87
   end
 
-  # A certificate authority: its P-256 key and self-signed certificate.
+  # A certificate authority: its key (P-256 unless *key_kind* says
+  # otherwise) and self-signed certificate.
   class Authority
-    getter private_key : V1::P256::PrivateKey
+    getter signing_key : Certificates::SigningKey
     getter certificate : Certificates::Certificate
     getter common_name : String
+    @public_key_info : Bytes
 
-    def initialize(@common_name : String = "Beryl Test Root", *, not_after : Time = Time.utc + 365.days)
-      @private_key = V1::P256::PrivateKey.generate
-      key_identifier = TestCertificateAuthority.key_identifier(@private_key.public_key.to_uncompressed)
+    def initialize(@common_name : String = "Beryl Test Root", *, not_after : Time = Time.utc + 365.days, key_kind : KeyKind = KeyKind::P256)
+      @signing_key, @public_key_info = TestCertificateAuthority.generate_key(key_kind)
+      key_identifier = TestCertificateAuthority.key_identifier(@public_key_info)
       extensions = [
         TestCertificateAuthority.extension("2.5.29.19", true, DerWriter.sequence(DerWriter.element(0x01_u8, Bytes[0xFF]))),
         TestCertificateAuthority.extension("2.5.29.15", true, DerWriter.element(0x03_u8, Bytes[1, 0x06])),
@@ -36,9 +41,17 @@ module TestCertificateAuthority
       ]
       @certificate = TestCertificateAuthority.build(
         issuer_name: @common_name, subject_name: @common_name,
-        subject_public_key_info: TestCertificateAuthority.p256_public_key_info(@private_key.public_key),
+        subject_public_key_info: @public_key_info,
         extensions: extensions, not_before: Time.utc - 1.day, not_after: not_after,
-        signer: @private_key)
+        signer: @signing_key)
+    end
+
+    # The key of a P-256 authority, for the specs that sign with it
+    # directly.
+    def private_key : V1::P256::PrivateKey
+      key = @signing_key
+      raise "this authority's key is not a P-256 key" unless key.is_a?(V1::P256::PrivateKey)
+      key
     end
 
     def trust_store : Certificates::TrustStore
@@ -65,7 +78,7 @@ module TestCertificateAuthority
         TestCertificateAuthority.extension("2.5.29.37", false,
           DerWriter.element(0x30_u8, DerWriter.concat(list_of_extended_key_usages.map { |usage| DerWriter.object_identifier(usage) }))),
         TestCertificateAuthority.extension("2.5.29.35", false, DerWriter.sequence(DerWriter.element(0x80_u8,
-          TestCertificateAuthority.key_identifier(@private_key.public_key.to_uncompressed)))),
+          TestCertificateAuthority.key_identifier(@public_key_info)))),
       ]
       unless list_of_names.empty?
         extensions << TestCertificateAuthority.extension("2.5.29.17", false, DerWriter.element(0x30_u8, DerWriter.concat(list_of_names)))
@@ -73,7 +86,7 @@ module TestCertificateAuthority
       leaf = TestCertificateAuthority.build(
         issuer_name: @common_name, subject_name: subject_name || list_of_dns_names.first? || "server",
         subject_public_key_info: public_key_info, extensions: extensions,
-        not_before: not_before, not_after: not_after, signer: @private_key)
+        not_before: not_before, not_after: not_after, signer: @signing_key)
       Beryl::TLS::CertifiedKey.new([leaf, @certificate], private_key)
     end
 
@@ -106,6 +119,15 @@ module TestCertificateAuthority
       info = DerWriter.sequence(DerWriter.sequence(DerWriter.object_identifier("1.3.101.112")),
         DerWriter.element(0x03_u8, Bytes[0] + key.verification_key.to_slice))
       {key, info}
+    when KeyKind::MlDsa44
+      key = V1::MLDSA44::SigningKey.generate
+      {key, ml_dsa_public_key_info("2.16.840.1.101.3.4.3.17", key.verification_key.to_slice)}
+    when KeyKind::MlDsa65
+      key = V1::MLDSA65::SigningKey.generate
+      {key, ml_dsa_public_key_info("2.16.840.1.101.3.4.3.18", key.verification_key.to_slice)}
+    when KeyKind::MlDsa87
+      key = V1::MLDSA87::SigningKey.generate
+      {key, ml_dsa_public_key_info("2.16.840.1.101.3.4.3.19", key.verification_key.to_slice)}
     else
       key = @@shared_rsa_key ||= generate_rsa_key(2048)
       modulus = RsaKeyComponents.bytes_of(@@rsa_modulus || raise "no modulus")
@@ -198,6 +220,12 @@ module TestCertificateAuthority
       DerWriter.element(0x03_u8, Bytes[0] + public_key.to_uncompressed))
   end
 
+  # The SubjectPublicKeyInfo of an ML-DSA key (RFC 9881 §4): the algorithm
+  # identifier with no parameters, then the encoded key.
+  def self.ml_dsa_public_key_info(identifier : String, encoded_key : Bytes) : Bytes
+    DerWriter.sequence(DerWriter.sequence(DerWriter.object_identifier(identifier)), DerWriter.element(0x03_u8, Bytes[0] + encoded_key))
+  end
+
   def self.key_identifier(public_key_bytes : Bytes) : Bytes
     V1::SHA256.digest(public_key_bytes)[0, 20]
   end
@@ -218,10 +246,18 @@ module TestCertificateAuthority
     DerWriter.element(0x17_u8, value.to_s("%y%m%d%H%M%SZ").to_slice)
   end
 
-  # Builds and signs (ECDSA P-256 with SHA-256) one certificate.
+  # Builds and signs one certificate: ECDSA with SHA-256 under a P-256
+  # *signer*, pure ML-DSA under an ML-DSA one (RFC 9881 §3).
   def self.build(*, issuer_name : String, subject_name : String, subject_public_key_info : Bytes, extensions : Array(Bytes),
-                 not_before : Time, not_after : Time, signer : V1::P256::PrivateKey) : Certificates::Certificate
-    algorithm = DerWriter.sequence(DerWriter.object_identifier("1.2.840.10045.4.3.2"))
+                 not_before : Time, not_after : Time, signer : Certificates::SigningKey) : Certificates::Certificate
+    algorithm_identifier = case signer
+                           when V1::P256::PrivateKey    then "1.2.840.10045.4.3.2"
+                           when V1::MLDSA44::SigningKey then "2.16.840.1.101.3.4.3.17"
+                           when V1::MLDSA65::SigningKey then "2.16.840.1.101.3.4.3.18"
+                           when V1::MLDSA87::SigningKey then "2.16.840.1.101.3.4.3.19"
+                           else                              raise "the test authority signs with P-256 or ML-DSA"
+                           end
+    algorithm = DerWriter.sequence(DerWriter.object_identifier(algorithm_identifier))
     serial = Random::Secure.random_bytes(16)
     serial[0] &= 0x7F
     serial[0] |= 0x01
@@ -235,7 +271,11 @@ module TestCertificateAuthority
       subject_public_key_info,
       DerWriter.context(3, DerWriter.element(0x30_u8, DerWriter.concat(extensions))),
     )
-    signature = signer.sign(to_be_signed)
+    signature = case signer
+                when V1::P256::PrivateKey                                                      then signer.sign(to_be_signed)
+                when V1::MLDSA44::SigningKey, V1::MLDSA65::SigningKey, V1::MLDSA87::SigningKey then signer.sign(to_be_signed)
+                else                                                                                raise "the test authority signs with P-256 or ML-DSA"
+                end
     Certificates::Certificate.new(DerWriter.sequence(to_be_signed, algorithm, DerWriter.element(0x03_u8, Bytes[0] + signature)))
   end
 end

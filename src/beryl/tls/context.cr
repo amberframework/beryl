@@ -58,7 +58,10 @@ module Beryl::TLS
       # Whether the client uses middlebox compatibility mode (RFC 9846
       # Appendix D.4): a session id and a change_cipher_spec record.
       property? is_middlebox_compatible : Bool = true
-      # The signature schemes accepted in CertificateVerify, in order.
+      # The signature schemes accepted in CertificateVerify, in order. The
+      # ML-DSA schemes (`MlDsa44`, `MlDsa65`, `MlDsa87`) are supported and
+      # left out of this default: a context that lists one accepts a
+      # server whose certificate holds an ML-DSA key.
       property list_of_signature_schemes : Array(SignatureScheme) = [
         SignatureScheme::EcdsaSecp256r1Sha256, SignatureScheme::RsaPssRsaeSha256, SignatureScheme::RsaPssRsaeSha384,
         SignatureScheme::RsaPssRsaeSha512, SignatureScheme::Ed25519, SignatureScheme::EcdsaSecp384r1Sha384,
@@ -184,6 +187,11 @@ module Beryl::TLS
       property ticket_lifetime : Time::Span = 2.hours
       # The most tickets a server sends after one handshake.
       LARGEST_SESSION_TICKET_COUNT = 16
+
+      # The signature schemes this server asks for in a CertificateRequest
+      # and accepts in a client's CertificateVerify, in order. The ML-DSA
+      # schemes are supported and left out of this default.
+      property list_of_signature_schemes : Array(SignatureScheme) = CertificateVerifier::LIST_OF_VERIFIED_SIGNATURE_SCHEMES.dup
 
       # How many tickets the server sends after a full handshake.
       getter session_ticket_count : Int32 = 1

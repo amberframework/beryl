@@ -142,6 +142,16 @@ module Beryl::TLS
     RsaPssPssSha512      = 0x080b
     RsaPkcs1Sha1         = 0x0201
     EcdsaSha1            = 0x0203
+    # ML-DSA (draft-ietf-tls-mldsa §3): pure ML-DSA with an empty context
+    # string, under a certificate key of the same parameter set.
+    MlDsa44 = 0x0904
+    MlDsa65 = 0x0905
+    MlDsa87 = 0x0906
+
+    # Whether this is one of the three ML-DSA schemes.
+    def ml_dsa? : Bool
+      in?(MlDsa44, MlDsa65, MlDsa87)
+    end
   end
 
   # The legacy and current protocol version numbers.

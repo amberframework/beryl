@@ -17,7 +17,7 @@ puts tls.gets_to_end
 # Server: behind HTTP::Server on stock Crystal.
 context = Beryl::TLS::Context::Server.new
 context.certificate_chain = "chain.pem" # leaf first
-context.private_key = "server.key"      # P-256, RSA 2,048 to 4,096 bits, or Ed25519
+context.private_key = "server.key"      # P-256, RSA 2,048 to 4,096 bits, Ed25519 or ML-DSA
 context.alpn_protocols = ["http/1.1"]
 server = HTTP::Server.new { |http_context| http_context.response.print "hello" }
 server.bind(Beryl::TLS::Server.new(TCPServer.new("0.0.0.0", 8443), context))
@@ -32,8 +32,8 @@ server.listen
 |---|---|
 | Suites | `TLS_AES_128_GCM_SHA256`, `TLS_CHACHA20_POLY1305_SHA256`, `TLS_AES_256_GCM_SHA384` |
 | Groups | `X25519MLKEM768`, `x25519`, `secp256r1` (the client sends shares for `X25519MLKEM768` and `x25519`; the server takes `X25519MLKEM768` whenever the client lists it, and otherwise asks for a group it has no share for with HelloRetryRequest; see [Post-quantum key exchange](#post-quantum-key-exchange)) |
-| CertificateVerify | `ecdsa_secp256r1_sha256`, `rsa_pss_rsae_sha256/384/512`, `ed25519`, `ecdsa_secp384r1_sha384` |
-| Certificates | the above plus `rsa_pkcs1_sha256/384/512` signatures inside the chain (B4) |
+| CertificateVerify | `ecdsa_secp256r1_sha256`, `rsa_pss_rsae_sha256/384/512`, `ed25519`, `ecdsa_secp384r1_sha384`; and `mldsa44`, `mldsa65`, `mldsa87` when a context lists them (see [ML-DSA signatures](#ml-dsa-signatures-opt-in)) |
+| Certificates | the above plus `rsa_pkcs1_sha256/384/512` and ML-DSA signatures inside the chain (B4) |
 | Extensions | SNI, ALPN, supported groups and versions, key share, signature algorithms (and `_cert`), PSK modes (`psk_dhe_ke` only), pre-shared key, cookie, record size limit (sent by the client with its own limit, answered by the server with its own), GREASE (sent by the client in its suites, extensions, groups, key shares, versions and signature algorithms; ignored by the server) |
 | Resumption | session tickets sealed with XChaCha20-Poly1305 under the server's ticket key; every resumption runs a fresh key exchange; the client uses each ticket once |
 | Client certificates (server) | off by default; `Context::Server#client_verify_mode=` `Optional` or `Required` sends a CertificateRequest and verifies the client's chain (`clientAuth`) and CertificateVerify; see below |
@@ -81,7 +81,27 @@ context.list_of_cipher_suites = [Beryl::TLS::CipherSuite::TLS_AES_256_GCM_SHA384
 
 - A share of the wrong length, or an encapsulation key that fails the FIPS 203 §7.2 modulus check, ends the handshake with `illegal_parameter`. An altered ciphertext of the right length decapsulates to a secret the server does not hold (implicit rejection), and the handshake fails at Finished.
 - A server that lists `MLKEM1024` first asks for it with a HelloRetryRequest when the client lists it without a share, as for the hybrid.
-- This gives the key exchange and the suite of that profile. The profile also requires ML-DSA-87 for CertificateVerify and for every certificate in the chain, which Beryl does not have yet, so a Beryl connection is not CNSA 2.0 compliant on the strength of this group.
+- This gives the key exchange and the suite of that profile. The profile also requires ML-DSA-87 for CertificateVerify and for every certificate in the chain: see the next section. A single setting that applies the whole profile and refuses everything outside it is a separate change.
+
+## ML-DSA signatures (opt-in)
+
+Beryl signs and verifies CertificateVerify with ML-DSA (FIPS 204): the schemes `mldsa44` (0x0904), `mldsa65` (0x0905) and `mldsa87` (0x0906) of draft-ietf-tls-mldsa. The signature is pure ML-DSA over the CertificateVerify content, with an empty context string, under a certificate key of the same parameter set (RFC 9881).
+
+- **A server** needs no setting: with a certificate whose key is ML-DSA, it signs with that key's scheme for any client that offers it, and refuses a client that does not with `handshake_failure`.
+- **A client** lists the schemes it accepts. They are left out of the default list, so a default client does not offer ML-DSA:
+
+  ```crystal
+  context = Beryl::TLS::Context::Client.new
+  context.list_of_signature_schemes = [Beryl::TLS::SignatureScheme::MlDsa87] + context.list_of_signature_schemes
+  ```
+
+  The same list goes out as `signature_algorithms_cert`, which a server such as OpenSSL holds the whole chain to: list the scheme of every signature in the chain, not only the leaf's.
+- **Client certificates** work the same way in the other direction: a server lists the schemes it asks clients for in `Context::Server#list_of_signature_schemes`.
+- A scheme for another parameter set than the certificate's key is refused with `illegal_parameter` on a server and does not verify on a client.
+
+With `MLKEM1024` and `TLS_AES_256_GCM_SHA384` listed as above and an ML-DSA-87 chain, every part of the handshake is post-quantum. The interop matrix runs that handshake against OpenSSL 4.1.0 in both roles, each parameter set in both roles, and ML-DSA-87 client certificates in both roles.
+
+One size to know: an ML-DSA-87 certificate is about 7.4 KB and its signature 4.6 KB, so a chain of two with CertificateVerify is about 20 KB, and a session ticket for a client that presented such a chain carries that chain (tickets are skipped past 32 KiB of client certificates).
 
 ## Client certificates on the client
 

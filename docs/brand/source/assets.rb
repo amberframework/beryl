@@ -148,7 +148,7 @@ def verified_panel(palette)
   body = chart_frame(palette, width, height, 'How Beryl is checked',
                      ['Published vectors, Wycheproof, a differential against OpenSSL and three constant-time checks. Every pull request must pass them.'])
   stats = [
-    ['9,795', 'x509-limbo cases run', 'every one matches its', palette[:accent], 'expected result'],
+    ['9,799', 'x509-limbo cases run', 'every one matches its', palette[:accent], 'expected result'],
     ['0', 'mismatches against OpenSSL', '1,000,000 X25519 cases; 200,000 per', palette[:text], 'P-256, P-384 and Ed25519 check'],
     ['|t| < 4.5', 'dudect timing statistic', '1,000,000 measurements per class', palette[:accent], 'for the curves, on the build Mac'],
     ['0', 'findings in 10,000,000', 'mutated DER inputs fuzzed through', palette[:text], 'every certificate reader']
@@ -163,7 +163,7 @@ def verified_panel(palette)
     body << text_at('Manrope-400', 15, 0, detail2.strip, left: left + 22, baseline: 270, fill: palette[:muted]) if detail2
   end
   svg_open(width, height, 'How Beryl is checked',
-           'x509-limbo: 9,795 cases run, every one matches its expected result. Differential against OpenSSL: 0 mismatches over 1,000,000 X25519 cases and 200,000 cases each for P-256, P-384 and Ed25519. Timing: the dudect statistic stays below 4.5 over 1,000,000 measurements per class for the curve operations on the build Mac. Fuzzing: 0 findings in 10,000,000 mutated DER inputs run through every certificate reader.') +
+           'x509-limbo: 9,799 cases run, every one matches its expected result. Differential against OpenSSL: 0 mismatches over 1,000,000 X25519 cases and 200,000 cases each for P-256, P-384 and Ed25519. Timing: the dudect statistic stays below 4.5 over 1,000,000 measurements per class for the curve operations on the build Mac. Fuzzing: 0 findings in 10,000,000 mutated DER inputs run through every certificate reader.') +
     body.join("\n") + '</svg>'
 end
 

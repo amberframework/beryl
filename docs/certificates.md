@@ -30,7 +30,7 @@ verification.verify(leaf, intermediates,
 - **DER** (`Encoding::DistinguishedEncodingRules`, alias `DER`): X.690 §10 only. Definite, minimal lengths; minimal INTEGERs; BOOLEAN as 0x00 or 0xFF; BIT STRING unused bits zero; UTCTime and GeneralizedTime in their DER forms with `Z`; object identifiers minimally encoded. Nesting is limited to 32 levels and one input to 64 KiB (CRLs 16 MiB). Every malformed input raises `Encoding::MalformedEncoding` with its offset, or `Encoding::LimitExceeded`.
 - **PEM** (`Encoding::PrivacyEnhancedMail`, alias `PEM`): RFC 7468 strict base64 between matching labels, 4 MiB per text.
 - **Certificates**: versions 1 to 3 are read and chains accept version 3 only. Basic constraints, key usage, extended key usage, subject alternative names, name constraints, authority and subject key identifiers, certificate policies, policy constraints and authority information access are understood; any other critical extension fails verification. An explicitly encoded version 1, unique identifiers in a version 1 certificate, extensions below version 3, duplicate extensions, an empty extension list and an inner signature algorithm that differs from the outer one are refused when reading.
-- **Keys**: RSA 2,048 to 8,192 bits, ECDSA on P-256 and P-384, Ed25519. Signatures: PKCS #1 v1.5 and PSS (MGF1 with the same hash, salt the hash length) with SHA-256, SHA-384 or SHA-512, ECDSA with SHA-256, SHA-384 or SHA-512, and Ed25519. P-521 keys and SHA-1 signatures are not accepted.
+- **Keys**: RSA 2,048 to 8,192 bits, ECDSA on P-256 and P-384, Ed25519, and ML-DSA-44, ML-DSA-65 and ML-DSA-87 (RFC 9881; see [ML-DSA](#ml-dsa-rfc-9881)). Signatures: pure ML-DSA, PKCS #1 v1.5 and PSS (MGF1 with the same hash, salt the hash length) with SHA-256, SHA-384 or SHA-512, ECDSA with SHA-256, SHA-384 or SHA-512, and Ed25519. P-521 keys and SHA-1 signatures are not accepted.
 - **CRLs**: version 2, signed by the issuer with cRLSign, inside thisUpdate and nextUpdate, with a non-critical CRL number and no unknown critical extension.
 
 ## The profile a chain must meet
@@ -43,6 +43,22 @@ verification.verify(leaf, intermediates,
 - Serial numbers (positive, at most 20 bytes) are checked below the anchor only, and an anchor needs no subject key identifier: some Mozilla roots have a serial number of 0 (Starfield Services Root CA G2) or no subject key identifier (TWCA Global Root CA).
 - A CA certificate may be a leaf when its cA bit and keyCertSign agree.
 - A leaf or intermediate needs no authority key identifier (RFC 5280 §4.2.1.1 says a conforming CA includes one). Without it, Beryl finds the issuer by name and tries each certificate of that name by signature, as Go's crypto/x509 and OpenSSL do, so private CAs for PostgreSQL and MySQL that omit the extension verify. The limits below bound that search like any other.
+
+## ML-DSA (RFC 9881)
+
+A certificate may hold an ML-DSA key and may be signed with one. Nothing has to be switched on: chain verification accepts them as it accepts Ed25519.
+
+| | Rule | Source |
+|---|---|---|
+| Identifiers | `id-ml-dsa-44`, `-65`, `-87` (2.16.840.1.101.3.4.3.17, .18, .19), each naming both the key and its signatures | RFC 9881 §2 |
+| Parameters | absent, in a key and in a signature algorithm; one that carries any is not used | §2 |
+| Key | exactly 1,312, 1,952 or 2,592 bytes for its parameter set | §4 |
+| Signature | pure ML-DSA over the signed part, with an empty context string; verifies only under a key of the same parameter set. HashML-DSA is not an X.509 algorithm and Beryl does not have it | §3, §8.3 |
+| Key usage, when present | at least one of digitalSignature, nonRepudiation, keyCertSign, cRLSign, and none of keyEncipherment, dataEncipherment, keyAgreement, encipherOnly, decipherOnly | §5 |
+
+`Beryl::Certificates.read_private_key` reads an ML-DSA key from PKCS #8 in the three forms of RFC 9881 §6, told apart by tag: the 32-byte seed, the expanded key, or both. With both, the expanded key must be byte for byte the one the seed generates, or the file is refused as malformed (§8.2). An expanded key on its own is refused when its t₀ or tr is not what its ρ, s₁ and s₂ determine.
+
+Tested by `spec/certificates/module_lattice_signature_certificate_spec.cr`: every example of RFC 9881 Appendix C, read from the RFC text itself (pinned by sha256): nine private keys in the three forms, three public keys, three self-signed certificates, and the three private keys of C.4 that are inconsistent on purpose, each refused; chains under ML-DSA and mixed authorities; and the key usage rule. x509-limbo adds six cases.
 
 ## Trust stores
 
@@ -73,7 +89,7 @@ The presented-certificate default is 64 because x509-limbo's BetterTLS path-buil
 
 `spec/certificates/x509_limbo_spec.cr` runs every case of x509-limbo (pinned at commit b12423782a88abead01141fa6582254e3eb49e74, `limbo.json` sha256 `56799cefd65fc9e0bdb9cb0f97fce6734533b45df3de4fc17fdc7b7b79654fca`), which includes BetterTLS's path-building and name-constraint suites, the RFC 5280 and web PKI cases and the CVE regressions. `limbo.json` holds private keys that match the commit secret scan, so it stays out of git and `scripts/fetch_vectors.rb --missing` installs it, checked by sha256.
 
-Of 9,807 cases, 9,793 run and every one matches its expected result (932 that must verify, 8,861 that must fail). Fourteen are skipped and the spec prints each: six need ML-DSA, and eight expect a result that a stronger source contradicts or that Beryl departs from to follow Go and OpenSSL:
+Of 9,807 cases, 9,799 run and every one matches its expected result (935 that must verify, 8,864 that must fail), the six ML-DSA cases of RFC 9881 included. Eight are skipped and the spec prints each: they expect a result that a stronger source contradicts or that Beryl departs from to follow Go and OpenSSL:
 
 | Case | Why Beryl differs |
 |---|---|
