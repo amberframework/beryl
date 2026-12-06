@@ -68,6 +68,21 @@ Handshake time, Beryl to Beryl over loopback, both ends in one process (`bench/h
 
 Apple M1 Max, the quietest of three runs; the machine was shared with other work, and the two busier runs measured medians of 0.67 to 1.9 ms. The hybrid costs about 75 µs over X25519 here (both ends' ML-KEM work and about 2.3 KB more on the wire), and the HelloRetryRequest about 35 µs over the two-share ClientHello on loopback; across a network it adds one round trip.
 
+### ML-KEM-1024 on its own (opt-in)
+
+`MLKEM1024` (codepoint `0x0202`, draft-ietf-tls-mlkem) is ML-KEM-1024 with no classical part: the client's share is its 1,568-byte encapsulation key, the server's share the 1,568-byte ciphertext, and the key schedule's input the 32-byte shared secret. It is the one group the NSA's CNSA 2.0 profile for TLS allows (draft-becker-cnsa2-tls-profile). Beryl supports it and leaves it out of the defaults, so a connection uses it only when the application lists it:
+
+```crystal
+context = Beryl::TLS::Context::Client.new
+context.list_of_groups = [Beryl::TLS::NamedGroup::MLKEM1024]
+context.list_of_key_share_groups = [Beryl::TLS::NamedGroup::MLKEM1024]
+context.list_of_cipher_suites = [Beryl::TLS::CipherSuite::TLS_AES_256_GCM_SHA384]
+```
+
+- A share of the wrong length, or an encapsulation key that fails the FIPS 203 §7.2 modulus check, ends the handshake with `illegal_parameter`. An altered ciphertext of the right length decapsulates to a secret the server does not hold (implicit rejection), and the handshake fails at Finished.
+- A server that lists `MLKEM1024` first asks for it with a HelloRetryRequest when the client lists it without a share, as for the hybrid.
+- This gives the key exchange and the suite of that profile. The profile also requires ML-DSA-87 for CertificateVerify and for every certificate in the chain, which Beryl does not have yet, so a Beryl connection is not CNSA 2.0 compliant on the strength of this group.
+
 ## Client certificates on the client
 
 A client presents a certificate when the server sends a CertificateRequest and its context holds one:

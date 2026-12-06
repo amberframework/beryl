@@ -48,7 +48,7 @@ OptionParser.parse do |parser|
   parser.on("--user-agent VALUE", "User-Agent header (beryl-https-client)") { |value| user_agent = value }
   parser.on("--key-update", "Send a KeyUpdate before the request") { is_sending_key_update = true }
   parser.on("--alpn LIST", "Comma-separated ALPN protocols") { |value| list_of_alpn_protocols = value.split(',') }
-  parser.on("--groups LIST", "Comma-separated groups (X25519MLKEM768, X25519, Secp256r1); a key share goes only for the first") do |value|
+  parser.on("--groups LIST", "Comma-separated groups (X25519MLKEM768, MLKEM1024, X25519, Secp256r1); a key share goes only for the first") do |value|
     list_of_groups = value.split(',').map { |name| Beryl::TLS::NamedGroup.parse(name) }
   end
   parser.on("--cipher-suites LIST", "Comma-separated TLS 1.3 suites") do |value|

@@ -461,6 +461,30 @@ Dir.mktmpdir("beryl-interop") do |work|
   output = with_beryl_server_log.call(["--groups", "X25519"]) { |port| client_output(go_client.(port)) }
   record.call("Go client -> Beryl server", "X25519 when the server leaves out X25519MLKEM768", output, [/negotiated: \S+ X25519 /, /body=hello from beryl/])
 
+  # MLKEM1024 (0x0202, draft-ietf-tls-mlkem), the one group of the CNSA 2.0
+  # profile for TLS. Beryl supports it and offers it only when a context
+  # lists it, so every cell names it on both ends, with
+  # TLS_AES_256_GCM_SHA384 as that profile requires.
+  pure = ["--groups", "MLKEM1024"]
+  output = with_beryl_server_log.call(pure) { |port| client_output(s_client.(port, "-groups", "MLKEM1024", "-ciphersuites", "TLS_AES_256_GCM_SHA384", "-ign_eof"), stdin_data: get) }
+  record.call("openssl s_client -> Beryl server", "MLKEM1024 with TLS_AES_256_GCM_SHA384", output,
+              [/Negotiated TLS1\.3 group: MLKEM1024/, /tls: \S+ TLSv1\.3 TLS_AES_256_GCM_SHA384 MLKEM1024/, /hello from beryl/])
+  # OpenSSL sends a share for X25519 only; Beryl asks for MLKEM1024 with a
+  # HelloRetryRequest because its first group is post-quantum.
+  output = with_beryl_server_log.call(["--groups", "MLKEM1024,X25519"]) { |port| client_output(s_client.(port, "-groups", "X25519:MLKEM1024", "-msg", "-ign_eof"), stdin_data: get) }
+  record.call("openssl s_client -> Beryl server", "HelloRetryRequest to MLKEM1024", output,
+              [/ClientHello.*ClientHello/m, /Negotiated TLS1\.3 group: MLKEM1024/, /tls: \S+ TLSv1\.3 \S+ MLKEM1024/, /hello from beryl/])
+  output = with_beryl_server_log.call(pure) { |port| client_output(curl.(port, "--curves", "MLKEM1024")) }
+  record.call("curl -> Beryl server", "MLKEM1024", output, [%r{TLSv1\.3 / \S+ / MLKEM1024}, /tls: \S+ TLSv1\.3 \S+ MLKEM1024/, /hello from beryl/])
+  with_s_server.call("p256", ["-groups", "MLKEM1024", "-ciphersuites", "TLS_AES_256_GCM_SHA384"]) do |port|
+    output = client_output(beryl.(port, *pure))
+    record.call("Beryl client -> openssl s_server", "MLKEM1024 with TLS_AES_256_GCM_SHA384", output, [/negotiated: TLSv1\.3 TLS_AES_256_GCM_SHA384 MLKEM1024 /])
+  end
+  with_s_server.call("p256", ["-groups", "MLKEM1024"]) do |port|
+    output = client_output(beryl.(port, "--groups", "X25519,MLKEM1024"))
+    record.call("Beryl client -> openssl s_server", "X25519 share only, HelloRetryRequest to MLKEM1024", output, [/negotiated: TLSv1\.3 \S+ MLKEM1024 /])
+  end
+
   beryl_hybrid_only = ["--groups", "X25519MLKEM768,X25519"]
   with_s_server.call("p256", ["-groups", "X25519MLKEM768"]) do |port|
     output = client_output(beryl.(port))
