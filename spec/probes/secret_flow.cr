@@ -207,6 +207,7 @@ module SecretFlowProbe
   end
 
   alias MLKEM768 = Beryl::Crypto::V1::MLKEM768
+  alias MLKEM1024 = Beryl::Crypto::V1::MLKEM1024
 
   @[NoInline]
   def self.sha3_256_digest(message : Bytes) : Bytes
@@ -242,6 +243,23 @@ module SecretFlowProbe
 
   @[NoInline]
   def self.mlkem_decapsulation(decapsulation_key : MLKEM768::DecapsulationKey, ciphertext : Bytes) : Bytes
+    decapsulation_key.decapsulate(ciphertext)
+  end
+
+  # ML-KEM-1024, the same three operations: the compiler emits its own
+  # code for this parameter set (k = 4, d_u = 11, d_v = 5).
+  @[NoInline]
+  def self.mlkem1024_key_generation(d : Bytes, z : Bytes) : MLKEM1024::DecapsulationKey
+    MLKEM1024::DecapsulationKey.from_seed(d, z)
+  end
+
+  @[NoInline]
+  def self.mlkem1024_encapsulation(encapsulation_key : MLKEM1024::EncapsulationKey, message : Bytes) : MLKEM1024::Encapsulation
+    encapsulation_key.encapsulate(message)
+  end
+
+  @[NoInline]
+  def self.mlkem1024_decapsulation(decapsulation_key : MLKEM1024::DecapsulationKey, ciphertext : Bytes) : Bytes
     decapsulation_key.decapsulate(ciphertext)
   end
 
@@ -413,7 +431,7 @@ rsa_ciphertext = rsa_test.ciphertext.hexbytes
 is_verified &= SecretFlowProbe.rsa_oaep_decryption(rsa_private_key, rsa_ciphertext) == rsa_test.message.hexbytes
 is_verified &= SecretFlowProbe.rsa_oaep_decryption_with_label(rsa_private_key, rsa_ciphertext, key).nil?
 
-# SHA-3, SHAKE and ML-KEM-768.
+# SHA-3, SHAKE, ML-KEM-768 and ML-KEM-1024.
 is_verified &= SecretFlowProbe.sha3_256_digest(plaintext).size == 32
 is_verified &= SecretFlowProbe.sha3_512_digest(plaintext).size == 64
 is_verified &= SecretFlowProbe.shake128_output(plaintext).size == 300
@@ -421,6 +439,9 @@ is_verified &= SecretFlowProbe.shake256_output(plaintext).size == 300
 mlkem_key = SecretFlowProbe.mlkem_key_generation(key, tag)
 mlkem_encapsulation = SecretFlowProbe.mlkem_encapsulation(mlkem_key.encapsulation_key, key)
 is_verified &= SecretFlowProbe.mlkem_decapsulation(mlkem_key, mlkem_encapsulation.ciphertext) == mlkem_encapsulation.shared_secret
+mlkem1024_key = SecretFlowProbe.mlkem1024_key_generation(key, tag)
+mlkem1024_encapsulation = SecretFlowProbe.mlkem1024_encapsulation(mlkem1024_key.encapsulation_key, key)
+is_verified &= SecretFlowProbe.mlkem1024_decapsulation(mlkem1024_key, mlkem1024_encapsulation.ciphertext) == mlkem1024_encapsulation.shared_secret
 
 # ML-DSA-87: key generation, reading the expanded form back, signing.
 mldsa_key = SecretFlowProbe.mldsa_key_generation(key)
