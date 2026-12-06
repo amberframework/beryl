@@ -54,7 +54,7 @@
 # field. The memory-checker run (spec/probes/secret_taint.cr under Valgrind)
 # and the timing check cover the same code by two other methods.
 
-ANALYZED_FUNCTION = /Beryl::Crypto|SecretFlowProbe|Crypto::Subtle/.freeze
+ANALYZED_FUNCTION = /Beryl::Crypto|Beryl::QUIC::HeaderProtectionKey|SecretFlowProbe|Crypto::Subtle/.freeze
 
 # Functions whose every pointer argument leads to secret memory: the cipher
 # and authenticator cores, which work on keys, round keys, accumulators and
@@ -70,11 +70,12 @@ SECRET_BUFFER_FUNCTION = /BitslicedAdvancedEncryptionStandard::|ChaCha20StreamCi
                           MontgomeryArithmetic::|KeccakPermutation::|
                           ModuleLatticeKeyEncapsulation768::PolynomialRing::(?!sample_ntt|decode_12_below_modulus)/x.freeze
 
-# Methods of the cipher objects. A cipher object keeps integers that are
-# public (a round count, a tag size) beside buffers that are secret (a key,
+# Methods of the cipher objects, QUIC's header protection key among them.
+# A cipher object keeps integers that are public (a round count, a tag size,
+# a cipher suite, a generation count) beside buffers that are secret (a key,
 # round keys, a hash key), so every buffer loaded from the object is secret
 # and its integers are not.
-CIPHER_OBJECT_METHOD = /AuthenticatedEncryption|GaloisCounterMode|CipherBlockChainingMode|RivestShamirAdleman::/.freeze
+CIPHER_OBJECT_METHOD = /AuthenticatedEncryption|GaloisCounterMode|CipherBlockChainingMode|RivestShamirAdleman::|QUIC::HeaderProtectionKey/.freeze
 
 # Functions of the elliptic-curve code that take secrets by value: field
 # elements and scalars as arrays of limbs, points as structs of them, a
@@ -279,6 +280,17 @@ class SecretFlow
     @is_compression = function.name.match?(COMPRESSION_FUNCTION)
     @is_secret_buffer_function = function.name.match?(SECRET_BUFFER_FUNCTION)
     @is_cipher_object_method = function.name.match?(CIPHER_OBJECT_METHOD)
+    # The cipher objects whose buffers hold key material: `self` in one of
+    # their methods, and the object a probe entry point takes, where the
+    # optimizer may have inlined the method (a probe passes its slices by
+    # value, so its pointer arguments are the objects).
+    @list_of_cipher_object_pointers = if @is_cipher_object_method && function.name.include?("SecretFlowProbe::")
+                                        function.parameters.select { |_name, kind| kind == :pointer }.keys
+                                      elsif @is_cipher_object_method
+                                        ["%self"]
+                                      else
+                                        []
+                                      end
     @is_secret_value_function = function.name.match?(SECRET_VALUE_FUNCTION)
     # A public argument passed as a Slice (an exponent) is not secret memory.
     if @is_secret_value_function
@@ -385,7 +397,7 @@ class SecretFlow
       elsif instruction.text.start_with?("load ptr")
         @origin[instruction.result] = [instruction.result, ""]
         # A buffer that a cipher object owns holds key material.
-        @secret_bases[instruction.result] = true if @is_cipher_object_method && pointer && @origin[pointer]&.first == "%self"
+        @secret_bases[instruction.result] = true if pointer && @list_of_cipher_object_pointers.include?(@origin[pointer]&.first)
       end
     when "store"
       value_text, pointer = instruction.text.sub(/\Astore (?:volatile )?/, "").split(", ptr ", 2)

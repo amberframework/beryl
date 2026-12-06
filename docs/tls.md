@@ -142,6 +142,27 @@ context.refuses_unrecognized_server_names = true # the default
 - `certified_key_for_server_name(name)` answers which key a name gets, for checks at boot.
 - A session ticket records the server name it was issued under and resumes only under that same name, so a ticket never carries a connection from one certificate to another.
 
+## QUIC (RFC 9001)
+
+`Beryl::QUIC` carries the same TLS 1.3 server handshake in QUIC's CRYPTO frames, sans-IO, and protects QUIC packets. A transport (Mica's QUIC core, hosted by Amber) owns the UDP socket, the frames and the packet number spaces; Beryl owns every key, and hands out only objects that seal and open.
+
+```crystal
+read_initial, write_initial = Beryl::QUIC::PacketProtection.initial_pair_for_server(client_destination_connection_id)
+handshake = Beryl::QUIC::ServerHandshake.new(context, encoded_transport_parameters)
+handshake.receive_crypto_data(Beryl::QUIC::EncryptionLevel::Initial, crypto_bytes)
+handshake.take_crypto_data_to_send(Beryl::QUIC::EncryptionLevel::Initial)   # ServerHello (or a HelloRetryRequest)
+handshake.take_list_of_installed_keys                                       # Handshake, then Application
+handshake.take_crypto_data_to_send(Beryl::QUIC::EncryptionLevel::Handshake) # EncryptedExtensions to Finished
+handshake.complete?                                                         # once the client's Finished verified
+```
+
+- The server chooses its suite, group, certificate by server name and ALPN protocol exactly as the TLS server does, from the same `Context::Server`: both call `NegotiateParametersFromClientHello`.
+- ALPN is required: no agreed protocol ends with `no_application_protocol`. The client's `quic_transport_parameters` (extension 57) is required (`missing_extension`) and is exposed unparsed as `peer_transport_parameters`; the server's goes in its EncryptedExtensions.
+- A non-empty `legacy_session_id`, Initial data left unread when the Handshake keys arrive, and Handshake data after the client's Finished are PROTOCOL_VIOLATION; every other failure is CRYPTO_ERROR `0x0100` plus the alert. `HandshakeError#transport_error_code` gives the code to close with.
+- No session resumption, no 0-RTT, no session tickets, no client certificates (a context that asks for them is refused when the handshake is made), no KeyUpdate message (QUIC uses the key phase bit: `PacketProtection#next_generation`).
+- Each encryption level buffers at most one incomplete message, no larger than `Limits#largest_handshake_message_bytesize`, refused from its header.
+- Secrets: the handshake wipes everything it derives when it completes or fails (`wipe` for a handshake the transport abandons). `PacketProtection` copies the traffic secret it is given; `wipe` erases its key, IV and secret, and the header protection key once no generation shares it.
+
 ## Limits
 
 Set through `Context#limits = Beryl::TLS::Limits.new(...)`; the defaults are the plan's (§4).

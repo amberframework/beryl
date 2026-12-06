@@ -19,6 +19,7 @@
 # for what is defined, out of the report. Linux only: Valgrind does not run
 # on macOS arm64.
 require "../../src/beryl/crypto"
+require "../../src/beryl/quic/header_protection_key"
 
 # Returns *word_count* words that Memcheck treats as secret.
 def secret_words(word_count : Int32) : Slice(UInt64)
@@ -257,6 +258,22 @@ LIST_OF_MESSAGE_BYTESIZES.each do |bytesize|
   Beryl::Crypto::V1::GaloisHash.absorb(hash_state, secret_bytes(bytesize))
   Beryl::Crypto::V1::GaloisHash.write_digest(hash_state, tag)
   keep(result_storage, tag)
+end
+
+# QUIC header protection (RFC 9001 §5.4) under each suite: the "quic hp"
+# key is expanded from a secret traffic secret, and the mask over a sample
+# (ciphertext, public in a packet, secret here to make the check stricter)
+# is the value that follows from it. The key is used and released twice,
+# as two generations of packet protection share it.
+Beryl::TLS::CipherSuite.each do |cipher_suite|
+  header_protection_key = Beryl::QUIC::HeaderProtectionKey.new(cipher_suite, secret_bytes(cipher_suite.hash_algorithm.bytesize))
+  header_protection_key.share
+  header_protection_mask = Bytes.new(Beryl::QUIC::HeaderProtectionKey::MASK_BYTESIZE)
+  header_protection_key.mask(secret_bytes(Beryl::QUIC::HeaderProtectionKey::SAMPLE_BYTESIZE), into: header_protection_mask)
+  keep(result_storage, header_protection_mask)
+  keep(result_storage, header_protection_key.mask(secret_bytes(Beryl::QUIC::HeaderProtectionKey::SAMPLE_BYTESIZE)))
+  header_protection_key.release
+  header_protection_key.release
 end
 
 # The public-key operations: secret scalars, seeds and messages; public
