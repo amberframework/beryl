@@ -68,7 +68,7 @@ SECRET_BUFFER_FUNCTION = /BitslicedAdvancedEncryptionStandard::|ChaCha20StreamCi
                           GaloisCounterModeWithProcessorInstructions::|ChaCha20WithVectorInstructions::|
                           Poly1305WithWideMultiplication::|CipherBlockChainingWithProcessorInstructions::|
                           MontgomeryArithmetic::|KeccakPermutation::|
-                          ModuleLatticeKeyEncapsulation768::PolynomialRing::(?!sample_ntt|decode_12_below_modulus)|
+                          ModuleLatticeKeyEncapsulation::PolynomialRing::(?!sample_ntt|decode_12_below_modulus)|
                           ModuleLatticeDigitalSignature::PolynomialRing::(?!sample_ntt|sample_challenge<|use_hint)/x.freeze
 
 # Methods of the cipher objects. A cipher object keeps integers that are
@@ -100,7 +100,7 @@ PUBLIC_ARGUMENT = /\A%(?:exponent|count|start|bytesize)\z/.freeze
 # went through Declassification.reveal first; the check reports it when one
 # does.
 PUBLIC_DATA_FUNCTION = /EllipticCurveSignatureEncoding::|::Arithmetic::(?:Point\#add_public|Point\#add_affine_public|to_affine_together)<|
-                        ModuleLatticeKeyEncapsulation768::PolynomialRing::(?:sample_ntt|decode_12_below_modulus)|
+                        ModuleLatticeKeyEncapsulation::PolynomialRing::(?:sample_ntt|decode_12_below_modulus)|
                         ModuleLatticeDigitalSignature::PolynomialRing::(?:sample_ntt|sample_challenge<|use_hint)|
                         ModuleLatticeDigitalSignature::Scheme::(?:expand_matrix|encode_signature)/x.freeze
 
