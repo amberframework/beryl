@@ -18,6 +18,7 @@ require "./tls/session_ticket"
 require "./tls/context"
 require "./tls/handshake_outcome"
 require "./tls/client_handshake"
+require "./tls/negotiate_parameters_from_client_hello"
 require "./tls/server_handshake"
 require "./tls/socket"
 
