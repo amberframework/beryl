@@ -31,3 +31,6 @@
 
 # The Certificate Transparency corpus (scripts/fetch_certificate_corpus.rb), kept out of git for its size.
 /spec/vectors/corpus/
+spec/vectors/wycheproof/mldsa_44_sign_seed_test.json
+spec/vectors/wycheproof/mldsa_65_sign_seed_test.json
+spec/vectors/wycheproof/mldsa_87_sign_seed_test.json

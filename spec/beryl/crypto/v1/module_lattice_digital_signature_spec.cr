@@ -1,0 +1,187 @@
+require "../../../spec_helper"
+
+private alias Ring = Beryl::Crypto::V1::ModuleLatticeDigitalSignature::PolynomialRing
+
+describe Beryl::Crypto::V1::ModuleLatticeDigitalSignature::PolynomialRing do
+  it "computes the constants of the pq-crystals reference code" do
+    # QINV, the first Montgomery-form zeta, and f = 2^64 / 256 mod q.
+    Ring::Q_INVERSE.should eq(58_728_449)
+    Ring::ZETAS[0].should eq(((1_i64 << 32) % Ring::Q).to_i32)
+    Ring::ZETAS[1].should eq(25_847)
+    Ring::INVERSE_NTT_FACTOR.should eq(41_978)
+    (Ring::Q.to_i64 * Ring::Q_INVERSE.to_u32! % (1_i64 << 32)).should eq(1)
+  end
+
+  it "returns to the same polynomial through the transform and its inverse" do
+    coefficients = Slice(Int32).new(256) { Random::Secure.rand(Ring::Q) }
+    transformed = coefficients.dup
+    Ring.ntt(transformed.to_unsafe)
+    # The inverse keeps a factor of 2^32, which a product with 2⁻³² removes.
+    one = Slice(Int32).new(256, 0)
+    one[0] = 1
+    Ring.ntt(one.to_unsafe)
+    product = Slice(Int32).new(256, 0)
+    Ring.add_pointwise_product(product.to_unsafe, transformed.to_unsafe, one.to_unsafe)
+    Ring.inverse_ntt(product.to_unsafe)
+    product.map { |value| Ring.canonical(value) }.should eq(coefficients)
+  end
+
+  it "splits every value of 0...q as Power2Round and Decompose define" do
+    {(Ring::Q - 1) // 88, (Ring::Q - 1) // 32}.each do |low_order_range|
+      values = [0, 1, low_order_range, low_order_range + 1, 2 * low_order_range, Ring::Q - 1 - low_order_range, Ring::Q - low_order_range, Ring::Q - 1]
+      1_000.times { values << Random::Secure.rand(Ring::Q) }
+      values.each do |value|
+        high, low = Ring.decompose(value, low_order_range)
+        low.should be > -low_order_range - 1
+        low.should be <= low_order_range
+        if value - low == Ring::Q - 1
+          fail "the top bucket did not wrap for #{value}"
+        end
+        ((high.to_i64 * 2 * low_order_range + low) % Ring::Q).should eq(value % Ring::Q) unless high == 0 && value > Ring::Q // 2
+        high.should be < (Ring::Q - 1) // (2 * low_order_range)
+
+        top, bottom = Ring.power2round(value)
+        (top * 8192 + bottom).should eq(value)
+        bottom.should be > -4096
+        bottom.should be <= 4096
+      end
+    end
+  end
+
+  it "packs and unpacks coefficients of every width the encodings use" do
+    {3 => 2, 4 => 4, 13 => 4096, 18 => 1 << 17, 20 => 1 << 19}.each do |bit_count, offset|
+      coefficients = Slice(Int32).new(256) { Random::Secure.rand(-offset + 1..offset) }
+      packed = Bytes.new(32 * bit_count)
+      Ring.pack(packed, coefficients.to_unsafe, bit_count, offset)
+      unpacked = Slice(Int32).new(256, 0)
+      Ring.unpack_offset(unpacked.to_unsafe, packed, bit_count, offset)
+      unpacked.should eq(coefficients)
+    end
+    {4, 6, 10}.each do |bit_count|
+      coefficients = Slice(Int32).new(256) { Random::Secure.rand(1 << bit_count) }
+      packed = Bytes.new(32 * bit_count)
+      Ring.pack(packed, coefficients.to_unsafe, bit_count)
+      unpacked = Slice(Int32).new(256, 0)
+      Ring.unpack(unpacked.to_unsafe, packed, bit_count)
+      unpacked.should eq(coefficients)
+    end
+  end
+
+  it "samples a challenge with exactly τ coefficients of ±1" do
+    {39, 49, 60}.each do |weight|
+      challenge = Slice(Int32).new(256, 0)
+      Ring.sample_challenge(challenge.to_unsafe, Random::Secure.random_bytes(64), weight)
+      challenge.count { |value| value == 1 || value == -1 }.should eq(weight)
+      challenge.count(&.zero?).should eq(256 - weight)
+    end
+  end
+end
+
+{% for size, sizes in {44 => {1312, 2560, 2420}, 65 => {1952, 4032, 3309}, 87 => {2592, 4896, 4627}} %}
+  {% dsa = "Beryl::Crypto::V1::MLDSA#{size}".id %}
+
+  describe {{ dsa }} do
+    it "has the sizes of FIPS 204 for ML-DSA-{{ size }}" do
+      {{ dsa }}::VERIFICATION_KEY_SIZE.should eq({{ sizes[0] }})
+      {{ dsa }}::SIGNING_KEY_SIZE.should eq({{ sizes[1] }})
+      {{ dsa }}::SIGNATURE_SIZE.should eq({{ sizes[2] }})
+      key = {{ dsa }}::SigningKey.generate
+      key.to_slice.size.should eq({{ sizes[1] }})
+      key.verification_key.to_slice.size.should eq({{ sizes[0] }})
+      key.sign("message").size.should eq({{ sizes[2] }})
+    end
+
+    it "verifies its own signatures, for 25 keys, with and without a context" do
+      25.times do
+        key = {{ dsa }}::SigningKey.generate
+        verification_key = {{ dsa }}::VerificationKey.new(key.verification_key.to_slice)
+        message = Random::Secure.random_bytes(Random::Secure.rand(0..300))
+        context = Random::Secure.random_bytes(Random::Secure.rand(0..255))
+        verification_key.verify(message, key.sign(message)).should be_true
+        verification_key.verify(message, key.sign(message, context), context).should be_true
+      end
+    end
+
+    it "refuses a signature of another message, under another context or key" do
+      key = {{ dsa }}::SigningKey.generate
+      signature = key.sign("message", "context".to_slice)
+      key.verification_key.verify("message", signature, "context".to_slice).should be_true
+      key.verification_key.verify("messagf", signature, "context".to_slice).should be_false
+      key.verification_key.verify("message", signature, "contexu".to_slice).should be_false
+      key.verification_key.verify("message", signature).should be_false
+      {{ dsa }}::SigningKey.generate.verification_key.verify("message", signature, "context".to_slice).should be_false
+    end
+
+    it "refuses a signature with any one bit flipped, at 200 random positions" do
+      key = {{ dsa }}::SigningKey.generate
+      signature = key.sign("message")
+      200.times do
+        altered = signature.dup
+        position = Random::Secure.rand(altered.size)
+        altered[position] ^= 1_u8 << Random::Secure.rand(8)
+        key.verification_key.verify("message", altered).should be_false
+      end
+    end
+
+    it "refuses a signature of the wrong size and a context longer than 255 bytes" do
+      key = {{ dsa }}::SigningKey.generate
+      signature = key.sign("message")
+      key.verification_key.verify("message", signature[0, signature.size - 1]).should be_false
+      key.verification_key.verify("message", signature + Bytes[0]).should be_false
+      key.verification_key.verify("message", Bytes.empty).should be_false
+      key.verification_key.verify("message", signature, Bytes.new(256)).should be_false
+      expect_raises(Beryl::Crypto::MessageTooLong) { key.sign("message", Bytes.new(256)) }
+      key.verification_key.verify("message", key.sign("message", Bytes.new(255)), Bytes.new(255)).should be_true
+    end
+
+    it "signs differently each time (hedged) and the same with the same randomness" do
+      key = {{ dsa }}::SigningKey.generate
+      key.sign("message").should_not eq(key.sign("message"))
+      key.sign("message", Bytes.empty, Bytes.new(32)).should eq(key.sign("message", Bytes.empty, Bytes.new(32)))
+      expect_raises(Beryl::Crypto::KeySizeMismatch) { key.sign("message", Bytes.empty, Bytes.new(31)) }
+    end
+
+    it "keeps the seed of a generated key, and none for a key read from its expanded form" do
+      key = {{ dsa }}::SigningKey.generate
+      seed = key.seed
+      raise "a generated key has no seed" unless seed
+      seed.size.should eq(32)
+      {{ dsa }}::SigningKey.from_seed(seed).to_slice.should eq(key.to_slice)
+      copy = {{ dsa }}::SigningKey.new(key.to_slice)
+      copy.seed.should be_nil
+      copy.verification_key.should eq(key.verification_key)
+      key.verification_key.verify("message", copy.sign("message")).should be_true
+      expect_raises(Beryl::Crypto::KeySizeMismatch) { {{ dsa }}::SigningKey.from_seed(Bytes.new(31)) }
+    end
+
+    it "refuses keys of the wrong size, and a private key whose parts disagree" do
+      key = {{ dsa }}::SigningKey.generate
+      expanded = key.to_slice
+      expect_raises(Beryl::Crypto::InvalidPublicKey) { {{ dsa }}::VerificationKey.new(Bytes.new({{ sizes[0] }} - 1)) }
+      expect_raises(Beryl::Crypto::InvalidPrivateKey) { {{ dsa }}::SigningKey.new(expanded[0, expanded.size - 1]) }
+      # tr, at bytes 64...128.
+      altered = expanded.dup
+      altered[64] ^= 1_u8
+      expect_raises(Beryl::Crypto::InvalidPrivateKey) { {{ dsa }}::SigningKey.new(altered) }
+      # The last byte of t₀.
+      altered = expanded.dup
+      altered[altered.size - 1] ^= 1_u8
+      expect_raises(Beryl::Crypto::InvalidPrivateKey) { {{ dsa }}::SigningKey.new(altered) }
+      # The first coefficient of s₁ set to the largest packed value, which
+      # is past 2η for η = 2 and η = 4 alike.
+      altered = expanded.dup
+      altered[128] |= 0x0f_u8
+      expect_raises(Beryl::Crypto::InvalidPrivateKey) { {{ dsa }}::SigningKey.new(altered) }
+    end
+
+    it "holds no secret and refuses to sign after it is wiped" do
+      key = {{ dsa }}::SigningKey.generate
+      verification_key = key.verification_key.to_slice
+      key.wipe
+      key.seed.should be_nil
+      key.to_slice.all?(&.zero?).should be_true
+      key.verification_key.to_slice.should eq(verification_key)
+      expect_raises(Beryl::Crypto::KeyWiped) { key.sign("message") }
+    end
+  end
+{% end %}

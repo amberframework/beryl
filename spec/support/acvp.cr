@@ -77,3 +77,84 @@ module Acvp
     getter list_of_tests : Array(MlKemExpectedTest) = [] of MlKemExpectedTest
   end
 end
+
+# The NIST ACVP ML-DSA vector sets (FIPS 204). Field names follow the ML-DSA
+# JSON specification (draft-celi-acvp-ml-dsa); a field a case does not
+# carry reads as the empty string.
+module Acvp
+  struct MlDsaPromptTest
+    include JSON::Serializable
+
+    @[JSON::Field(key: "tcId")]
+    getter test_case_id : Int32 = 0
+    getter seed : String = ""
+    @[JSON::Field(key: "pk")]
+    getter verification_key : String = ""
+    @[JSON::Field(key: "sk")]
+    getter signing_key : String = ""
+    getter message : String = ""
+    getter context : String = ""
+    @[JSON::Field(key: "mu")]
+    getter message_representative : String = ""
+    @[JSON::Field(key: "rnd")]
+    getter randomness : String = ""
+    getter signature : String = ""
+  end
+
+  struct MlDsaPromptGroup
+    include JSON::Serializable
+
+    @[JSON::Field(key: "tgId")]
+    getter test_group_id : Int32 = 0
+    @[JSON::Field(key: "parameterSet")]
+    getter parameter_set : String = ""
+    # sigGen only: whether rnd is 32 zero bytes.
+    getter? deterministic : Bool = false
+    # "external" (ML-DSA.Sign, with a context) or "internal"
+    # (ML-DSA.Sign_internal, on M′ or on μ).
+    @[JSON::Field(key: "signatureInterface")]
+    getter signature_interface : String = ""
+    # External only: "pure" (ML-DSA) or "preHash" (HashML-DSA).
+    @[JSON::Field(key: "preHash")]
+    getter pre_hash : String = ""
+    # Internal only: whether the case gives μ in place of the message.
+    @[JSON::Field(key: "externalMu")]
+    getter? external_mu : Bool = false
+    @[JSON::Field(key: "tests")]
+    getter list_of_tests : Array(MlDsaPromptTest) = [] of MlDsaPromptTest
+
+    # A short name for the group's interface, for the count table.
+    def interface_name : String
+      if signature_interface == "external"
+        "external #{pre_hash}"
+      elsif external_mu?
+        "internal, external μ"
+      else
+        "internal"
+      end
+    end
+  end
+
+  struct MlDsaExpectedTest
+    include JSON::Serializable
+
+    @[JSON::Field(key: "tcId")]
+    getter test_case_id : Int32 = 0
+    @[JSON::Field(key: "pk")]
+    getter verification_key : String = ""
+    @[JSON::Field(key: "sk")]
+    getter signing_key : String = ""
+    getter signature : String = ""
+    @[JSON::Field(key: "testPassed")]
+    getter test_passed : Bool? = nil
+  end
+
+  struct MlDsaExpectedGroup
+    include JSON::Serializable
+
+    @[JSON::Field(key: "tgId")]
+    getter test_group_id : Int32 = 0
+    @[JSON::Field(key: "tests")]
+    getter list_of_tests : Array(MlDsaExpectedTest) = [] of MlDsaExpectedTest
+  end
+end

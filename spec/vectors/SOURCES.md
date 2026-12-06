@@ -380,6 +380,30 @@ License: Apache-2.0 (C2SP/wycheproof)
   - Pinned at: commit 65ca494727a52944c204441c860b039e6786b99b (2026-11-11)
   - Download sha256: `cdb8bd5d1206fddb6618c69ffa18f303b4752caba321d348d4aacae3f20cbec4`
   - `spec/vectors/wycheproof/ecdh_secp256r1_test.json` sha256 `cdb8bd5d1206fddb6618c69ffa18f303b4752caba321d348d4aacae3f20cbec4`
+- Download: https://raw.githubusercontent.com/C2SP/wycheproof/65ca494727a52944c204441c860b039e6786b99b/testvectors_v1/mldsa_44_verify_test.json
+  - Pinned at: commit 65ca494727a52944c204441c860b039e6786b99b (2026-11-11)
+  - Download sha256: `f70759c95146ff3057ae9708438f6e8d25ba822e3af11d2e87bb20d9a9c39d0e`
+  - `spec/vectors/wycheproof/mldsa_44_verify_test.json` sha256 `f70759c95146ff3057ae9708438f6e8d25ba822e3af11d2e87bb20d9a9c39d0e`
+- Download: https://raw.githubusercontent.com/C2SP/wycheproof/65ca494727a52944c204441c860b039e6786b99b/testvectors_v1/mldsa_65_verify_test.json
+  - Pinned at: commit 65ca494727a52944c204441c860b039e6786b99b (2026-11-11)
+  - Download sha256: `1ca235f61928421a173a171780beb00264ae9155dc33c52a11e1766cc7979034`
+  - `spec/vectors/wycheproof/mldsa_65_verify_test.json` sha256 `1ca235f61928421a173a171780beb00264ae9155dc33c52a11e1766cc7979034`
+- Download: https://raw.githubusercontent.com/C2SP/wycheproof/65ca494727a52944c204441c860b039e6786b99b/testvectors_v1/mldsa_87_verify_test.json
+  - Pinned at: commit 65ca494727a52944c204441c860b039e6786b99b (2026-11-11)
+  - Download sha256: `54adffe10f6dad7941ffd97f77ad4e5c85cb3a54d44cf5ce1c95cb1757b9ba14`
+  - `spec/vectors/wycheproof/mldsa_87_verify_test.json` sha256 `54adffe10f6dad7941ffd97f77ad4e5c85cb3a54d44cf5ce1c95cb1757b9ba14`
+- Download: https://raw.githubusercontent.com/C2SP/wycheproof/65ca494727a52944c204441c860b039e6786b99b/testvectors_v1/mldsa_44_sign_seed_test.json
+  - Pinned at: commit 65ca494727a52944c204441c860b039e6786b99b (2026-11-11)
+  - Download sha256: `cc12df1c6c7dd5591195151ed2ae98708bf5de2df24bb06dc00b031f7c60b8cd`
+  - `spec/vectors/wycheproof/mldsa_44_sign_seed_test.json` sha256 `cc12df1c6c7dd5591195151ed2ae98708bf5de2df24bb06dc00b031f7c60b8cd`
+- Download: https://raw.githubusercontent.com/C2SP/wycheproof/65ca494727a52944c204441c860b039e6786b99b/testvectors_v1/mldsa_65_sign_seed_test.json
+  - Pinned at: commit 65ca494727a52944c204441c860b039e6786b99b (2026-11-11)
+  - Download sha256: `e26b2bb9ab8d45ed570ba6828c7e40b6fa3e1545bb8bc2c449c77531760133e0`
+  - `spec/vectors/wycheproof/mldsa_65_sign_seed_test.json` sha256 `e26b2bb9ab8d45ed570ba6828c7e40b6fa3e1545bb8bc2c449c77531760133e0`
+- Download: https://raw.githubusercontent.com/C2SP/wycheproof/65ca494727a52944c204441c860b039e6786b99b/testvectors_v1/mldsa_87_sign_seed_test.json
+  - Pinned at: commit 65ca494727a52944c204441c860b039e6786b99b (2026-11-11)
+  - Download sha256: `6e801c2916fee64e71cd845928513726cdbfe688ef41be4544e472e4d8742c8e`
+  - `spec/vectors/wycheproof/mldsa_87_sign_seed_test.json` sha256 `6e801c2916fee64e71cd845928513726cdbfe688ef41be4544e472e4d8742c8e`
 - Download: https://raw.githubusercontent.com/C2SP/wycheproof/65ca494727a52944c204441c860b039e6786b99b/testvectors_v1/mlkem_768_test.json
   - Pinned at: commit 65ca494727a52944c204441c860b039e6786b99b (2026-11-11)
   - Download sha256: `c59c067ae794c343df575dd90f6f7458f51881b11a22d6e9d8677c8d9ee21e90`
@@ -479,6 +503,30 @@ License: NIST software license (usnistgov/ACVP-Server README: use, copy and dist
   - Pinned at: commit c719d09ba78c58c8a2083f0967c23fafb2e088bc (2026-12-01)
   - Download sha256: `47709884b4d8b462f5fa7de8b5f88a06b9a774e223c55f32c004351c65fcf122`
   - `spec/vectors/nist-acvp/ML-KEM-encapDecap-FIPS203/expectedResults.json` sha256 `47709884b4d8b462f5fa7de8b5f88a06b9a774e223c55f32c004351c65fcf122`
+- Download: https://raw.githubusercontent.com/usnistgov/ACVP-Server/c719d09ba78c58c8a2083f0967c23fafb2e088bc/gen-val/json-files/ML-DSA-keyGen-FIPS204/prompt.json
+  - Pinned at: commit c719d09ba78c58c8a2083f0967c23fafb2e088bc (2026-12-01)
+  - Download sha256: `e452891e6849605ece0dedaf0d4cd216cda283abd950d7503921e7b46a3f7953`
+  - `spec/vectors/nist-acvp/ML-DSA-keyGen-FIPS204/prompt.json` sha256 `e452891e6849605ece0dedaf0d4cd216cda283abd950d7503921e7b46a3f7953`
+- Download: https://raw.githubusercontent.com/usnistgov/ACVP-Server/c719d09ba78c58c8a2083f0967c23fafb2e088bc/gen-val/json-files/ML-DSA-keyGen-FIPS204/expectedResults.json
+  - Pinned at: commit c719d09ba78c58c8a2083f0967c23fafb2e088bc (2026-12-01)
+  - Download sha256: `2de20e48f07d0e3895b84197917f564504670f17c368a36eae1eed4bc20dbf85`
+  - `spec/vectors/nist-acvp/ML-DSA-keyGen-FIPS204/expectedResults.json` sha256 `2de20e48f07d0e3895b84197917f564504670f17c368a36eae1eed4bc20dbf85`
+- Download: https://raw.githubusercontent.com/usnistgov/ACVP-Server/c719d09ba78c58c8a2083f0967c23fafb2e088bc/gen-val/json-files/ML-DSA-sigGen-FIPS204/prompt.json
+  - Pinned at: commit c719d09ba78c58c8a2083f0967c23fafb2e088bc (2026-12-01)
+  - Download sha256: `ac916a58f4db15d30684686deaec4426b8d713932f0389ff2728e93abd7f62d6`
+  - `spec/vectors/nist-acvp/ML-DSA-sigGen-FIPS204/prompt.json` sha256 `ac916a58f4db15d30684686deaec4426b8d713932f0389ff2728e93abd7f62d6`
+- Download: https://raw.githubusercontent.com/usnistgov/ACVP-Server/c719d09ba78c58c8a2083f0967c23fafb2e088bc/gen-val/json-files/ML-DSA-sigGen-FIPS204/expectedResults.json
+  - Pinned at: commit c719d09ba78c58c8a2083f0967c23fafb2e088bc (2026-12-01)
+  - Download sha256: `17bf0355c6e30c58bf2947d01c1018c0290cb675faf1801a480ab2887e435261`
+  - `spec/vectors/nist-acvp/ML-DSA-sigGen-FIPS204/expectedResults.json` sha256 `17bf0355c6e30c58bf2947d01c1018c0290cb675faf1801a480ab2887e435261`
+- Download: https://raw.githubusercontent.com/usnistgov/ACVP-Server/c719d09ba78c58c8a2083f0967c23fafb2e088bc/gen-val/json-files/ML-DSA-sigVer-FIPS204/prompt.json
+  - Pinned at: commit c719d09ba78c58c8a2083f0967c23fafb2e088bc (2026-12-01)
+  - Download sha256: `c079f98addbde09bb8a577fa37683fa592a32e82ea116f1de21c91eda8c8c9bb`
+  - `spec/vectors/nist-acvp/ML-DSA-sigVer-FIPS204/prompt.json` sha256 `c079f98addbde09bb8a577fa37683fa592a32e82ea116f1de21c91eda8c8c9bb`
+- Download: https://raw.githubusercontent.com/usnistgov/ACVP-Server/c719d09ba78c58c8a2083f0967c23fafb2e088bc/gen-val/json-files/ML-DSA-sigVer-FIPS204/expectedResults.json
+  - Pinned at: commit c719d09ba78c58c8a2083f0967c23fafb2e088bc (2026-12-01)
+  - Download sha256: `09404115e6ae01df4d7da39d26923f5e7d0f4f4aa8337968e06151ec322e4013`
+  - `spec/vectors/nist-acvp/ML-DSA-sigVer-FIPS204/expectedResults.json` sha256 `09404115e6ae01df4d7da39d26923f5e7d0f4f4aa8337968e06151ec322e4013`
 
 ## beryl-generated
 
