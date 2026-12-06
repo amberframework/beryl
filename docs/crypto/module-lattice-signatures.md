@@ -33,12 +33,12 @@ verification_key.verify("message", signature)        # => true
 | `SIGNING_KEY_SIZE` | 2,560 | 4,032 | 4,896 |
 | `SIGNATURE_SIZE` | 2,420 | 3,309 | 4,627 |
 
-Errors all descend from `Beryl::Crypto::Error`: `InvalidPublicKey` for a public key of the wrong size; `InvalidPrivateKey` for a private key of the wrong size or whose parts disagree; `KeySizeMismatch` for a seed that is not 32 bytes; `MessageTooLong` for a context longer than 255 bytes; `KeyWiped` for signing with a wiped key. `verify` returns false for anything that is not a valid signature and raises nothing.
+Errors all descend from `Beryl::Crypto::Error`: `InvalidPublicKey` for a public key of the wrong size; `InvalidPrivateKey` for a private key of the wrong size or whose parts disagree; `KeySizeMismatch` for a seed that is not 32 bytes; `ContextTooLong` for a context longer than 255 bytes; `KeyWiped` for signing with a wiped key. `verify` returns false for anything that is not a valid signature and raises nothing.
 
 ## Choices
 
 - **Pure ML-DSA only.** HashML-DSA (FIPS 204 Algorithm 4, the pre-hashed variant) is not provided: RFC 9881 §8.3 advises against it for certificates, and the CNSA 2.0 profile for TLS forbids it.
-- **Hedged by default.** `sign` mixes 32 random bytes into the mask seed (FIPS 204 §3.4), so a fault or a weak random generator alone does not give the key away. The deterministic variant is reachable only through the calls the vector specs use.
+- **Hedged by default.** `sign` mixes 32 random bytes into the mask seed (FIPS 204 §3.4), so a fault or a weak random generator alone does not give the key away. The deterministic variant, signing a formatted message M′ as it stands, and signing a caller-computed μ are private methods, as FIPS 204 §6 asks of the internal functions; the vector specs reach them through `spec/support/module_lattice_digital_signature_vectors.cr`. No public call takes M′, so no public call can sign in the format of HashML-DSA.
 - **An expanded private key is checked when it is read.** FIPS 204 gives no check for skDecode. Beryl recomputes t from ρ, s₁ and s₂ and refuses the key when its t₀ or its hash tr disagrees, or when a coefficient of s₁ or s₂ is outside −η..η. A key file altered in t₀ or tr would otherwise sign without error and produce signatures that never verify.
 - **A signing key is kept in its expanded form** and decoded for each signature, and the matrix Â is expanded for each signature and each verification. This first version favors a small amount of code to review; keeping Â with the key is a later speed change that does not alter any output.
 
@@ -47,14 +47,16 @@ Errors all descend from `Beryl::Crypto::Error`: `InvalidPublicKey` for a public 
 The design follows the pq-crystals reference code (`ref/sign.c`, `poly.c`, `rounding.c`, `reduce.c`).
 
 - **Coefficients** are `Int32` values. Products are reduced by Montgomery's method with the wrapping operators, and `reduce`, `canonical`, `power2round` and `decompose` are shifts, multiplications and masks, so no arithmetic on a coefficient branches or indexes memory by its value.
-- **Norm checks** scan every coefficient and join the verdicts with a mask before deciding. Whether an attempt is rejected, and how many attempts a signature took, do show in the time of signing; they tell about the message and the randomness and not about the key (FIPS 204 §3.4, footnote 3), and hedged signing keeps them from telling about the message.
-- **Samplers.** The matrix sampler runs on the public ρ. The sampler of s₁ and s₂ rejects half-bytes of its hash output; the ones it drops are independent of the ones it keeps. The challenge sampler runs on c̃, which the signature publishes.
-- **The hint** is computed only for an attempt that has passed the three norm checks, when its inputs are values of the signature about to be published.
-- **Wiping.** The mask seed ρ″, the decoded s₁, s₂ and t₀, their transforms, the mask y, and every intermediate vector of the signing loop are overwritten before `sign` returns; a key wipes its expanded form and seed in `wipe` and when it is collected.
+- **The challenge of an attempt stays secret until the attempt is accepted.** A signature takes several attempts, and the challenge c of an attempt that is rejected is never published; what an attacker learns about such challenges adds up to information about s₁ and s₂. FIPS 204 Algorithm 29 (SampleInBall) takes a time that depends on c̃, so signing uses a fixed-work form of it: 264 candidate bytes are all read and all handled alike, with masks deciding what changes. It gives the same c as Algorithm 29 (a spec compares the two over 1,500 challenges, and every vector passes through it), and it falls back on Algorithm 29 when 264 candidates do not suffice, which happens with probability below 2⁻²⁰⁰. Verification uses Algorithm 29 as written: its c̃ comes from the signature.
+- **Two verdicts an attempt, grouped as FIPS 204 groups them.** The checks on z and r₀ are both computed and joined into one verdict (Algorithm 7, step 23); the check on c · t₀ and the weight of the hint are joined into a second (step 28). Each scans every coefficient. A rejected attempt shows that it was rejected at one of the two points and nothing else. How many attempts a signature took tells about the message and the randomness and not about the key (FIPS 204 §3.4, footnote 3), and hedged signing keeps it from telling about the message.
+- **The hint** is computed with masks, since the check on its weight comes after it.
+- **Samplers.** The matrix sampler runs on the public ρ. The sampler of s₁ and s₂ decides half-byte by half-byte whether to keep a piece of its SHAKE256 output; which ones it drops is revealed, and the ones it keeps stay uniformly distributed whatever was dropped (FIPS 204 Algorithm 31).
+- **Every revealed value passes through `Declassification.reveal`**, so the list is short and searchable: ρ and t₁ at key generation, the sampler verdicts, the verdict on a private key that is read, the two verdicts of an attempt, c̃, z and h of the accepted attempt, and the verdict of a verification.
+- **Wiping.** μ, the mask seed ρ″, the decoded s₁, s₂ and t₀, their transforms, the mask y, and every intermediate vector of the signing loop are overwritten before `sign` returns; a key wipes its expanded form and seed in `wipe` and when it is collected.
 - **Verification wipes too.** FIPS 204 §3.6.3 asks verification to destroy its intermediate values, since a caller may hold a message or a signature in confidence; `verify` overwrites them before it returns.
 - **Data Independent Timing.** Key generation, reading a private key and signing run inside `DataIndependentTiming.run`.
 
-A timing-leak measurement and a secret-flow probe for ML-DSA, of the kind that cover ML-KEM-768, are not written yet.
+Two checks run in CI on this. The memory-checker probe (`spec/probes/secret_taint.cr` under Valgrind, on x86-64 and AArch64) generates a key, signs and verifies with all three parameter sets on secret seeds and messages and fails on any branch or memory index that depends on one. The static check (`scripts/check_secret_flow.rb`) follows the secrets through the optimized LLVM IR of ML-DSA-87 key generation, key reading and signing. A timing measurement of the signing arithmetic is a separate, later change.
 
 ## How it is tested
 

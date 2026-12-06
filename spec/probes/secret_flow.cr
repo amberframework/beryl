@@ -14,6 +14,7 @@ require "../../src/beryl/crypto"
 require "../support/wycheproof"
 
 module SecretFlowProbe
+  alias MLDSA87 = Beryl::Crypto::V1::MLDSA87
   alias HMACSHA256 = Beryl::Crypto::V1::HMAC(Beryl::Crypto::V1::SHA256)
   alias HMACSHA512 = Beryl::Crypto::V1::HMAC(Beryl::Crypto::V1::SHA512)
 
@@ -244,6 +245,24 @@ module SecretFlowProbe
     decapsulation_key.decapsulate(ciphertext)
   end
 
+  # ML-DSA-87: the seed ξ, the expanded private key and the message are
+  # the secrets. Verification is left out, as for the other signature
+  # schemes: its inputs are public.
+  @[NoInline]
+  def self.mldsa_key_generation(seed : Bytes) : MLDSA87::SigningKey
+    MLDSA87::SigningKey.from_seed(seed)
+  end
+
+  @[NoInline]
+  def self.mldsa_key_reading(expanded : Bytes) : MLDSA87::SigningKey
+    MLDSA87::SigningKey.new(expanded)
+  end
+
+  @[NoInline]
+  def self.mldsa_signing(signing_key : MLDSA87::SigningKey, message : Bytes) : Bytes
+    signing_key.sign(message)
+  end
+
   # Stops at the first round key word that is zero: a leak in the form
   # cipher code would have it, which the check must report as well.
   @[NoInline]
@@ -387,6 +406,12 @@ is_verified &= SecretFlowProbe.shake256_output(plaintext).size == 300
 mlkem_key = SecretFlowProbe.mlkem_key_generation(key, tag)
 mlkem_encapsulation = SecretFlowProbe.mlkem_encapsulation(mlkem_key.encapsulation_key, key)
 is_verified &= SecretFlowProbe.mlkem_decapsulation(mlkem_key, mlkem_encapsulation.ciphertext) == mlkem_encapsulation.shared_secret
+
+# ML-DSA-87: key generation, reading the expanded form back, signing.
+mldsa_key = SecretFlowProbe.mldsa_key_generation(key)
+mldsa_key_read_back = SecretFlowProbe.mldsa_key_reading(mldsa_key.to_slice)
+is_verified &= SecretFlowProbe.mldsa_signing(mldsa_key, plaintext).size == SecretFlowProbe::MLDSA87::SIGNATURE_SIZE
+is_verified &= SecretFlowProbe.mldsa_signing(mldsa_key_read_back, plaintext).size == SecretFlowProbe::MLDSA87::SIGNATURE_SIZE
 
 list_of_digests = [
   Beryl::Crypto::Compatibility::MD5.digest(key), Beryl::Crypto::Compatibility::SHA1.digest(key),

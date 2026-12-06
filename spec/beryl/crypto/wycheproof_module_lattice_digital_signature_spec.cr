@@ -1,4 +1,5 @@
 require "../../spec_helper"
+require "../../support/module_lattice_digital_signature_vectors"
 
 # Wycheproof's ML-DSA files (C2SP/wycheproof `testvectors_v1`) for the
 # three parameter sets: verification (signatures with a modified part, a
@@ -73,9 +74,9 @@ end
               if key.nil?
                 nil
               elsif message_hex
-                key.sign(message_hex.hexbytes, context, randomness)
+                key.sign_with_randomness_for_vectors(message_hex.hexbytes, context, randomness)
               elsif representative_hex
-                key.sign_message_representative(representative_hex.hexbytes, randomness)
+                key.sign_message_representative_for_vectors(representative_hex.hexbytes, randomness)
               else
                 fail "a sign case with neither a message nor μ"
               end

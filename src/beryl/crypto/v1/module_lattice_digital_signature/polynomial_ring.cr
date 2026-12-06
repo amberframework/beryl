@@ -1,5 +1,6 @@
 require "../keccak_sponge"
 require "../../secret_wiping"
+require "../../declassification"
 
 module Beryl::Crypto::V1::ModuleLatticeDigitalSignature
   # :nodoc:
@@ -12,14 +13,25 @@ module Beryl::Crypto::V1::ModuleLatticeDigitalSignature
   # functions are sequences of shifts, multiplications and masks, so no
   # operation on a coefficient branches or indexes memory by its value.
   #
-  # The exceptions are the ones the reference code has: the matrix sampler runs on
-  # the public seed ρ; the sampler of the secret vectors rejects half-bytes
-  # of its own hash output, which tells nothing about the coefficients it
-  # keeps; and the challenge sampler runs on c̃, which the signature
-  # publishes.
+  # Three samplers are the exceptions, and each is confined:
+  # - the matrix sampler (`sample_ntt`) runs on the public seed ρ;
+  # - the sampler of the secret vectors (`sample_bounded`) decides, half-byte
+  #   by half-byte, whether to keep a piece of its own SHAKE256 output. Each
+  #   verdict passes through `Declassification.reveal`: a dropped half-byte
+  #   is one of the values the rule drops, and the ones kept stay uniformly
+  #   distributed whatever was dropped around them (FIPS 204 Algorithm 31
+  #   is this rejection rule);
+  # - the challenge sampler comes in two forms. `sample_challenge` is FIPS
+  #   204 Algorithm 29 as written and takes a time that depends on c̃, so it
+  #   is for a c̃ that is public: verification. Signing uses
+  #   `sample_challenge_in_constant_time`, since the challenge of an attempt
+  #   that is later rejected must stay secret.
   #
   # A polynomial is 256 coefficients in a row, handed around as a pointer to
-  # the first.
+  # the first. The functions that work on a whole polynomial are kept out
+  # of line, so the static secret-flow check (`scripts/check_secret_flow.rb`)
+  # finds each one by name and treats everything behind its pointers as
+  # secret.
   module PolynomialRing
     Q                 = 8_380_417
     COEFFICIENT_COUNT =       256
@@ -98,6 +110,7 @@ module Beryl::Crypto::V1::ModuleLatticeDigitalSignature
 
     # The number-theoretic transform, in place (FIPS 204 Algorithm 41). For
     # coefficients below q in absolute value, the output is below 9q.
+    @[NoInline]
     def self.ntt(coefficients : Pointer(Int32)) : Nil
       zeta_index = 0
       length = 128
@@ -123,6 +136,7 @@ module Beryl::Crypto::V1::ModuleLatticeDigitalSignature
     # with the Montgomery factor kept): applied to a product from
     # `multiply_pointwise`, it gives the plain product. For coefficients
     # below q in absolute value, so is the output.
+    @[NoInline]
     def self.inverse_ntt(coefficients : Pointer(Int32)) : Nil
       zeta_index = 256
       length = 1
@@ -149,6 +163,7 @@ module Beryl::Crypto::V1::ModuleLatticeDigitalSignature
 
     # Adds to *sum* the product of the NTT-domain polynomials *first* and
     # *second*, times 2⁻³².
+    @[NoInline]
     def self.add_pointwise_product(sum : Pointer(Int32), first : Pointer(Int32), second : Pointer(Int32)) : Nil
       COEFFICIENT_COUNT.times do |index|
         sum[index] = sum[index] &+ montgomery_reduce(first[index].to_i64 &* second[index])
@@ -156,6 +171,7 @@ module Beryl::Crypto::V1::ModuleLatticeDigitalSignature
     end
 
     # Applies `reduce` to *count* coefficients.
+    @[NoInline]
     def self.reduce_all(coefficients : Pointer(Int32), count : Int32) : Nil
       count.times { |index| coefficients[index] = reduce(coefficients[index]) }
     end
@@ -170,6 +186,7 @@ module Beryl::Crypto::V1::ModuleLatticeDigitalSignature
     # time it is used (a rejected signing attempt is dropped and tells
     # nothing about the key), so the scan covers every coefficient and
     # joins the verdicts without stopping early.
+    @[NoInline]
     def self.any_at_least?(coefficients : Pointer(Int32), count : Int32, bound : Int32) : Bool
       is_over = 0
       count.times do |index|
@@ -250,9 +267,11 @@ module Beryl::Crypto::V1::ModuleLatticeDigitalSignature
 
     # Fills *coefficients* with values in −η..η sampled from
     # SHAKE256(*seed* ‖ *counter*) by rejection (RejBoundedPoly, FIPS 204
-    # Algorithm 31). The half-bytes that are dropped are independent of the
-    # ones that are kept, so how many are dropped tells nothing about the
-    # coefficients.
+    # Algorithm 31). Whether a half-byte is kept is a verdict the code
+    # branches on, through `Declassification.reveal`: the half-bytes that
+    # are dropped are independent of the ones that are kept, so which are
+    # dropped tells nothing about the coefficients.
+    @[NoInline]
     def self.sample_bounded(coefficients : Pointer(Int32), seed : Bytes, counter : UInt16, eta : Int32) : Nil
       sponge = KeccakSponge.new(SHAKE256_RATE, KeccakSponge::EXTENDABLE_OUTPUT_DOMAIN)
       sponge.absorb(seed)
@@ -267,20 +286,20 @@ module Beryl::Crypto::V1::ModuleLatticeDigitalSignature
           low = (block[offset] & 0x0f).to_i32
           high = (block[offset] >> 4).to_i32
           if eta == 2
-            if low < 15
+            if Declassification.reveal(low < 15)
               coefficients[filled] = 2 - (low - ((205 * low) >> 10) * 5)
               filled += 1
             end
-            if high < 15 && filled < COEFFICIENT_COUNT
+            if filled < COEFFICIENT_COUNT && Declassification.reveal(high < 15)
               coefficients[filled] = 2 - (high - ((205 * high) >> 10) * 5)
               filled += 1
             end
           else
-            if low < 9
+            if Declassification.reveal(low < 9)
               coefficients[filled] = 4 - low
               filled += 1
             end
-            if high < 9 && filled < COEFFICIENT_COUNT
+            if filled < COEFFICIENT_COUNT && Declassification.reveal(high < 9)
               coefficients[filled] = 4 - high
               filled += 1
             end
@@ -295,6 +314,7 @@ module Beryl::Crypto::V1::ModuleLatticeDigitalSignature
     # Fills *coefficients* with values in −γ₁+1..γ₁ from
     # SHAKE256(*seed* ‖ *counter*) (one polynomial of ExpandMask, FIPS 204
     # Algorithm 34). *mask_bit_count* is log₂ γ₁: 17 or 19.
+    @[NoInline]
     def self.sample_mask(coefficients : Pointer(Int32), seed : Bytes, counter : UInt16, mask_bit_count : Int32) : Nil
       packed_bit_count = mask_bit_count + 1
       packed = Bytes.new(32 * packed_bit_count)
@@ -310,7 +330,8 @@ module Beryl::Crypto::V1::ModuleLatticeDigitalSignature
 
     # Fills *coefficients* with the challenge c: τ coefficients of ±1 and
     # the rest zero, from SHAKE256(*challenge_hash*) (SampleInBall, FIPS 204
-    # Algorithm 29). *challenge_hash* is c̃, which the signature publishes.
+    # Algorithm 29). The time it takes depends on *challenge_hash* (c̃), so
+    # it is for a c̃ that is public: the one a signature carries.
     def self.sample_challenge(coefficients : Pointer(Int32), challenge_hash : Bytes, weight : Int32) : Nil
       sponge = KeccakSponge.new(SHAKE256_RATE, KeccakSponge::EXTENDABLE_OUTPUT_DOMAIN)
       sponge.absorb(challenge_hash)
@@ -334,11 +355,125 @@ module Beryl::Crypto::V1::ModuleLatticeDigitalSignature
       end
     end
 
+    # The number of SHAKE256 output bytes `sample_challenge_in_constant_time`
+    # reads: two blocks of 136, 8 bytes of signs and 264 candidate positions.
+    CHALLENGE_STREAM_BYTESIZE = 272
+
+    # Fills *coefficients* with the same challenge c as `sample_challenge`,
+    # in a time and with a memory trace that do not depend on
+    # *challenge_hash*, and returns true; or returns false, having read
+    # all of its candidates without finishing, in which case the caller
+    # falls back on `sample_challenge`.
+    #
+    # Signing needs this form: the challenge of an attempt that the
+    # rejection checks discard is never published, and what an attacker
+    # learns about such challenges adds up to information about s₁ and s₂.
+    #
+    # Algorithm 29 reads one byte j at a time and keeps it when j ≤ i, for
+    # i from 256 − τ to 255. Here the first 264 candidate bytes are all
+    # read and all handled alike: each one scans the whole polynomial to
+    # pick up c[j] and to write ±1 at j, then the last τ coefficients to
+    # write c[i], with masks deciding whether anything changes. A candidate
+    # is dropped with probability at most 59/256, so 264 of them fail to
+    # give the τ ≤ 60 accepted ones with probability below 2⁻²⁰⁰.
+    @[NoInline]
+    def self.sample_challenge_in_constant_time(coefficients : Pointer(Int32), challenge_hash : Bytes, weight : Int32) : Bool
+      sponge = KeccakSponge.new(SHAKE256_RATE, KeccakSponge::EXTENDABLE_OUTPUT_DOMAIN)
+      sponge.absorb(challenge_hash)
+      stream = uninitialized UInt8[CHALLENGE_STREAM_BYTESIZE]
+      sponge.squeeze(stream.to_slice)
+      sponge.wipe
+      signs = 0_u64
+      8.times { |index| signs |= stream[index].to_u64 << (8 * index) }
+
+      COEFFICIENT_COUNT.times { |index| coefficients[index] = 0 }
+      first_index = COEFFICIENT_COUNT - weight
+      # i of Algorithm 29: public at the start, secret from the first
+      # candidate on.
+      current_index = first_index
+      (8...CHALLENGE_STREAM_BYTESIZE).each do |offset|
+        candidate = stream[offset].to_i32
+        # −1 while coefficients are still owed and this candidate is one
+        # Algorithm 29 keeps (j ≤ i), else 0.
+        # Both masks pass a value barrier, so the optimizer cannot turn one
+        # into a test that skips a loop.
+        is_accepted = barred(((current_index &- COEFFICIENT_COUNT) >> 31) & ((candidate &- current_index &- 1) >> 31))
+        is_distinct = barred(nonzero_mask(candidate ^ current_index))
+        sign = 1 &- 2 &* (signs & 1).to_i32!
+
+        # c[j], read by passing over every coefficient, and c[j] = ±1.
+        carried = 0
+        COEFFICIENT_COUNT.times do |position|
+          is_here = is_accepted & ~nonzero_mask(position ^ candidate)
+          value = coefficients[position]
+          carried |= value & is_here
+          coefficients[position] = value ^ ((value ^ sign) & is_here)
+        end
+        # c[i] = the old c[j], when i is not j itself.
+        (first_index...COEFFICIENT_COUNT).each do |position|
+          is_here = is_accepted & is_distinct & ~nonzero_mask(position ^ current_index)
+          value = coefficients[position]
+          coefficients[position] = value ^ ((value ^ carried) & is_here)
+        end
+
+        current_index &-= is_accepted
+        signs ^= (signs ^ (signs >> 1)) & is_accepted.to_i64!.to_u64!
+      end
+      SecretWiping.wipe(stream.to_slice)
+      # Whether all τ coefficients were placed: false once in more than
+      # 2²⁰⁰ challenges, and the same for every key.
+      Declassification.reveal(current_index == COEFFICIENT_COUNT)
+    end
+
+    # Writes into *hint* the *count* hint bits of *low* + *addend* and
+    # *high* (see `hint_bit`) and returns how many are one, without a
+    # branch on any of them.
+    @[NoInline]
+    def self.make_hint(hint : Pointer(Int32), low : Pointer(Int32), addend : Pointer(Int32), high : Pointer(Int32), count : Int32, low_order_range : Int32) : Int32
+      weight = 0
+      count.times do |index|
+        bit = hint_bit(low[index] &+ addend[index], high[index], low_order_range)
+        hint[index] = bit
+        weight &+= bit
+      end
+      weight
+    end
+
+    # Returns *mask* through a value barrier: an empty piece of inline
+    # assembly the optimizer cannot see through, so what it returns stays
+    # a mask in the compiled code.
+    @[AlwaysInline]
+    def self.barred(mask : Int32) : Int32
+      barred = mask
+      asm("" : "=r"(barred) : "0"(mask))
+      barred
+    end
+
+    # −1 when *value* is not zero, else 0.
+    @[AlwaysInline]
+    def self.nonzero_mask(value : Int32) : Int32
+      (value | (0 &- value)) >> 31
+    end
+
+    # One bit of MakeHint in the form of the reference code (`make_hint`
+    # in `rounding.c`, the method of §5.1 of the Dilithium specification
+    # that FIPS 204 §6.2 allows in place of Algorithm 39): 1 when *low* is above γ₂, or below −γ₂, or equal to −γ₂ with
+    # *high* not zero; else 0. Built from masks, since it runs on an
+    # attempt that the hint-weight check may still reject.
+    @[AlwaysInline]
+    def self.hint_bit(low : Int32, high : Int32, low_order_range : Int32) : Int32
+      is_above = (low_order_range &- low) >> 31
+      is_below = (low &+ low_order_range) >> 31
+      is_at_edge = ~nonzero_mask(low &+ low_order_range)
+      (is_above | is_below | (is_at_edge & nonzero_mask(high))) & 1
+    end
+
     # Writes 256 values of *bit_count* bits each, least significant bit
     # first, into *destination* (32 · *bit_count* bytes): for each
     # coefficient c, the value *offset* − c when *offset* is given (BitPack,
     # FIPS 204 Algorithm 17) and c itself otherwise (SimpleBitPack,
     # Algorithm 16).
+    @[NoInline]
     def self.pack(destination : Bytes, coefficients : Pointer(Int32), bit_count : Int32, offset : Int32? = nil) : Nil
       buffer = 0_u64
       buffered_bits = 0
@@ -358,12 +493,14 @@ module Beryl::Crypto::V1::ModuleLatticeDigitalSignature
 
     # Reads 256 values of *bit_count* bits each from *source* into
     # *coefficients*, as they are (SimpleBitUnpack, FIPS 204 Algorithm 18).
+    @[NoInline]
     def self.unpack(coefficients : Pointer(Int32), source : Bytes, bit_count : Int32) : Nil
       each_packed_value(source, bit_count) { |index, value| coefficients[index] = value }
     end
 
     # Reads 256 values of *bit_count* bits each from *source* and stores
     # *offset* minus each (BitUnpack, FIPS 204 Algorithm 19).
+    @[NoInline]
     def self.unpack_offset(coefficients : Pointer(Int32), source : Bytes, bit_count : Int32, offset : Int32) : Nil
       each_packed_value(source, bit_count) { |index, value| coefficients[index] = offset &- value }
     end
@@ -379,7 +516,7 @@ module Beryl::Crypto::V1::ModuleLatticeDigitalSignature
           position += 1
           buffered_bits += 8
         end
-        yield index, (buffer & mask).to_i32
+        yield index, (buffer & mask).to_i32!
         buffer >>= bit_count
         buffered_bits -= bit_count
       end

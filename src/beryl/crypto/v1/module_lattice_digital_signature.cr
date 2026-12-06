@@ -21,14 +21,26 @@ module Beryl::Crypto::V1
   # random bytes; HashML-DSA (Algorithm 4) is not provided, as RFC 9881
   # §8.3 advises and the CNSA 2.0 profile for TLS requires.
   #
-  # Nothing that touches the private key (s₁, s₂, t₀, K, the mask y and
-  # the values computed from them before a signature is accepted) branches
-  # on it or indexes memory by it. What the time of signing does show is
-  # whether an attempt is rejected and how many attempts were made, which
-  # tells about the message and the randomness and not about the key (FIPS
-  # 204 §3.4, footnote 3; the reference code has the same property). The
-  # private seed ρ″, the mask and every intermediate vector are wiped
-  # before signing returns.
+  # What signing does with secrets, checked in CI by the secret-flow probes
+  # (`spec/probes/secret_taint.cr` and `secret_flow.cr`):
+  #
+  # - s₁, s₂, t₀, K, the mask y, the commitment w and the challenge c of
+  #   an attempt are computed on without a branch or a memory index that
+  #   depends on them, the challenge included (FIPS 204 Algorithm 29 runs
+  #   in a fixed-work form), so nothing shows about an attempt that is
+  #   rejected but the fact that it was;
+  # - that fact is revealed twice an attempt, grouped as FIPS 204 Algorithm
+  #   7 groups it: once for the checks on z and r₀ together (step 23),
+  #   once for the checks on c · t₀ and the weight of the hint together
+  #   (step 28). How many attempts a signature took tells about the message
+  #   and the randomness, not about the key (FIPS 204 §3.4, footnote 3);
+  # - c̃, z and h are revealed when an attempt passes every check: they are
+  #   the signature;
+  # - key generation reveals ρ and t₁ (the public key), and which
+  #   half-bytes its sampler of s₁ and s₂ drops (Algorithm 31).
+  #
+  # The private seed ρ″, the mask, μ and every intermediate vector are
+  # wiped before signing returns.
   module ModuleLatticeDigitalSignature
     private alias Ring = PolynomialRing
 
@@ -147,7 +159,8 @@ module Beryl::Crypto::V1
         sponge.absorb(columns.to_u8)
         sponge.squeeze(expanded_seed)
         sponge.wipe
-        rho = expanded_seed[0, 32]
+        # ρ is half of the public key.
+        rho = Declassification.reveal(expanded_seed[0, 32].dup)
         secret_seed = expanded_seed[32, 64]
         signing_seed = expanded_seed[96, 32]
 
@@ -156,8 +169,9 @@ module Beryl::Crypto::V1
         columns.times { |index| Ring.sample_bounded(first_secret.to_unsafe + index * COEFFICIENT_COUNT, secret_seed, index.to_u16, parameters.eta) }
         rows.times { |index| Ring.sample_bounded(second_secret.to_unsafe + index * COEFFICIENT_COUNT, secret_seed, (columns + index).to_u16, parameters.eta) }
 
-        high_part, low_part = public_parts(parameters, rho, first_secret, second_secret)
-        verification_key = encode_verification_key(parameters, rho, high_part)
+        high_part, low_part = public_parts(parameters, expand_matrix(parameters, rho), first_secret, second_secret)
+        # ρ ‖ t₁ is the public key, handed out from here on.
+        verification_key = Declassification.reveal(encode_verification_key(parameters, rho, high_part))
         public_key_hash = Bytes.new(MESSAGE_REPRESENTATIVE_SIZE)
         hash_into(public_key_hash, verification_key)
         signing_key = encode_signing_key(parameters, rho, signing_seed, public_key_hash, first_secret, second_secret, low_part)
@@ -177,8 +191,8 @@ module Beryl::Crypto::V1
       def self.verification_key_of(parameters : ParameterSet, signing_key : Bytes) : Bytes
         decoded = decode_signing_key(parameters, signing_key)
         begin
-          high_part, low_part = public_parts(parameters, decoded.rho, decoded.first_secret, decoded.second_secret)
-          verification_key = encode_verification_key(parameters, decoded.rho, high_part)
+          high_part, low_part = public_parts(parameters, expand_matrix(parameters, decoded.rho), decoded.first_secret, decoded.second_secret)
+          verification_key = Declassification.reveal(encode_verification_key(parameters, decoded.rho, high_part))
           public_key_hash = Bytes.new(MESSAGE_REPRESENTATIVE_SIZE)
           hash_into(public_key_hash, verification_key)
 
@@ -188,7 +202,8 @@ module Beryl::Crypto::V1
           low_part.size.times { |index| difference |= low_part[index] ^ decoded.low_public_part[index] }
           MESSAGE_REPRESENTATIVE_SIZE.times { |index| difference |= (public_key_hash[index] ^ decoded.public_key_hash[index]).to_i32 }
           Ring.wipe(low_part)
-          unless difference == 0
+          # The verdict on the key is the caller's to see: it is the error.
+          unless Declassification.reveal(difference == 0)
             raise InvalidPrivateKey.new("this #{parameters.name} private key's t₀ or tr does not match its ρ, s₁ and s₂")
           end
           verification_key
@@ -278,10 +293,17 @@ module Beryl::Crypto::V1
           sponge.absorb(packed_commitment)
           sponge.squeeze(challenge_hash)
           sponge.wipe
-          Ring.sample_challenge(challenge.to_unsafe, challenge_hash, parameters.challenge_weight)
+          # c = SampleInBall(c̃), in fixed work: this attempt may be rejected,
+          # and then its challenge stays secret.
+          unless Ring.sample_challenge_in_constant_time(challenge.to_unsafe, challenge_hash, parameters.challenge_weight)
+            Ring.sample_challenge(challenge.to_unsafe, challenge_hash, parameters.challenge_weight)
+          end
           Ring.ntt(challenge.to_unsafe)
 
-          # z = y + c · s₁, rejected unless ‖z‖∞ < γ₁ − β
+          # z = y + c · s₁ and r₀ = w₀ − c · s₂. The attempt is rejected unless
+          # ‖z‖∞ < γ₁ − β and ‖r₀‖∞ < γ₂ − β: one verdict for the two checks,
+          # as in step 23 of Algorithm 7, so a rejected attempt does not show
+          # which of them it failed.
           columns.times do |index|
             target = response.to_unsafe + index * COEFFICIENT_COUNT
             COEFFICIENT_COUNT.times { |position| target[position] = 0 }
@@ -289,40 +311,35 @@ module Beryl::Crypto::V1
             Ring.inverse_ntt(target)
             COEFFICIENT_COUNT.times { |position| target[position] = Ring.reduce(target[position] &+ mask[index * COEFFICIENT_COUNT + position]) }
           end
-          next if Ring.any_at_least?(response.to_unsafe, columns * COEFFICIENT_COUNT, mask_range - beta)
-
-          # r₀ = w₀ − c · s₂, rejected unless ‖r₀‖∞ < γ₂ − β
           multiply_by_challenge(product, challenge, second_secret_ntt, rows)
           (rows * COEFFICIENT_COUNT).times { |index| commitment_low[index] = Ring.reduce(commitment_low[index] &- product[index]) }
-          next if Ring.any_at_least?(commitment_low.to_unsafe, rows * COEFFICIENT_COUNT, low_order_range - beta)
+          is_rejected = Ring.any_at_least?(response.to_unsafe, columns * COEFFICIENT_COUNT, mask_range - beta) |
+                        Ring.any_at_least?(commitment_low.to_unsafe, rows * COEFFICIENT_COUNT, low_order_range - beta)
+          next if Declassification.reveal(is_rejected)
 
-          # c · t₀, rejected unless ‖c · t₀‖∞ < γ₂
+          # h = MakeHint(−c · t₀, w − c · s₂ + c · t₀). The attempt is rejected
+          # unless ‖c · t₀‖∞ < γ₂ and h has at most ω ones: again one verdict
+          # for the two checks (step 28), and the hint is made with masks,
+          # since it is not yet known to be published.
           multiply_by_challenge(product, challenge, low_part_ntt, rows)
           Ring.reduce_all(product.to_unsafe, rows * COEFFICIENT_COUNT)
-          next if Ring.any_at_least?(product.to_unsafe, rows * COEFFICIENT_COUNT, low_order_range)
+          hint_weight = Ring.make_hint(hint.to_unsafe, commitment_low.to_unsafe, product.to_unsafe, commitment_high.to_unsafe, rows * COEFFICIENT_COUNT, low_order_range)
+          is_over_weight = ((parameters.hint_limit &- hint_weight) >> 31) != 0
+          is_rejected = Ring.any_at_least?(product.to_unsafe, rows * COEFFICIENT_COUNT, low_order_range) | is_over_weight
+          next if Declassification.reveal(is_rejected)
 
-          # h = MakeHint(−c · t₀, w − c · s₂ + c · t₀), rejected when it
-          # has more than ω ones. From here on the values are those of an
-          # accepted signature, which is public.
-          hint_weight = 0
-          (rows * COEFFICIENT_COUNT).times do |index|
-            low = commitment_low[index] &+ product[index]
-            is_hinted = low > low_order_range || low < -low_order_range || (low == -low_order_range && commitment_high[index] != 0)
-            hint[index] = is_hinted ? 1 : 0
-            hint_weight += hint[index]
-          end
-          next if hint_weight > parameters.hint_limit
-
-          signature = encode_signature(parameters, challenge_hash, response, hint)
+          # The attempt passed every check, so c̃, z and h are the signature.
+          signature = encode_signature(parameters, Declassification.reveal(challenge_hash), revealed(response), revealed(hint))
           break
         end
 
         SecretWiping.wipe(mask_seed)
         key.wipe
-        {first_secret_ntt, second_secret_ntt, low_part_ntt, mask, mask_ntt, response, commitment_high, commitment_low, product, challenge}.each do |secret|
+        {first_secret_ntt, second_secret_ntt, low_part_ntt, mask, mask_ntt, response, commitment_high, commitment_low, product, challenge, hint}.each do |secret|
           Ring.wipe(secret)
         end
         SecretWiping.wipe(packed_commitment)
+        SecretWiping.wipe(challenge_hash)
         signature
       end
 
@@ -345,8 +362,11 @@ module Beryl::Crypto::V1
             parameters.mask_bit_count + 1, parameters.mask_range)
         end
         hint = decode_hint(parameters, signature[parameters.challenge_hash_size + columns * response_bytesize, parameters.hint_limit + rows])
-        return false unless hint
-        return false if Ring.any_at_least?(response.to_unsafe, columns * COEFFICIENT_COUNT, parameters.mask_range - parameters.beta)
+        unless hint && !Ring.any_at_least?(response.to_unsafe, columns * COEFFICIENT_COUNT, parameters.mask_range - parameters.beta)
+          Ring.wipe(response)
+          Ring.wipe(hint) if hint
+          return false
+        end
 
         rho = verification_key[0, 32]
         matrix = expand_matrix(parameters, rho)
@@ -383,7 +403,12 @@ module Beryl::Crypto::V1
         sponge.absorb(mu)
         sponge.absorb(packed_commitment)
         sponge.squeeze(expected_hash)
-        is_valid = expected_hash == challenge_hash
+        sponge.wipe
+        # μ may come from a message held in confidence, so the comparison
+        # reads every byte and only its verdict is revealed.
+        difference = 0_u8
+        expected_hash.size.times { |index| difference |= expected_hash[index] ^ challenge_hash[index] }
+        is_valid = Declassification.reveal(difference == 0_u8)
 
         # FIPS 204 §3.6.3 asks verification to destroy its intermediate
         # values too, since a caller may hold the message or the signature
@@ -401,6 +426,14 @@ module Beryl::Crypto::V1
         public_key_hash
       end
 
+      # Returns *coefficients* as values that are about to be published (the
+      # z and the h of an accepted signature): the same memory, passed
+      # through `Declassification.reveal`.
+      private def self.revealed(coefficients : Slice(Int32)) : Slice(Int32)
+        published = Declassification.reveal(Bytes.new(coefficients.to_unsafe.as(UInt8*), coefficients.size * 4))
+        Slice(Int32).new(published.to_unsafe.as(Int32*), coefficients.size)
+      end
+
       private def self.shake256 : KeccakSponge
         KeccakSponge.new(Ring::SHAKE256_RATE, KeccakSponge::EXTENDABLE_OUTPUT_DOMAIN)
       end
@@ -412,7 +445,8 @@ module Beryl::Crypto::V1
       end
 
       # Â[r][s] = RejNTTPoly(ρ ‖ s ‖ r) (ExpandA, FIPS 204 Algorithm 32),
-      # row by row: entry (r, s) starts at 256 · (ℓ · r + s).
+      # row by row: entry (r, s) starts at 256 · (ℓ · r + s). *rho* is
+      # public, and the sampler takes a time that depends on it.
       private def self.expand_matrix(parameters : ParameterSet, rho : Bytes) : Slice(Int32)
         rows = parameters.row_count
         columns = parameters.column_count
@@ -459,11 +493,10 @@ module Beryl::Crypto::V1
       end
 
       # Returns (t₁, t₀) = Power2Round(NTT⁻¹(Â ∘ NTT(s₁)) + s₂), each k
-      # polynomials.
-      private def self.public_parts(parameters : ParameterSet, rho : Bytes, first_secret : Slice(Int32), second_secret : Slice(Int32)) : {Slice(Int32), Slice(Int32)}
+      # polynomials, for the expanded *matrix* Â.
+      private def self.public_parts(parameters : ParameterSet, matrix : Slice(Int32), first_secret : Slice(Int32), second_secret : Slice(Int32)) : {Slice(Int32), Slice(Int32)}
         rows = parameters.row_count
         columns = parameters.column_count
-        matrix = expand_matrix(parameters, rho)
         first_secret_ntt = first_secret.dup
         columns.times { |index| Ring.ntt(first_secret_ntt.to_unsafe + index * COEFFICIENT_COUNT) }
         high_part = Slice(Int32).new(rows * COEFFICIENT_COUNT)
@@ -541,15 +574,16 @@ module Beryl::Crypto::V1
         # A coefficient of s₁ or s₂ below −η comes from a packed value above
         # 2η, which no key that key generation wrote holds. The scan joins
         # every verdict before deciding.
-        is_out_of_range = Ring.any_at_least?(first_secret.to_unsafe, columns * COEFFICIENT_COUNT, parameters.eta + 1) ||
+        is_out_of_range = Ring.any_at_least?(first_secret.to_unsafe, columns * COEFFICIENT_COUNT, parameters.eta + 1) |
                           Ring.any_at_least?(second_secret.to_unsafe, rows * COEFFICIENT_COUNT, parameters.eta + 1)
-        if is_out_of_range
+        if Declassification.reveal(is_out_of_range)
           Ring.wipe(first_secret)
           Ring.wipe(second_secret)
           Ring.wipe(low_part)
           raise InvalidPrivateKey.new("this #{parameters.name} private key holds a coefficient of s₁ or s₂ outside −η..η")
         end
-        DecodedSigningKey.new(encoded[0, 32].dup, encoded[32, 32].dup, encoded[64, MESSAGE_REPRESENTATIVE_SIZE].dup, first_secret, second_secret, low_part)
+        # ρ is public: the verification key starts with it.
+        DecodedSigningKey.new(Declassification.reveal(encoded[0, 32].dup), encoded[32, 32].dup, encoded[64, MESSAGE_REPRESENTATIVE_SIZE].dup, first_secret, second_secret, low_part)
       end
 
       # sigEncode (FIPS 204 Algorithm 26): c̃ ‖ z ‖ the hint (HintBitPack,
@@ -664,28 +698,26 @@ module Beryl::Crypto::V1
         def verify(message : Bytes | String, signature : Bytes, context : Bytes = Bytes.empty) : Bool
           return false if context.size > Shared::LARGEST_CONTEXT_SIZE
 
-          mu = uninitialized UInt8[Shared::MESSAGE_REPRESENTATIVE_SIZE]
           header = StaticArray[0_u8, context.size.to_u8]
-          Scheme.message_representative(mu.to_slice, @key_hash, header.to_slice, context, message.to_slice)
-          Scheme.verify?(PARAMETERS, @encoded, mu.to_slice, signature)
+          verify_formatted(signature, header.to_slice, context, message.to_slice)
         end
 
-        # :nodoc:
-        #
-        # Returns whether *signature* is valid for M′ = *formatted_message*
-        # as it stands (ML-DSA.Verify_internal, FIPS 204 Algorithm 8). For
-        # test vectors.
-        def verify_internal(formatted_message : Bytes, signature : Bytes) : Bool
+        # Returns whether *signature* is valid for the M′ that
+        # *list_of_parts* add up to (ML-DSA.Verify_internal, FIPS 204
+        # Algorithm 8). Private, as FIPS 204 §6 asks of the internal
+        # functions; the test vectors reach it through `spec/support`.
+        private def verify_formatted(signature : Bytes, *list_of_parts : Bytes) : Bool
           mu = uninitialized UInt8[Shared::MESSAGE_REPRESENTATIVE_SIZE]
-          Scheme.message_representative(mu.to_slice, @key_hash, formatted_message)
-          Scheme.verify?(PARAMETERS, @encoded, mu.to_slice, signature)
+          Scheme.message_representative(mu.to_slice, @key_hash, *list_of_parts)
+          is_valid = Scheme.verify?(PARAMETERS, @encoded, mu.to_slice, signature)
+          ::Beryl::Crypto::SecretWiping.wipe(mu.to_slice)
+          is_valid
         end
 
-        # :nodoc:
-        #
         # Returns whether *signature* is valid for the 64-byte message
-        # representative *mu*, computed by the caller. For test vectors.
-        def verify_message_representative(mu : Bytes, signature : Bytes) : Bool
+        # representative *mu*, computed by the caller. Private; for test
+        # vectors.
+        private def verify_message_representative(mu : Bytes, signature : Bytes) : Bool
           return false unless mu.size == Shared::MESSAGE_REPRESENTATIVE_SIZE
 
           Scheme.verify?(PARAMETERS, @encoded, mu, signature)
@@ -767,41 +799,32 @@ module Beryl::Crypto::V1
         # Returns the `SIGNATURE_SIZE`-byte signature of *message* under the
         # context string *context* (ML-DSA.Sign, FIPS 204 Algorithm 2),
         # hedged with 32 bytes from `Random::Secure`. Raises
-        # `MessageTooLong` when *context* is longer than 255 bytes.
+        # `ContextTooLong` when *context* is longer than 255 bytes.
         def sign(message : Bytes | String, context : Bytes = Bytes.empty) : Bytes
           randomness = uninitialized UInt8[32]
           Random::Secure.random_bytes(randomness.to_slice)
-          signature = sign(message, context, randomness.to_slice)
+          signature = sign_with_randomness(message, context, randomness.to_slice)
           SecretWiping.wipe(randomness.to_slice)
           signature
         end
 
-        # :nodoc:
-        #
         # Returns the signature of *message* with the 32 bytes *randomness*
-        # in place of fresh ones: zeros give the deterministic variant. For
-        # test vectors.
-        def sign(message : Bytes | String, context : Bytes, randomness : Bytes) : Bytes
+        # in place of fresh ones: zeros give the deterministic variant.
+        # Private, like the two methods after it: FIPS 204 §6 asks that the
+        # internal functions stay out of an application's reach, and one
+        # that took M′ as it stands could sign in the format of HashML-DSA.
+        # The test vectors reach them through `spec/support`.
+        private def sign_with_randomness(message : Bytes | String, context : Bytes, randomness : Bytes) : Bytes
           if context.size > Shared::LARGEST_CONTEXT_SIZE
-            raise MessageTooLong.new("an ML-DSA context string is at most #{Shared::LARGEST_CONTEXT_SIZE} bytes, not #{context.size}")
+            raise ContextTooLong.new("an ML-DSA context string is at most #{Shared::LARGEST_CONTEXT_SIZE} bytes, not #{context.size}")
           end
           header = StaticArray[0_u8, context.size.to_u8]
           sign_formatted(randomness, header.to_slice, context, message.to_slice)
         end
 
-        # :nodoc:
-        #
-        # Returns the signature of M′ = *formatted_message* as it stands
-        # (ML-DSA.Sign_internal, FIPS 204 Algorithm 7). For test vectors.
-        def sign_internal(formatted_message : Bytes, randomness : Bytes) : Bytes
-          sign_formatted(randomness, formatted_message)
-        end
-
-        # :nodoc:
-        #
         # Returns the signature of the 64-byte message representative *mu*,
-        # computed by the caller. For test vectors.
-        def sign_message_representative(mu : Bytes, randomness : Bytes) : Bytes
+        # computed by the caller. Private; for test vectors.
+        private def sign_message_representative(mu : Bytes, randomness : Bytes) : Bytes
           unless mu.size == Shared::MESSAGE_REPRESENTATIVE_SIZE && randomness.size == SEED_SIZE
             raise KeySizeMismatch.new("μ is #{Shared::MESSAGE_REPRESENTATIVE_SIZE} bytes and rnd #{SEED_SIZE}, not #{mu.size} and #{randomness.size}")
           end
@@ -809,6 +832,8 @@ module Beryl::Crypto::V1
           DataIndependentTiming.run { Scheme.sign(PARAMETERS, @expanded, mu, randomness) }
         end
 
+        # Returns the signature of the M′ that *list_of_parts* add up to
+        # (ML-DSA.Sign_internal, FIPS 204 Algorithm 7). Private.
         private def sign_formatted(randomness : Bytes, *list_of_parts : Bytes) : Bytes
           unless randomness.size == SEED_SIZE
             raise KeySizeMismatch.new("ML-DSA signing randomness is #{SEED_SIZE} bytes, not #{randomness.size}")
@@ -817,7 +842,9 @@ module Beryl::Crypto::V1
           DataIndependentTiming.run do
             mu = uninitialized UInt8[Shared::MESSAGE_REPRESENTATIVE_SIZE]
             Scheme.message_representative(mu.to_slice, Scheme.public_key_hash_of(@expanded), *list_of_parts)
-            Scheme.sign(PARAMETERS, @expanded, mu.to_slice, randomness)
+            signature = Scheme.sign(PARAMETERS, @expanded, mu.to_slice, randomness)
+            SecretWiping.wipe(mu.to_slice)
+            signature
           end
         end
 

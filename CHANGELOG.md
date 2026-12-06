@@ -6,7 +6,11 @@
   key generation from a seed, hedged signing with a context string, and
   verification, written in Crystal on the design of the pq-crystals
   reference code. Every pure ML-DSA case of NIST ACVP (480) and of
-  Wycheproof's verification and seeded-signing files (918) passes. Not yet
+  Wycheproof's verification and seeded-signing files (918) passes. Signing
+  keeps the challenge of a rejected attempt secret (a fixed-work
+  SampleInBall), and the Valgrind and LLVM IR secret-flow probes cover key
+  generation, signing and verification. A context longer than 255 bytes
+  raises the new `Beryl::Crypto::ContextTooLong`. Not yet
   used by TLS or by certificate verification
   ([docs/crypto/module-lattice-signatures.md](docs/crypto/module-lattice-signatures.md)).
 

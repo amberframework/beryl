@@ -1,4 +1,5 @@
 require "../../spec_helper"
+require "../../support/module_lattice_digital_signature_vectors"
 
 # NIST ACVP ML-DSA vector sets (usnistgov/ACVP-Server, FIPS 204), for
 # ML-DSA-44, ML-DSA-65 and ML-DSA-87: every keyGen case, and every sigGen
@@ -68,11 +69,11 @@ end
             key = {{ dsa }}::SigningKey.new(test.signing_key.hexbytes)
             randomness = test_group.deterministic? ? ZERO_RANDOMNESS : test.randomness.hexbytes
             signature = if test_group.signature_interface == "external"
-                          key.sign(test.message.hexbytes, test.context.hexbytes, randomness)
+                          key.sign_with_randomness_for_vectors(test.message.hexbytes, test.context.hexbytes, randomness)
                         elsif test_group.external_mu?
-                          key.sign_message_representative(test.message_representative.hexbytes, randomness)
+                          key.sign_message_representative_for_vectors(test.message_representative.hexbytes, randomness)
                         else
-                          key.sign_internal(test.message.hexbytes, randomness)
+                          key.sign_formatted_message_for_vectors(test.message.hexbytes, randomness)
                         end
             signature.hexstring.should eq(expected.signature.downcase)
           end
@@ -97,9 +98,9 @@ end
             is_valid = if test_group.signature_interface == "external"
                          key.verify(test.message.hexbytes, signature, test.context.hexbytes)
                        elsif test_group.external_mu?
-                         key.verify_message_representative(test.message_representative.hexbytes, signature)
+                         key.verify_message_representative_for_vectors(test.message_representative.hexbytes, signature)
                        else
-                         key.verify_internal(test.message.hexbytes, signature)
+                         key.verify_formatted_message_for_vectors(test.message.hexbytes, signature)
                        end
             is_valid.should eq(expected.test_passed)
           end

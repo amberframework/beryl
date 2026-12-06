@@ -1,4 +1,5 @@
 require "../../../spec_helper"
+require "../../../support/module_lattice_digital_signature_vectors"
 
 private alias Ring = Beryl::Crypto::V1::ModuleLatticeDigitalSignature::PolynomialRing
 
@@ -75,6 +76,34 @@ describe Beryl::Crypto::V1::ModuleLatticeDigitalSignature::PolynomialRing do
       challenge.count(&.zero?).should eq(256 - weight)
     end
   end
+
+  it "samples the same challenge in fixed work as FIPS 204 Algorithm 29 does" do
+    generator = Random.new(204)
+    {39 => 32, 49 => 48, 60 => 64}.each do |weight, challenge_hash_size|
+      500.times do
+        challenge_hash = generator.random_bytes(challenge_hash_size)
+        expected = Slice(Int32).new(256, 7)
+        sampled = Slice(Int32).new(256, 7)
+        Ring.sample_challenge(expected.to_unsafe, challenge_hash, weight)
+        Ring.sample_challenge_in_constant_time(sampled.to_unsafe, challenge_hash, weight).should be_true
+        sampled.should eq(expected)
+        sampled.count { |coefficient| coefficient != 0 }.should eq(weight)
+      end
+    end
+  end
+
+  it "computes the hint bit with masks as the reference code computes it with comparisons" do
+    {(Ring::Q - 1) // 88, (Ring::Q - 1) // 32}.each do |low_order_range|
+      list_of_low_parts = [-2 * low_order_range, -low_order_range - 1, -low_order_range, -low_order_range + 1, -1, 0, 1,
+                           low_order_range - 1, low_order_range, low_order_range + 1, 2 * low_order_range]
+      list_of_low_parts.each do |low|
+        {0, 1, 15, 43}.each do |high|
+          expected = low > low_order_range || low < -low_order_range || (low == -low_order_range && high != 0) ? 1 : 0
+          Ring.hint_bit(low, high, low_order_range).should eq(expected)
+        end
+      end
+    end
+  end
 end
 
 {% for size, sizes in {44 => {1312, 2560, 2420}, 65 => {1952, 4032, 3309}, 87 => {2592, 4896, 4627}} %}
@@ -130,15 +159,15 @@ end
       key.verification_key.verify("message", signature + Bytes[0]).should be_false
       key.verification_key.verify("message", Bytes.empty).should be_false
       key.verification_key.verify("message", signature, Bytes.new(256)).should be_false
-      expect_raises(Beryl::Crypto::MessageTooLong) { key.sign("message", Bytes.new(256)) }
+      expect_raises(Beryl::Crypto::ContextTooLong) { key.sign("message", Bytes.new(256)) }
       key.verification_key.verify("message", key.sign("message", Bytes.new(255)), Bytes.new(255)).should be_true
     end
 
     it "signs differently each time (hedged) and the same with the same randomness" do
       key = {{ dsa }}::SigningKey.generate
       key.sign("message").should_not eq(key.sign("message"))
-      key.sign("message", Bytes.empty, Bytes.new(32)).should eq(key.sign("message", Bytes.empty, Bytes.new(32)))
-      expect_raises(Beryl::Crypto::KeySizeMismatch) { key.sign("message", Bytes.empty, Bytes.new(31)) }
+      key.sign_with_randomness_for_vectors("message", Bytes.empty, Bytes.new(32)).should eq(key.sign_with_randomness_for_vectors("message", Bytes.empty, Bytes.new(32)))
+      expect_raises(Beryl::Crypto::KeySizeMismatch) { key.sign_with_randomness_for_vectors("message", Bytes.empty, Bytes.new(31)) }
     end
 
     it "keeps the seed of a generated key, and none for a key read from its expanded form" do

@@ -23,6 +23,11 @@ module Beryl::Crypto
   class MessageTooLong < Error
   end
 
+  # Raised when the context string handed to an ML-DSA signing key is longer
+  # than the 255 bytes FIPS 204 allows.
+  class ContextTooLong < Error
+  end
+
   # Raised when the buffer handed to `Digest#final` is a different size than
   # the digest or the authentication tag being written.
   class OutputSizeMismatch < Error
