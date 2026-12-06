@@ -8,8 +8,9 @@
 # `scripts/check_secret_flow.rb` follows them through the optimized LLVM IR
 # and reports any branch, table index or division that depends on one.
 # `leaky_comparison`, `leaky_comparison_of_round_keys`,
-# `leaky_table_selection`, `leaky_limb_lookup`, `leaky_flags_clobber` and
-# `leaky_coefficient_scan` are the faults the check exists to catch and must be reported.
+# `leaky_table_selection`, `leaky_limb_lookup`, `leaky_flags_clobber`,
+# `leaky_coefficient_scan`, `leaky_coefficient_lookup` and
+# `leaky_coefficient_division` are the faults the check exists to catch and must be reported.
 require "../../src/beryl/crypto"
 require "../support/wycheproof"
 
@@ -207,6 +208,7 @@ module SecretFlowProbe
   end
 
   alias MLKEM768 = Beryl::Crypto::V1::MLKEM768
+  alias MLKEM1024 = Beryl::Crypto::V1::MLKEM1024
 
   @[NoInline]
   def self.sha3_256_digest(message : Bytes) : Bytes
@@ -242,6 +244,23 @@ module SecretFlowProbe
 
   @[NoInline]
   def self.mlkem_decapsulation(decapsulation_key : MLKEM768::DecapsulationKey, ciphertext : Bytes) : Bytes
+    decapsulation_key.decapsulate(ciphertext)
+  end
+
+  # ML-KEM-1024, the same three operations: the compiler emits its own
+  # code for this parameter set (k = 4, d_u = 11, d_v = 5).
+  @[NoInline]
+  def self.mlkem1024_key_generation(d : Bytes, z : Bytes) : MLKEM1024::DecapsulationKey
+    MLKEM1024::DecapsulationKey.from_seed(d, z)
+  end
+
+  @[NoInline]
+  def self.mlkem1024_encapsulation(encapsulation_key : MLKEM1024::EncapsulationKey, message : Bytes) : MLKEM1024::Encapsulation
+    encapsulation_key.encapsulate(message)
+  end
+
+  @[NoInline]
+  def self.mlkem1024_decapsulation(decapsulation_key : MLKEM1024::DecapsulationKey, ciphertext : Bytes) : Bytes
     decapsulation_key.decapsulate(ciphertext)
   end
 
@@ -317,6 +336,25 @@ module SecretFlowProbe
       return true if coefficient > 1
     end
     false
+  end
+
+  # Reads a table at an index taken from a coefficient of an ML-DSA private
+  # key: the fault a table-driven reduction or sampler would have.
+  @[NoInline]
+  def self.leaky_coefficient_lookup(packed_polynomial : Bytes, table : Slice(Int32)) : Int32
+    coefficients = Slice(Int32).new(256)
+    Beryl::Crypto::V1::ModuleLatticeDigitalSignature::PolynomialRing.unpack_offset(coefficients.to_unsafe, packed_polynomial, 3, 2)
+    table.to_unsafe[(coefficients[0] &+ 2) & 7]
+  end
+
+  # Divides by a coefficient of an ML-DSA private key: the fault a
+  # reduction written with `%` would have, since a division instruction
+  # takes a time that depends on its operands.
+  @[NoInline]
+  def self.leaky_coefficient_division(packed_polynomial : Bytes, dividend : UInt32) : UInt32
+    coefficients = Slice(Int32).new(256)
+    Beryl::Crypto::V1::ModuleLatticeDigitalSignature::PolynomialRing.unpack_offset(coefficients.to_unsafe, packed_polynomial, 3, 2)
+    dividend // ((coefficients[0] &+ 3).to_u32! | 1_u32)
   end
 
   # Compares with an early exit: the textbook timing leak.
@@ -413,7 +451,7 @@ rsa_ciphertext = rsa_test.ciphertext.hexbytes
 is_verified &= SecretFlowProbe.rsa_oaep_decryption(rsa_private_key, rsa_ciphertext) == rsa_test.message.hexbytes
 is_verified &= SecretFlowProbe.rsa_oaep_decryption_with_label(rsa_private_key, rsa_ciphertext, key).nil?
 
-# SHA-3, SHAKE and ML-KEM-768.
+# SHA-3, SHAKE, ML-KEM-768 and ML-KEM-1024.
 is_verified &= SecretFlowProbe.sha3_256_digest(plaintext).size == 32
 is_verified &= SecretFlowProbe.sha3_512_digest(plaintext).size == 64
 is_verified &= SecretFlowProbe.shake128_output(plaintext).size == 300
@@ -421,6 +459,9 @@ is_verified &= SecretFlowProbe.shake256_output(plaintext).size == 300
 mlkem_key = SecretFlowProbe.mlkem_key_generation(key, tag)
 mlkem_encapsulation = SecretFlowProbe.mlkem_encapsulation(mlkem_key.encapsulation_key, key)
 is_verified &= SecretFlowProbe.mlkem_decapsulation(mlkem_key, mlkem_encapsulation.ciphertext) == mlkem_encapsulation.shared_secret
+mlkem1024_key = SecretFlowProbe.mlkem1024_key_generation(key, tag)
+mlkem1024_encapsulation = SecretFlowProbe.mlkem1024_encapsulation(mlkem1024_key.encapsulation_key, key)
+is_verified &= SecretFlowProbe.mlkem1024_decapsulation(mlkem1024_key, mlkem1024_encapsulation.ciphertext) == mlkem1024_encapsulation.shared_secret
 
 # ML-DSA-87: key generation, reading the expanded form back, signing.
 mldsa_key = SecretFlowProbe.mldsa_key_generation(key)
@@ -429,6 +470,8 @@ is_verified &= SecretFlowProbe.mldsa_signing(mldsa_key, plaintext).size == Secre
 is_verified &= SecretFlowProbe.mldsa_signing(mldsa_key_read_back, plaintext).size == SecretFlowProbe::MLDSA87::SIGNATURE_SIZE
 # s₁ of an ML-DSA-87 private key starts after ρ, K and tr; a polynomial of it is 96 bytes.
 is_verified &= SecretFlowProbe.leaky_coefficient_scan(mldsa_key.to_slice[128, 96])
+is_verified &= SecretFlowProbe.leaky_coefficient_lookup(mldsa_key.to_slice[128, 96], Slice(Int32).new(8) { |index| index + 1 }) > 0
+is_verified &= SecretFlowProbe.leaky_coefficient_division(mldsa_key.to_slice[128, 96], key[0].to_u32 + 1000_u32) > 0_u32
 
 list_of_digests = [
   Beryl::Crypto::Compatibility::MD5.digest(key), Beryl::Crypto::Compatibility::SHA1.digest(key),

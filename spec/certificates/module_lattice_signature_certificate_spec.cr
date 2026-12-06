@@ -23,6 +23,12 @@ private module Rfc9881Examples
     list_of_blocks.select { |block| block.label == label }.map(&.bytes)
   end
 
+  # The signature algorithm id-ml-dsa-NN, by the last arc of its identifier.
+  def self.signature_algorithm(last_arc : String) : Certificates::SignatureAlgorithm
+    encoded = DerWriter.sequence(DerWriter.object_identifier("2.16.840.1.101.3.4.3.#{last_arc}"))
+    Certificates::SignatureAlgorithm.read(Beryl::Encoding::DER::Reader.new(encoded))
+  end
+
   def self.pem(label : String, bytes : Bytes) : String
     Beryl::Encoding::PEM.encode(bytes, label: label)
   end
@@ -150,6 +156,58 @@ describe "ML-DSA in certificates (RFC 9881)" do
       info = Certificates::SubjectPublicKeyInfo.from_der(TestCertificateAuthority.ml_dsa_public_key_info("2.16.840.1.101.3.4.3.18", key))
       info.verification_key.should be_nil
       info.unusable_key_reason.to_s.should contain("1952")
+    end
+
+    it "refuses an ML-DSA public key of every length but its parameter set's own" do
+      {"2.16.840.1.101.3.4.3.17" => 1312, "2.16.840.1.101.3.4.3.18" => 1952, "2.16.840.1.101.3.4.3.19" => 2592}.each do |identifier, key_bytesize|
+        {0, 1, 32, key_bytesize - 1, key_bytesize + 1, 1312, 1952, 2592, 2 * key_bytesize}.each do |bytesize|
+          next if bytesize == key_bytesize
+          info = Certificates::SubjectPublicKeyInfo.from_der(TestCertificateAuthority.ml_dsa_public_key_info(identifier, Random::Secure.random_bytes(bytesize)))
+          info.verification_key.should be_nil
+          info.unusable_key_reason.to_s.should contain(key_bytesize.to_s)
+        end
+        info = Certificates::SubjectPublicKeyInfo.from_der(TestCertificateAuthority.ml_dsa_public_key_info(identifier, Random::Secure.random_bytes(key_bytesize)))
+        info.verification_key.should_not be_nil
+      end
+    end
+
+    it "refuses an ML-DSA public key whose BIT STRING has unused bits" do
+      key = V1::MLDSA87::SigningKey.generate.verification_key.to_slice
+      with_unused_bits = DerWriter.sequence(DerWriter.sequence(DerWriter.object_identifier("2.16.840.1.101.3.4.3.19")), DerWriter.element(0x03_u8, Bytes[4] + key))
+      info = begin
+        Certificates::SubjectPublicKeyInfo.from_der(with_unused_bits)
+      rescue Beryl::Error
+        nil
+      end
+      info.try(&.verification_key).should be_nil
+    end
+
+    it "does not verify a certificate signature of any length but its parameter set's own, under any parameter set but the key's" do
+      message = Random::Secure.random_bytes(300)
+      {% for set in [44, 65, 87] %}
+        begin
+          signing_key = V1::MLDSA{{ set }}::SigningKey.generate
+          key = signing_key.verification_key
+          signature = signing_key.sign(message)
+          algorithm = Rfc9881Examples.signature_algorithm({{ {44 => "17", 65 => "18", 87 => "19"}[set] }})
+          algorithm.verify(key, message, signature).should be_true
+          size = V1::MLDSA{{ set }}::SIGNATURE_SIZE
+          {0, 1, size - 1, size + 1, 2420, 3309, 4627, 2 * size}.each do |bytesize|
+            next if bytesize == size
+            candidate = Bytes.new(bytesize)
+            signature[0, {bytesize, size}.min].copy_to(candidate)
+            algorithm.verify(key, message, candidate).should be_false
+          end
+          {% for other in [44, 65, 87] %}
+            {% if other != set %}
+              Rfc9881Examples.signature_algorithm({{ {44 => "17", 65 => "18", 87 => "19"}[other] }}).verify(key, message, signature).should be_false
+            {% end %}
+          {% end %}
+          # A signature made with a context string is not a certificate
+          # signature (RFC 9881 §3: the context is empty).
+          algorithm.verify(key, message, signing_key.sign(message, "tls".to_slice)).should be_false
+        end
+      {% end %}
     end
 
     it "does not verify with a signature algorithm that carries parameters" do

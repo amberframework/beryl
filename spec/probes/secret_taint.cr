@@ -298,32 +298,34 @@ keep(result_storage, p256_key.sign(secret_bytes(100), format: Beryl::Crypto::V1:
   keep(result_storage, Beryl::Crypto::V1::SHAKE256.new.update(secret_bytes(bytesize)).squeeze(200))
 end
 
-# ML-KEM-768: key generation from secret seeds d and z, encapsulation of a
+# ML-KEM-768 and ML-KEM-1024: key generation from secret seeds d and z, encapsulation of a
 # secret message, and decapsulation under a key whose secret parts (ŝ and z)
 # are secret. The seed ρ and the encapsulation key are public by design and
 # pass through Declassification.reveal; a ciphertext is public, so the one
 # decapsulated is made defined first. Decapsulation runs on a valid
 # ciphertext and on one with a bit flipped (implicit rejection).
-alias MLKEM768 = Beryl::Crypto::V1::MLKEM768
-mlkem_key = MLKEM768::DecapsulationKey.from_seed(secret_bytes(32), secret_bytes(32))
-keep(result_storage, mlkem_key.to_slice[0, 64])
-mlkem_encapsulation = mlkem_key.encapsulation_key.encapsulate(secret_bytes(32))
-keep(result_storage, mlkem_encapsulation.shared_secret)
-public_ciphertext = mlkem_encapsulation.ciphertext.dup
-memcheck_request(MEMCHECK_MAKE_MEM_DEFINED, public_ciphertext.to_unsafe.as(Void*), public_ciphertext.size)
-keep(result_storage, mlkem_key.decapsulate(public_ciphertext))
-altered_ciphertext = public_ciphertext.dup
-altered_ciphertext[100] ^= 0x04_u8
-keep(result_storage, mlkem_key.decapsulate(altered_ciphertext))
+{% for kem in [Beryl::Crypto::V1::MLKEM768, Beryl::Crypto::V1::MLKEM1024] %}
+  mlkem_key = {{ kem }}::DecapsulationKey.from_seed(secret_bytes(32), secret_bytes(32))
+  keep(result_storage, mlkem_key.to_slice[0, 64])
+  mlkem_encapsulation = mlkem_key.encapsulation_key.encapsulate(secret_bytes(32))
+  keep(result_storage, mlkem_encapsulation.shared_secret)
+  public_ciphertext = mlkem_encapsulation.ciphertext.dup
+  memcheck_request(MEMCHECK_MAKE_MEM_DEFINED, public_ciphertext.to_unsafe.as(Void*), public_ciphertext.size)
+  keep(result_storage, mlkem_key.decapsulate(public_ciphertext))
+  altered_ciphertext = public_ciphertext.dup
+  altered_ciphertext[100] ^= 0x04_u8
+  keep(result_storage, mlkem_key.decapsulate(altered_ciphertext))
 
-# The 2,400-byte form read back with ŝ and z secret, ek and H(ek) public.
-expanded_key = mlkem_key.to_slice
-memcheck_request(MEMCHECK_MAKE_MEM_DEFINED, expanded_key.to_unsafe.as(Void*), expanded_key.size)
-memcheck_request(MEMCHECK_MAKE_MEM_UNDEFINED, expanded_key.to_unsafe.as(Void*), 1152)
-memcheck_request(MEMCHECK_MAKE_MEM_UNDEFINED, (expanded_key.to_unsafe + 2368).as(Void*), 32)
-read_key = MLKEM768::DecapsulationKey.new(expanded_key)
-keep(result_storage, read_key.decapsulate(public_ciphertext))
-keep(result_storage, read_key.decapsulate(altered_ciphertext))
+  # The expanded form read back with ŝ (its first 384k bytes) and z (its
+  # last 32) secret, ek and H(ek) public.
+  expanded_key = mlkem_key.to_slice
+  memcheck_request(MEMCHECK_MAKE_MEM_DEFINED, expanded_key.to_unsafe.as(Void*), expanded_key.size)
+  memcheck_request(MEMCHECK_MAKE_MEM_UNDEFINED, expanded_key.to_unsafe.as(Void*), 384 * {{ kem }}::VECTOR_LENGTH)
+  memcheck_request(MEMCHECK_MAKE_MEM_UNDEFINED, (expanded_key.to_unsafe + {{ kem }}::DECAPSULATION_KEY_SIZE - 32).as(Void*), 32)
+  read_key = {{ kem }}::DecapsulationKey.new(expanded_key)
+  keep(result_storage, read_key.decapsulate(public_ciphertext))
+  keep(result_storage, read_key.decapsulate(altered_ciphertext))
+{% end %}
 
 # ML-DSA-44, ML-DSA-65 and ML-DSA-87: key generation from a secret seed ξ,
 # hedged signing of a secret message, reading the expanded private key

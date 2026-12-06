@@ -16,6 +16,12 @@
   run in both roles ([docs/tls.md](docs/tls.md#ml-dsa-signatures-opt-in),
   [docs/certificates.md](docs/certificates.md#ml-dsa-rfc-9881)).
 
+- Checks: the timing-leak measurement, the Valgrind and LLVM IR secret-flow
+  probes and the differential against OpenSSL 4.1.0 now run on ML-KEM-1024
+  as well as ML-KEM-768, and a timing-leak measurement covers the arithmetic
+  of one ML-DSA-87 signing attempt. A TLS spec alters an ML-KEM-1024
+  ciphertext in flight and checks the client ends with `bad_record_mac`.
+
 - ML-DSA (FIPS 204), `Beryl::Crypto::V1::MLDSA44`, `MLDSA65` and `MLDSA87`:
   key generation from a seed, hedged signing with a context string, and
   verification, written in Crystal on the design of the pq-crystals

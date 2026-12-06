@@ -66,6 +66,43 @@ private def alert_of(&) : TLS::AlertDescription
   error.alert_description
 end
 
+# Writes through to *io*, flipping the first byte of the ML-KEM-1024
+# ciphertext in the server's key share as it passes.
+private class CiphertextAlteringIO < IO
+  # The key_share entry's start: group 0x0202, then its length, 1,568.
+  SHARE_HEADER = Bytes[0x02, 0x02, 0x06, 0x20]
+
+  @has_altered = false
+
+  def initialize(@io : IO)
+  end
+
+  def read(slice : Bytes) : Int32
+    @io.read(slice)
+  end
+
+  def write(slice : Bytes) : Nil
+    unless @has_altered
+      (0..slice.size - SHARE_HEADER.size - 1).each do |offset|
+        next unless slice[offset, SHARE_HEADER.size] == SHARE_HEADER
+        slice = slice.dup
+        slice[offset + SHARE_HEADER.size] ^= 1
+        @has_altered = true
+        break
+      end
+    end
+    @io.write(slice)
+  end
+
+  def flush : Nil
+    @io.flush
+  end
+
+  def close : Nil
+    @io.close
+  end
+end
+
 describe "Beryl::TLS MLKEM1024" do
   context "the group" do
     it "has codepoint 0x0202, is supported and post-quantum" do
@@ -135,7 +172,23 @@ describe "Beryl::TLS MLKEM1024" do
     it "fails with handshake_failure when the server lists MLKEM1024 alone and the client does not offer it" do
       server_context = TlsHarness.server_context
       server_context.list_of_groups = [PURE]
-      expect_raises(Exception) { negotiate(server_context, TlsHarness.client_context) }
+      client_io, server_io = UNIXSocket.pair
+      server_error = Channel(Exception?).new(1)
+      spawn do
+        TLS::Socket::Server.new(server_io, server_context, sync_close: true)
+        server_error.send(nil)
+      rescue error
+        server_io.close
+        server_error.send(error)
+      end
+      client_error = expect_raises(TLS::Error) do
+        TLS::Socket::Client.new(client_io, TlsHarness.client_context, sync_close: true, hostname: "localhost")
+      end
+      client_io.close
+      # The server sends the alert and the client reports the one it received.
+      error = server_error.receive.should be_a(TLS::Error)
+      error.alert_description.should eq(TLS::AlertDescription::HandshakeFailure)
+      client_error.alert_description.should eq(TLS::AlertDescription::HandshakeFailure)
     end
   end
 
@@ -186,6 +239,26 @@ describe "Beryl::TLS MLKEM1024" do
       altered = response.server_key_exchange.dup
       altered[700] ^= 1_u8
       client.shared_secret(altered).should_not eq(response.shared_secret)
+    end
+
+    it "cannot open the server's first encrypted record after a ciphertext altered in flight (bad_record_mac)" do
+      server_context = TlsHarness.server_context
+      server_context.list_of_groups = [PURE]
+      client_io, server_io = UNIXSocket.pair
+      server_done = Channel(Exception?).new(1)
+      spawn do
+        TLS::Socket::Server.new(CiphertextAlteringIO.new(server_io), server_context, sync_close: true)
+        server_done.send(nil)
+      rescue error
+        server_io.close
+        server_done.send(error)
+      end
+      error = expect_raises(TLS::Error) do
+        TLS::Socket::Client.new(client_io, mlkem1024_client_context, sync_close: true, hostname: "localhost")
+      end
+      error.alert_description.should eq(TLS::AlertDescription::BadRecordMac)
+      client_io.close
+      server_done.receive.should be_a(Exception)
     end
 
     it "zeroes the ML-KEM secret vector and implicit-rejection seed when wiped" do

@@ -118,7 +118,8 @@ SKIPPED_FUNCTION = /Exception::new|raise</.freeze
 EXPECTED_LEAK = /SecretFlowProbe::leaky_/.freeze
 LIST_OF_EXPECTED_LEAKS = [/SecretFlowProbe::leaky_comparison</, /SecretFlowProbe::leaky_comparison_of_round_keys</,
                           /SecretFlowProbe::leaky_limb_lookup</, /SecretFlowProbe::leaky_table_selection</,
-                          /SecretFlowProbe::leaky_flags_clobber</, /SecretFlowProbe::leaky_coefficient_scan</].freeze
+                          /SecretFlowProbe::leaky_flags_clobber</, /SecretFlowProbe::leaky_coefficient_scan</,
+                          /SecretFlowProbe::leaky_coefficient_lookup</, /SecretFlowProbe::leaky_coefficient_division</].freeze
 COMPRESSION_FUNCTION = /#compress(?:_with_portable_code)?</.freeze
 
 # Instructions allowed in assembly: none of them takes a time that depends on

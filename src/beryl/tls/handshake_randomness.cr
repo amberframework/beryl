@@ -249,7 +249,8 @@ module Beryl::TLS
     # `illegal_parameter` when its length is not that of ML-KEM-1024
     # (draft-ietf-tls-mlkem §4.2). A ciphertext of the right length always
     # decapsulates: one that was altered gives a secret the server does not
-    # hold (implicit rejection), and the handshake then fails at Finished.
+    # hold (implicit rejection), so the client cannot open the server's
+    # first encrypted record and the handshake ends with `bad_record_mac`.
     def shared_secret(peer_key_exchange : Bytes) : Bytes
       unless peer_key_exchange.size == SERVER_KEY_EXCHANGE_BYTESIZE
         raise Error.new("an MLKEM1024 server share of #{peer_key_exchange.size} bytes", AlertDescription::IllegalParameter)

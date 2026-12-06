@@ -100,6 +100,30 @@ describe "Beryl::TLS ML-DSA" do
       end
     end
 
+    it "verifies CertificateVerify in pure ML-DSA with an empty context string alone, and no signature of another length" do
+      content = Random::Secure.random_bytes(130)
+      {% for set in [44, 65, 87] %}
+        begin
+          signing_key = V1::MLDSA{{ set }}::SigningKey.generate
+          key = signing_key.verification_key
+          scheme = TLS::SignatureScheme::MlDsa{{ set }}
+          TLS::CertificateVerifier.verify_with_key(key, scheme, content, signing_key.sign(content)).should be_true
+          # A context string, as an application protocol of its own would
+          # use, makes another signature (draft-ietf-tls-mldsa: the context
+          # is empty).
+          TLS::CertificateVerifier.verify_with_key(key, scheme, content, signing_key.sign(content, "TLS 1.3, server CertificateVerify".to_slice)).should be_false
+          size = V1::MLDSA{{ set }}::SIGNATURE_SIZE
+          signature = signing_key.sign(content)
+          {0, 1, size - 1, size + 1, 2420, 3309, 4627, 2 * size}.each do |bytesize|
+            next if bytesize == size
+            candidate = Bytes.new(bytesize)
+            signature[0, {bytesize, size}.min].copy_to(candidate)
+            TLS::CertificateVerifier.verify_with_key(key, scheme, content, candidate).should be_false
+          end
+        end
+      {% end %}
+    end
+
     it "does not verify one parameter set's scheme under another's key, nor a classical scheme under an ML-DSA key" do
       certified_key = TestCertificateAuthority::Authority.new.issue(KeyKind::MlDsa87)
       content = Random::Secure.random_bytes(130)

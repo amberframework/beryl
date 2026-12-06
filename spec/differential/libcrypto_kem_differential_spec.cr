@@ -1,17 +1,17 @@
 require "./libcrypto_differential_spec"
 
-# Differential test of Beryl's SHA-3, SHAKE and ML-KEM-768 against
-# libcrypto (OpenSSL 4.1.0).
+# Differential test of Beryl's SHA-3, SHAKE, ML-KEM-768 and ML-KEM-1024
+# against libcrypto (OpenSSL 4.1.0).
 #
 #     crystal-alpha spec --release --tag differential spec/differential/libcrypto_kem_differential_spec.cr -e "kem "
 #
 # The names are `kem SHA3-256`, `kem SHA3-512`, `kem SHAKE128`,
-# `kem SHAKE256` and `kem ML-KEM-768`. Each case draws its inputs from a
-# generator seeded by the run seed and the case number, so a failing case
-# replays alone (see `LibcryptoDifferential`). Without
+# `kem SHAKE256`, `kem ML-KEM-768` and `kem ML-KEM-1024`. Each case draws
+# its inputs from a generator seeded by the run seed and the case number, so
+# a failing case replays alone (see `LibcryptoDifferential`). Without
 # BERYL_DIFFERENTIAL_CASE_COUNT every name runs 100,000 cases.
 #
-# An ML-KEM-768 case draws d, z and two messages, then checks that
+# An ML-KEM case draws d, z and two messages, then checks that
 #   - both libraries derive byte-identical keys from (d, z);
 #   - libcrypto, encapsulating to Beryl's encapsulation key with the first
 #     message as its `ikme`, gives the ciphertext and secret Beryl's
@@ -50,9 +50,10 @@ module LibcryptoKemDifferential
   LARGEST_MESSAGE       =  16_384
   LARGEST_XOF_OUTPUT    =   2_000
   LARGEST_SQUEEZE_COUNT =       6
-  ALGORITHM_NAME        = "ML-KEM-768"
 
-  private alias MLKEM768 = Beryl::Crypto::V1::MLKEM768
+  # The buffers handed to libcrypto are sized for the larger parameter set;
+  # libcrypto reports how much of each it wrote.
+  private alias LargestSet = Beryl::Crypto::V1::MLKEM1024
 
   def self.case_count : Int32
     ENV["BERYL_DIFFERENTIAL_CASE_COUNT"]?.try(&.to_i) || DEFAULT_CASE_COUNT
@@ -78,9 +79,10 @@ module LibcryptoKemDifferential
     parameters
   end
 
-  # Returns libcrypto's ML-KEM-768 key for the 64-byte seed d ‖ z.
-  def self.key_from_seed(seed : Bytes) : Void*
-    context = LibCrypto.beryl_kem_evp_pkey_ctx_new_from_name(nil, ALGORITHM_NAME, nil)
+  # Returns libcrypto's key of the parameter set *algorithm_name*
+  # ("ML-KEM-768" or "ML-KEM-1024") for the 64-byte seed d ‖ z.
+  def self.key_from_seed(algorithm_name : String, seed : Bytes) : Void*
+    context = LibCrypto.beryl_kem_evp_pkey_ctx_new_from_name(nil, algorithm_name, nil)
     parameters = octet_string_parameter("seed", seed)
     check(LibCrypto.beryl_kem_evp_pkey_keygen_init(context), "keygen init")
     check(LibCrypto.beryl_kem_evp_pkey_ctx_set_params(context, parameters), "set seed")
@@ -93,29 +95,30 @@ module LibcryptoKemDifferential
   end
 
   def self.public_key_bytes(key : Void*) : Bytes
-    encoded = Bytes.new(MLKEM768::ENCAPSULATION_KEY_SIZE)
+    encoded = Bytes.new(LargestSet::ENCAPSULATION_KEY_SIZE)
     bytesize = LibC::SizeT.new(encoded.size)
     check(LibCrypto.beryl_kem_evp_pkey_get_raw_public_key(key, encoded, pointerof(bytesize)), "raw public key")
     encoded[0, bytesize]
   end
 
   def self.private_key_bytes(key : Void*) : Bytes
-    encoded = Bytes.new(MLKEM768::DECAPSULATION_KEY_SIZE)
+    encoded = Bytes.new(LargestSet::DECAPSULATION_KEY_SIZE)
     bytesize = LibC::SizeT.new(encoded.size)
     check(LibCrypto.beryl_kem_evp_pkey_get_raw_private_key(key, encoded, pointerof(bytesize)), "raw private key")
     encoded[0, bytesize]
   end
 
   # Returns libcrypto's {ciphertext, secret} for the encapsulation key
-  # *encoded_key*, with *message* as the encapsulation's ikme.
-  def self.encapsulate(encoded_key : Bytes, message : Bytes) : {Bytes, Bytes}
-    key = LibCrypto.beryl_kem_evp_pkey_new_raw_public_key_ex(nil, ALGORITHM_NAME, nil, encoded_key, encoded_key.size)
+  # *encoded_key* of the parameter set *algorithm_name*, with *message* as
+  # the encapsulation's ikme.
+  def self.encapsulate(algorithm_name : String, encoded_key : Bytes, message : Bytes) : {Bytes, Bytes}
+    key = LibCrypto.beryl_kem_evp_pkey_new_raw_public_key_ex(nil, algorithm_name, nil, encoded_key, encoded_key.size)
     raise "libcrypto refused an encapsulation key" if key.null?
     context = LibCrypto.beryl_kem_evp_pkey_ctx_new_from_pkey(nil, key, nil)
     parameters = octet_string_parameter("ikme", message)
     check(LibCrypto.beryl_kem_evp_pkey_encapsulate_init(context, parameters), "encapsulate init")
-    ciphertext = Bytes.new(MLKEM768::CIPHERTEXT_SIZE)
-    secret = Bytes.new(MLKEM768::SHARED_SECRET_SIZE)
+    ciphertext = Bytes.new(LargestSet::CIPHERTEXT_SIZE)
+    secret = Bytes.new(LargestSet::SHARED_SECRET_SIZE)
     ciphertext_bytesize = LibC::SizeT.new(ciphertext.size)
     secret_bytesize = LibC::SizeT.new(secret.size)
     check(LibCrypto.beryl_kem_evp_pkey_encapsulate(context, ciphertext, pointerof(ciphertext_bytesize), secret, pointerof(secret_bytesize)), "encapsulate")
@@ -129,7 +132,7 @@ module LibcryptoKemDifferential
   def self.decapsulate(key : Void*, ciphertext : Bytes) : Bytes
     context = LibCrypto.beryl_kem_evp_pkey_ctx_new_from_pkey(nil, key, nil)
     check(LibCrypto.beryl_kem_evp_pkey_decapsulate_init(context, nil), "decapsulate init")
-    secret = Bytes.new(MLKEM768::SHARED_SECRET_SIZE)
+    secret = Bytes.new(LargestSet::SHARED_SECRET_SIZE)
     secret_bytesize = LibC::SizeT.new(secret.size)
     check(LibCrypto.beryl_kem_evp_pkey_decapsulate(context, secret, pointerof(secret_bytesize), ciphertext, ciphertext.size), "decapsulate")
     secret[0, secret_bytesize]
@@ -216,58 +219,60 @@ if RequestedSpecTag.includes?("differential")
       end
     {% end %}
 
-    it "kem ML-KEM-768 matches libcrypto on seeded keys, both directions of encapsulation and implicit rejection" do
-      case_count = LibcryptoKemDifferential.case_count
-      settings = LibcryptoDifferential.settings
-      LibcryptoDifferential.describe_run("kem ML-KEM-768", case_count)
+    {% for kem, stream in {Beryl::Crypto::V1::MLKEM768 => 410, Beryl::Crypto::V1::MLKEM1024 => 411} %}
+      it "kem #{{{ kem }}::PARAMETER_SET_NAME} matches libcrypto on seeded keys, both directions of encapsulation and implicit rejection" do
+        case_count = LibcryptoKemDifferential.case_count
+        settings = LibcryptoDifferential.settings
+        LibcryptoDifferential.describe_run("kem #{{{ kem }}::PARAMETER_SET_NAME}", case_count)
 
-      case_count.times do |case_offset|
-        case_number = settings.first_case + case_offset
-        generator = LibcryptoDifferential.generator_for(410, case_number)
-        seed = LibcryptoKemDifferential.random_bytes(generator, 64)
-        first_message = LibcryptoKemDifferential.random_bytes(generator, 32)
-        second_message = LibcryptoKemDifferential.random_bytes(generator, 32)
-        flipped_bit = generator.rand(0...(8 * Beryl::Crypto::V1::MLKEM768::CIPHERTEXT_SIZE))
+        case_count.times do |case_offset|
+          case_number = settings.first_case + case_offset
+          generator = LibcryptoDifferential.generator_for({{ stream }}, case_number)
+          seed = LibcryptoKemDifferential.random_bytes(generator, 64)
+          first_message = LibcryptoKemDifferential.random_bytes(generator, 32)
+          second_message = LibcryptoKemDifferential.random_bytes(generator, 32)
+          flipped_bit = generator.rand(0...(8 * {{ kem }}::CIPHERTEXT_SIZE))
 
-        beryl_key = Beryl::Crypto::V1::MLKEM768::DecapsulationKey.from_seed(seed[0, 32], seed[32, 32])
-        libcrypto_key = LibcryptoKemDifferential.key_from_seed(seed)
-        begin
-          beryl_encapsulation_key = beryl_key.encapsulation_key.to_slice
-          unless beryl_encapsulation_key == LibcryptoKemDifferential.public_key_bytes(libcrypto_key) &&
-                 beryl_key.to_slice == LibcryptoKemDifferential.private_key_bytes(libcrypto_key)
-            LibcryptoDifferential.report_mismatch("kem ML-KEM-768", case_number, "keys from the seed differ", "matches")
-          end
+          beryl_key = {{ kem }}::DecapsulationKey.from_seed(seed[0, 32], seed[32, 32])
+          libcrypto_key = LibcryptoKemDifferential.key_from_seed({{ kem }}::PARAMETER_SET_NAME, seed)
+          begin
+            beryl_encapsulation_key = beryl_key.encapsulation_key.to_slice
+            unless beryl_encapsulation_key == LibcryptoKemDifferential.public_key_bytes(libcrypto_key) &&
+                   beryl_key.to_slice == LibcryptoKemDifferential.private_key_bytes(libcrypto_key)
+              LibcryptoDifferential.report_mismatch("kem #{{{ kem }}::PARAMETER_SET_NAME}", case_number, "keys from the seed differ", "matches")
+            end
 
-          # libcrypto encapsulates to Beryl's key; Beryl decapsulates.
-          libcrypto_ciphertext, libcrypto_secret = LibcryptoKemDifferential.encapsulate(beryl_encapsulation_key, first_message)
-          beryl_encapsulation = beryl_key.encapsulation_key.encapsulate(first_message)
-          unless beryl_encapsulation.ciphertext == libcrypto_ciphertext && beryl_encapsulation.shared_secret == libcrypto_secret
-            LibcryptoDifferential.report_mismatch("kem ML-KEM-768", case_number, "encapsulation with the same message differs", "matches")
-          end
-          unless beryl_key.decapsulate(libcrypto_ciphertext) == libcrypto_secret
-            LibcryptoDifferential.report_mismatch("kem ML-KEM-768", case_number, "Beryl decapsulated libcrypto's ciphertext to another secret", "matches")
-          end
+            # libcrypto encapsulates to Beryl's key; Beryl decapsulates.
+            libcrypto_ciphertext, libcrypto_secret = LibcryptoKemDifferential.encapsulate({{ kem }}::PARAMETER_SET_NAME, beryl_encapsulation_key, first_message)
+            beryl_encapsulation = beryl_key.encapsulation_key.encapsulate(first_message)
+            unless beryl_encapsulation.ciphertext == libcrypto_ciphertext && beryl_encapsulation.shared_secret == libcrypto_secret
+              LibcryptoDifferential.report_mismatch("kem #{{{ kem }}::PARAMETER_SET_NAME}", case_number, "encapsulation with the same message differs", "matches")
+            end
+            unless beryl_key.decapsulate(libcrypto_ciphertext) == libcrypto_secret
+              LibcryptoDifferential.report_mismatch("kem #{{{ kem }}::PARAMETER_SET_NAME}", case_number, "Beryl decapsulated libcrypto's ciphertext to another secret", "matches")
+            end
 
-          # Beryl encapsulates to libcrypto's key; libcrypto decapsulates.
-          beryl_to_libcrypto = Beryl::Crypto::V1::MLKEM768::EncapsulationKey.new(
-            LibcryptoKemDifferential.public_key_bytes(libcrypto_key)).encapsulate(second_message)
-          unless LibcryptoKemDifferential.decapsulate(libcrypto_key, beryl_to_libcrypto.ciphertext) == beryl_to_libcrypto.shared_secret
-            LibcryptoDifferential.report_mismatch("kem ML-KEM-768", case_number, "libcrypto decapsulated Beryl's ciphertext to another secret", "matches")
-          end
+            # Beryl encapsulates to libcrypto's key; libcrypto decapsulates.
+            beryl_to_libcrypto = {{ kem }}::EncapsulationKey.new(
+              LibcryptoKemDifferential.public_key_bytes(libcrypto_key)).encapsulate(second_message)
+            unless LibcryptoKemDifferential.decapsulate(libcrypto_key, beryl_to_libcrypto.ciphertext) == beryl_to_libcrypto.shared_secret
+              LibcryptoDifferential.report_mismatch("kem #{{{ kem }}::PARAMETER_SET_NAME}", case_number, "libcrypto decapsulated Beryl's ciphertext to another secret", "matches")
+            end
 
-          # One bit flipped: both reject implicitly, to the same J(z ‖ c).
-          altered = beryl_to_libcrypto.ciphertext.dup
-          altered[flipped_bit // 8] ^= 1_u8 << (flipped_bit % 8)
-          beryl_rejection = beryl_key.decapsulate(altered)
-          unless beryl_rejection == LibcryptoKemDifferential.decapsulate(libcrypto_key, altered) &&
-                 beryl_rejection != beryl_to_libcrypto.shared_secret
-            LibcryptoDifferential.report_mismatch("kem ML-KEM-768", case_number, "implicit rejection of bit #{flipped_bit} differs", "matches")
+            # One bit flipped: both reject implicitly, to the same J(z ‖ c).
+            altered = beryl_to_libcrypto.ciphertext.dup
+            altered[flipped_bit // 8] ^= 1_u8 << (flipped_bit % 8)
+            beryl_rejection = beryl_key.decapsulate(altered)
+            unless beryl_rejection == LibcryptoKemDifferential.decapsulate(libcrypto_key, altered) &&
+                   beryl_rejection != beryl_to_libcrypto.shared_secret
+              LibcryptoDifferential.report_mismatch("kem #{{{ kem }}::PARAMETER_SET_NAME}", case_number, "implicit rejection of bit #{flipped_bit} differs", "matches")
+            end
+          ensure
+            LibCrypto.beryl_kem_evp_pkey_free(libcrypto_key)
           end
-        ensure
-          LibCrypto.beryl_kem_evp_pkey_free(libcrypto_key)
         end
+        STDOUT.puts "differential kem #{{{ kem }}::PARAMETER_SET_NAME}: #{case_count} cases (seeded keys, encapsulation both ways, implicit rejection), 0 mismatches"
       end
-      STDOUT.puts "differential kem ML-KEM-768: #{case_count} cases (seeded keys, encapsulation both ways, implicit rejection), 0 mismatches"
-    end
+    {% end %}
   end
 end
