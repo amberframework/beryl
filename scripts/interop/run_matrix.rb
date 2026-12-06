@@ -516,68 +516,68 @@ Dir.mktmpdir("beryl-interop") do |work|
     record.call("Beryl client -> Go server", "hybrid share only, HelloRetryRequest to X25519", output, [/hello from go/, /negotiated: TLSv1\.3 \S+ X25519 /])
   end
 
-# ML-DSA (FIPS 204) in certificates (RFC 9881) and in CertificateVerify
-# (mldsa44 0x0904, mldsa65 0x0905, mldsa87 0x0906, draft-ietf-tls-mldsa),
-# against OpenSSL in both roles. The leaves and their ML-DSA-87 root are
-# OpenSSL's, so each cell also checks that Beryl reads OpenSSL's
-# certificates and private key files, and that OpenSSL accepts Beryl's
-# signatures. ML-DSA is opt-in on a Beryl client: it lists the schemes.
-pq_ca = File.join(work, "pq-ca.pem")
-pq_s_client = ->(port, *arguments) { [OPENSSL, "s_client", "-connect", "127.0.0.1:#{port}", "-servername", "localhost", "-CAfile", pq_ca, "-verify_return_error", *arguments] }
-pq_beryl = ->(port, *arguments) { [beryl_client, "--host", "localhost", "--connect", "127.0.0.1", "--port", port.to_s, "--ca-certificates", pq_ca, *arguments] }
-pq_s_server = lambda do |kind, extra, &block|
-  port = free_port
-  pid, _, server_output = start_server([OPENSSL, "s_server", "-accept", port.to_s, "-cert", File.join(work, "#{kind}.pem"),
-                                        "-cert_chain", pq_ca, "-key", key.(kind), "-tls1_3", "-www", *extra], port: port)
-  begin
-    output = block.call(port)
-  ensure
-    stop_server(pid)
+  # ML-DSA (FIPS 204) in certificates (RFC 9881) and in CertificateVerify
+  # (mldsa44 0x0904, mldsa65 0x0905, mldsa87 0x0906, draft-ietf-tls-mldsa),
+  # against OpenSSL in both roles. The leaves and their ML-DSA-87 root are
+  # OpenSSL's, so each cell also checks that Beryl reads OpenSSL's
+  # certificates and private key files, and that OpenSSL accepts Beryl's
+  # signatures. ML-DSA is opt-in on a Beryl client: it lists the schemes.
+  pq_ca = File.join(work, "pq-ca.pem")
+  pq_s_client = ->(port, *arguments) { [OPENSSL, "s_client", "-connect", "127.0.0.1:#{port}", "-servername", "localhost", "-CAfile", pq_ca, "-verify_return_error", *arguments] }
+  pq_beryl = ->(port, *arguments) { [beryl_client, "--host", "localhost", "--connect", "127.0.0.1", "--port", port.to_s, "--ca-certificates", pq_ca, *arguments] }
+  pq_s_server = lambda do |kind, extra, &block|
+    port = free_port
+    pid, _, server_output = start_server([OPENSSL, "s_server", "-accept", port.to_s, "-cert", File.join(work, "#{kind}.pem"),
+                                          "-cert_chain", pq_ca, "-key", key.(kind), "-tls1_3", "-www", *extra], port: port)
+    begin
+      output = block.call(port)
+    ensure
+      stop_server(pid)
+    end
+    output + server_output.read.to_s
   end
-  output + server_output.read.to_s
-end
-beryl_scheme = { "mldsa44" => "MlDsa44", "mldsa65" => "MlDsa65", "mldsa87" => "MlDsa87" }
-TestCertificates::LIST_OF_POST_QUANTUM_KEY_KINDS.each_key do |kind|
-  with_beryl_server.call(kind, []) do |port|
-    output = client_output(pq_s_client.(port, "-sigalgs", [kind, "mldsa87"].uniq.join(":"), "-ign_eof"), stdin_data: get)
-    record.call("openssl s_client -> Beryl server", "#{kind} certificate and CertificateVerify", output,
-                [/Peer signature type: #{kind}/, /Verify return code: 0 \(ok\)/, /hello from beryl/])
+  beryl_scheme = { "mldsa44" => "MlDsa44", "mldsa65" => "MlDsa65", "mldsa87" => "MlDsa87" }
+  TestCertificates::LIST_OF_POST_QUANTUM_KEY_KINDS.each_key do |kind|
+    with_beryl_server.call(kind, []) do |port|
+      output = client_output(pq_s_client.(port, "-sigalgs", [kind, "mldsa87"].uniq.join(":"), "-ign_eof"), stdin_data: get)
+      record.call("openssl s_client -> Beryl server", "#{kind} certificate and CertificateVerify", output,
+                  [/Peer signature type: #{kind}/, /Verify return code: 0 \(ok\)/, /hello from beryl/])
+    end
+    # The leaf's own scheme for CertificateVerify, and mldsa87 for the
+    # root's signature on the leaf: s_server sends a chain only when the
+    # client's signature_algorithms_cert covers every signature in it.
+    output = pq_s_server.call(kind, []) do |port|
+      client_output(pq_beryl.(port, "--signature-schemes", [beryl_scheme.fetch(kind), "MlDsa87"].uniq.join(",")))
+    end
+    record.call("Beryl client -> openssl s_server", "#{kind} certificate and CertificateVerify", output, [/negotiated: TLSv1\.3/])
   end
-  # The leaf's own scheme for CertificateVerify, and mldsa87 for the
-  # root's signature on the leaf: s_server sends a chain only when the
-  # client's signature_algorithms_cert covers every signature in it.
-  output = pq_s_server.call(kind, []) do |port|
-    client_output(pq_beryl.(port, "--signature-schemes", [beryl_scheme.fetch(kind), "MlDsa87"].uniq.join(",")))
+  with_beryl_server.call("mldsa87", []) do |port|
+    output = client_output(pq_s_client.(port, "-sigalgs", "ecdsa_secp256r1_sha256:rsa_pss_rsae_sha256:ed25519", "-ign_eof"), stdin_data: get)
+    record.call("openssl s_client -> Beryl server", "mldsa87 key, client offers no ML-DSA (handshake_failure)", output, [/alert handshake failure/])
   end
-  record.call("Beryl client -> openssl s_server", "#{kind} certificate and CertificateVerify", output, [/negotiated: TLSv1\.3/])
-end
-with_beryl_server.call("mldsa87", []) do |port|
-  output = client_output(pq_s_client.(port, "-sigalgs", "ecdsa_secp256r1_sha256:rsa_pss_rsae_sha256:ed25519", "-ign_eof"), stdin_data: get)
-  record.call("openssl s_client -> Beryl server", "mldsa87 key, client offers no ML-DSA (handshake_failure)", output, [/alert handshake failure/])
-end
-output = pq_s_server.call("mldsa87", []) { |port| client_output(pq_beryl.(port)) }
-record.call("Beryl client -> openssl s_server", "mldsa87 key, Beryl's default schemes (handshake_failure)", output, [/the peer sent the alert HandshakeFailure/])
-# Every part post-quantum: ML-KEM-1024, AES-256-GCM and ML-DSA-87.
-all_post_quantum = ["--groups", "MLKEM1024", "--cipher-suites", "TLS_AES_256_GCM_SHA384"]
-output = with_beryl_server_log.call(all_post_quantum, "mldsa87") do |port|
-  client_output(pq_s_client.(port, "-groups", "MLKEM1024", "-ciphersuites", "TLS_AES_256_GCM_SHA384", "-sigalgs", "mldsa87", "-ign_eof"), stdin_data: get)
-end
-record.call("openssl s_client -> Beryl server", "MLKEM1024, TLS_AES_256_GCM_SHA384 and mldsa87", output,
-            [/Negotiated TLS1\.3 group: MLKEM1024/, /Peer signature type: mldsa87/, /tls: \S+ TLSv1\.3 TLS_AES_256_GCM_SHA384 MLKEM1024/, /hello from beryl/])
-output = pq_s_server.call("mldsa87", ["-groups", "MLKEM1024", "-ciphersuites", "TLS_AES_256_GCM_SHA384", "-sigalgs", "mldsa87"]) do |port|
-  client_output(pq_beryl.(port, *all_post_quantum, "--signature-schemes", "MlDsa87"))
-end
-record.call("Beryl client -> openssl s_server", "MLKEM1024, TLS_AES_256_GCM_SHA384 and mldsa87", output, [/negotiated: TLSv1\.3 TLS_AES_256_GCM_SHA384 MLKEM1024 /])
-# Client certificates with ML-DSA-87 keys, each way.
-pq_client_subject = /#{Regexp.escape(TestCertificates::CLIENT_SUBJECT)} mldsa87/
-with_beryl_server.call("mldsa87", ["--client-verify", "required", "--client-ca", pq_ca, "--signature-schemes", "MlDsa87"]) do |port|
-  output = client_output(pq_s_client.(port, "-cert", File.join(work, "client-mldsa87.pem"), "-key", key.("client-mldsa87"), "-ign_eof"), stdin_data: get)
-  record.call("openssl s_client -> Beryl server", "mldsa87 client certificate, required", output, [/hello from beryl/, /client=#{pq_client_subject.source}/])
-end
-output = pq_s_server.call("mldsa87", ["-Verify", "1", "-CAfile", pq_ca, "-verify_return_error"]) do |port|
-  client_output(pq_beryl.(port, "--signature-schemes", "MlDsa87", "--certificate-chain", chain.("client-mldsa87"), "--private-key", key.("client-mldsa87")))
-end
-record.call("Beryl client -> openssl s_server", "mldsa87 client certificate, -Verify 1", output, [/negotiated: TLSv1\.3/, pq_client_subject])
+  output = pq_s_server.call("mldsa87", []) { |port| client_output(pq_beryl.(port)) }
+  record.call("Beryl client -> openssl s_server", "mldsa87 key, Beryl's default schemes (handshake_failure)", output, [/the peer sent the alert HandshakeFailure/])
+  # Every part post-quantum: ML-KEM-1024, AES-256-GCM and ML-DSA-87.
+  all_post_quantum = ["--groups", "MLKEM1024", "--cipher-suites", "TLS_AES_256_GCM_SHA384"]
+  output = with_beryl_server_log.call(all_post_quantum, "mldsa87") do |port|
+    client_output(pq_s_client.(port, "-groups", "MLKEM1024", "-ciphersuites", "TLS_AES_256_GCM_SHA384", "-sigalgs", "mldsa87", "-ign_eof"), stdin_data: get)
+  end
+  record.call("openssl s_client -> Beryl server", "MLKEM1024, TLS_AES_256_GCM_SHA384 and mldsa87", output,
+              [/Negotiated TLS1\.3 group: MLKEM1024/, /Peer signature type: mldsa87/, /tls: \S+ TLSv1\.3 TLS_AES_256_GCM_SHA384 MLKEM1024/, /hello from beryl/])
+  output = pq_s_server.call("mldsa87", ["-groups", "MLKEM1024", "-ciphersuites", "TLS_AES_256_GCM_SHA384", "-sigalgs", "mldsa87"]) do |port|
+    client_output(pq_beryl.(port, *all_post_quantum, "--signature-schemes", "MlDsa87"))
+  end
+  record.call("Beryl client -> openssl s_server", "MLKEM1024, TLS_AES_256_GCM_SHA384 and mldsa87", output, [/negotiated: TLSv1\.3 TLS_AES_256_GCM_SHA384 MLKEM1024 /])
+  # Client certificates with ML-DSA-87 keys, each way.
+  pq_client_subject = /#{Regexp.escape(TestCertificates::CLIENT_SUBJECT)} mldsa87/
+  with_beryl_server.call("mldsa87", ["--client-verify", "required", "--client-ca", pq_ca, "--signature-schemes", "MlDsa87"]) do |port|
+    output = client_output(pq_s_client.(port, "-cert", File.join(work, "client-mldsa87.pem"), "-key", key.("client-mldsa87"), "-ign_eof"), stdin_data: get)
+    record.call("openssl s_client -> Beryl server", "mldsa87 client certificate, required", output, [/hello from beryl/, /client=#{pq_client_subject.source}/])
+  end
+  output = pq_s_server.call("mldsa87", ["-Verify", "1", "-CAfile", pq_ca, "-verify_return_error"]) do |port|
+    client_output(pq_beryl.(port, "--signature-schemes", "MlDsa87", "--certificate-chain", chain.("client-mldsa87"), "--private-key", key.("client-mldsa87")))
+  end
+  record.call("Beryl client -> openssl s_server", "mldsa87 client certificate, -Verify 1", output, [/negotiated: TLSv1\.3/, pq_client_subject])
 
   # Google Chrome, headless with its own throwaway profile, trusting the
   # leaf's key by its SPKI hash.
