@@ -5,6 +5,7 @@ require "./beryl/crypto"
 require "./beryl/encoding"
 require "./beryl/certificates"
 require "./beryl/tls"
+require "./beryl/quic"
 
 # Security for Amber V2.
 #

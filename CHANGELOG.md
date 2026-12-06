@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+- QUIC: `Beryl::QUIC`, the cryptographic half of QUIC version 1 (RFC 9001),
+  sans-IO, for a QUIC transport such as Mica's.
+  `PacketProtection` is one direction of one encryption level: the initial
+  pair a server derives from the client's Destination Connection ID, packet
+  protection under the `quic key` and `quic iv` labels (with `into:` forms
+  that write into the caller's storage), the 5-byte header protection mask
+  (AES-ECB or ChaCha20 under `quic hp`), and key update (`quic ku`), which
+  keeps the header protection key. `ServerHandshake` runs the TLS 1.3
+  server handshake over CRYPTO data per encryption level and hands out the
+  Handshake and Application keys as `InstalledKeys`; it requires ALPN
+  (`no_application_protocol`) and the client's `quic_transport_parameters`
+  (`missing_extension`), refuses a non-empty `legacy_session_id` and a
+  KeyUpdate message, accepts no 0-RTT and issues no session tickets.
+  `HandshakeError` carries the alert and the QUIC error code
+  (CRYPTO_ERROR `0x0100` plus the alert, or PROTOCOL_VIOLATION).
+  `QUIC.retry_integrity_tag` computes the Retry Integrity Tag. Checked
+  against every packet in RFC 9001 Appendix A.
+- TLS: the ClientHello checks and the choice of suite, group, ALPN protocol
+  and server name moved from `ServerHandshake` into
+  `NegotiateParametersFromClientHello`, which the TLS and QUIC servers
+  share, so the two choose alike. The TLS server behaves as before.
+
 ## 0.2.8 (2026-12-05)
 
 One TLS listener for several sites: a server chooses its certificate by the
