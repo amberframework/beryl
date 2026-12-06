@@ -1,7 +1,7 @@
 require "../keccak_sponge"
 require "../../secret_wiping"
 
-module Beryl::Crypto::V1::ModuleLatticeKeyEncapsulation768
+module Beryl::Crypto::V1::ModuleLatticeKeyEncapsulation
   # :nodoc:
   #
   # Arithmetic in R_q = Z_q[X]/(X^256 + 1), q = 3329, and the encodings and
@@ -14,13 +14,13 @@ module Beryl::Crypto::V1::ModuleLatticeKeyEncapsulation768
   # the public seed ρ.
   #
   # A polynomial is 256 coefficients in a row, handed around as a pointer to
-  # the first; a vector of three is 768 in a row. The callers own the
+  # the first; a vector of k is 256 · k in a row. The callers own the
   # storage (stack arrays and the key objects), so nothing here allocates.
   module PolynomialRing
     Q                    = 3329_u16
     COEFFICIENT_COUNT    =      256
     ENCODED_12_BYTESIZE  =      384
-    PSEUDORANDOM_BYTES   =      128 # 64 · η for η = 2
+    PSEUDORANDOM_BYTES   =      128 # 64 · η for η = 2 (ML-KEM-768 and ML-KEM-1024)
     BARRETT_MULTIPLIER   = 5039_u64 # ⌊2^24 / q⌋
     BARRETT_SHIFT        =       24
     INVERSE_OF_128       = 3303_u16 # 128⁻¹ mod q
