@@ -109,7 +109,7 @@ module Beryl::Crypto::V1
     module Scheme
       private alias Ring = PolynomialRing
 
-      private N = PolynomialRing::COEFFICIENT_COUNT
+      private COEFFICIENT_COUNT = PolynomialRing::COEFFICIENT_COUNT
 
       # The parts of an encoded signing key (skDecode, FIPS 204 Algorithm
       # 25), with s₁, s₂ and t₀ as coefficient vectors.
@@ -151,10 +151,10 @@ module Beryl::Crypto::V1
         secret_seed = expanded_seed[32, 64]
         signing_seed = expanded_seed[96, 32]
 
-        first_secret = Slice(Int32).new(columns * N)
-        second_secret = Slice(Int32).new(rows * N)
-        columns.times { |index| Ring.sample_bounded(first_secret.to_unsafe + index * N, secret_seed, index.to_u16, parameters.eta) }
-        rows.times { |index| Ring.sample_bounded(second_secret.to_unsafe + index * N, secret_seed, (columns + index).to_u16, parameters.eta) }
+        first_secret = Slice(Int32).new(columns * COEFFICIENT_COUNT)
+        second_secret = Slice(Int32).new(rows * COEFFICIENT_COUNT)
+        columns.times { |index| Ring.sample_bounded(first_secret.to_unsafe + index * COEFFICIENT_COUNT, secret_seed, index.to_u16, parameters.eta) }
+        rows.times { |index| Ring.sample_bounded(second_secret.to_unsafe + index * COEFFICIENT_COUNT, secret_seed, (columns + index).to_u16, parameters.eta) }
 
         high_part, low_part = public_parts(parameters, rho, first_secret, second_secret)
         verification_key = encode_verification_key(parameters, rho, high_part)
@@ -236,20 +236,20 @@ module Beryl::Crypto::V1
         first_secret_ntt = key.first_secret.dup
         second_secret_ntt = key.second_secret.dup
         low_part_ntt = key.low_public_part.dup
-        columns.times { |index| Ring.ntt(first_secret_ntt.to_unsafe + index * N) }
+        columns.times { |index| Ring.ntt(first_secret_ntt.to_unsafe + index * COEFFICIENT_COUNT) }
         rows.times do |index|
-          Ring.ntt(second_secret_ntt.to_unsafe + index * N)
-          Ring.ntt(low_part_ntt.to_unsafe + index * N)
+          Ring.ntt(second_secret_ntt.to_unsafe + index * COEFFICIENT_COUNT)
+          Ring.ntt(low_part_ntt.to_unsafe + index * COEFFICIENT_COUNT)
         end
 
-        mask = Slice(Int32).new(columns * N)
-        mask_ntt = Slice(Int32).new(columns * N)
-        response = Slice(Int32).new(columns * N)
-        commitment_high = Slice(Int32).new(rows * N)
-        commitment_low = Slice(Int32).new(rows * N)
-        product = Slice(Int32).new(rows * N)
-        challenge = Slice(Int32).new(N)
-        hint = Slice(Int32).new(rows * N)
+        mask = Slice(Int32).new(columns * COEFFICIENT_COUNT)
+        mask_ntt = Slice(Int32).new(columns * COEFFICIENT_COUNT)
+        response = Slice(Int32).new(columns * COEFFICIENT_COUNT)
+        commitment_high = Slice(Int32).new(rows * COEFFICIENT_COUNT)
+        commitment_low = Slice(Int32).new(rows * COEFFICIENT_COUNT)
+        product = Slice(Int32).new(rows * COEFFICIENT_COUNT)
+        challenge = Slice(Int32).new(COEFFICIENT_COUNT)
+        hint = Slice(Int32).new(rows * COEFFICIENT_COUNT)
         packed_commitment = Bytes.new(rows * 32 * parameters.high_bit_count)
         challenge_hash = Bytes.new(parameters.challenge_hash_size)
         counter = 0_u16
@@ -257,21 +257,21 @@ module Beryl::Crypto::V1
 
         loop do
           # y = ExpandMask(ρ″, κ); w = NTT⁻¹(Â ∘ NTT(y))
-          columns.times { |index| Ring.sample_mask(mask.to_unsafe + index * N, mask_seed, counter &+ index.to_u16, parameters.mask_bit_count) }
+          columns.times { |index| Ring.sample_mask(mask.to_unsafe + index * COEFFICIENT_COUNT, mask_seed, counter &+ index.to_u16, parameters.mask_bit_count) }
           counter &+= columns.to_u16
           mask.copy_to(mask_ntt)
-          columns.times { |index| Ring.ntt(mask_ntt.to_unsafe + index * N) }
+          columns.times { |index| Ring.ntt(mask_ntt.to_unsafe + index * COEFFICIENT_COUNT) }
           multiply_matrix(commitment_high, matrix, mask_ntt, rows, columns)
 
           # (w₁, w₀) = Decompose(w); c̃ = H(μ ‖ w1Encode(w₁))
-          (rows * N).times do |index|
+          (rows * COEFFICIENT_COUNT).times do |index|
             high, low = Ring.decompose(Ring.canonical(commitment_high[index]), low_order_range)
             commitment_high[index] = high
             commitment_low[index] = low
           end
           rows.times do |index|
             Ring.pack(packed_commitment[index * 32 * parameters.high_bit_count, 32 * parameters.high_bit_count],
-              commitment_high.to_unsafe + index * N, parameters.high_bit_count)
+              commitment_high.to_unsafe + index * COEFFICIENT_COUNT, parameters.high_bit_count)
           end
           sponge = shake256
           sponge.absorb(mu)
@@ -283,29 +283,29 @@ module Beryl::Crypto::V1
 
           # z = y + c · s₁, rejected unless ‖z‖∞ < γ₁ − β
           columns.times do |index|
-            target = response.to_unsafe + index * N
-            N.times { |position| target[position] = 0 }
-            Ring.add_pointwise_product(target, challenge.to_unsafe, first_secret_ntt.to_unsafe + index * N)
+            target = response.to_unsafe + index * COEFFICIENT_COUNT
+            COEFFICIENT_COUNT.times { |position| target[position] = 0 }
+            Ring.add_pointwise_product(target, challenge.to_unsafe, first_secret_ntt.to_unsafe + index * COEFFICIENT_COUNT)
             Ring.inverse_ntt(target)
-            N.times { |position| target[position] = Ring.reduce(target[position] &+ mask[index * N + position]) }
+            COEFFICIENT_COUNT.times { |position| target[position] = Ring.reduce(target[position] &+ mask[index * COEFFICIENT_COUNT + position]) }
           end
-          next if Ring.any_at_least?(response.to_unsafe, columns * N, mask_range - beta)
+          next if Ring.any_at_least?(response.to_unsafe, columns * COEFFICIENT_COUNT, mask_range - beta)
 
           # r₀ = w₀ − c · s₂, rejected unless ‖r₀‖∞ < γ₂ − β
           multiply_by_challenge(product, challenge, second_secret_ntt, rows)
-          (rows * N).times { |index| commitment_low[index] = Ring.reduce(commitment_low[index] &- product[index]) }
-          next if Ring.any_at_least?(commitment_low.to_unsafe, rows * N, low_order_range - beta)
+          (rows * COEFFICIENT_COUNT).times { |index| commitment_low[index] = Ring.reduce(commitment_low[index] &- product[index]) }
+          next if Ring.any_at_least?(commitment_low.to_unsafe, rows * COEFFICIENT_COUNT, low_order_range - beta)
 
           # c · t₀, rejected unless ‖c · t₀‖∞ < γ₂
           multiply_by_challenge(product, challenge, low_part_ntt, rows)
-          Ring.reduce_all(product.to_unsafe, rows * N)
-          next if Ring.any_at_least?(product.to_unsafe, rows * N, low_order_range)
+          Ring.reduce_all(product.to_unsafe, rows * COEFFICIENT_COUNT)
+          next if Ring.any_at_least?(product.to_unsafe, rows * COEFFICIENT_COUNT, low_order_range)
 
           # h = MakeHint(−c · t₀, w − c · s₂ + c · t₀), rejected when it
           # has more than ω ones. From here on the values are those of an
           # accepted signature, which is public.
           hint_weight = 0
-          (rows * N).times do |index|
+          (rows * COEFFICIENT_COUNT).times do |index|
             low = commitment_low[index] &+ product[index]
             is_hinted = low > low_order_range || low < -low_order_range || (low == -low_order_range && commitment_high[index] != 0)
             hint[index] = is_hinted ? 1 : 0
@@ -338,42 +338,42 @@ module Beryl::Crypto::V1
 
         challenge_hash = signature[0, parameters.challenge_hash_size]
         response_bytesize = 32 * (parameters.mask_bit_count + 1)
-        response = Slice(Int32).new(columns * N)
+        response = Slice(Int32).new(columns * COEFFICIENT_COUNT)
         columns.times do |index|
-          Ring.unpack_offset(response.to_unsafe + index * N,
+          Ring.unpack_offset(response.to_unsafe + index * COEFFICIENT_COUNT,
             signature[parameters.challenge_hash_size + index * response_bytesize, response_bytesize],
             parameters.mask_bit_count + 1, parameters.mask_range)
         end
         hint = decode_hint(parameters, signature[parameters.challenge_hash_size + columns * response_bytesize, parameters.hint_limit + rows])
         return false unless hint
-        return false if Ring.any_at_least?(response.to_unsafe, columns * N, parameters.mask_range - parameters.beta)
+        return false if Ring.any_at_least?(response.to_unsafe, columns * COEFFICIENT_COUNT, parameters.mask_range - parameters.beta)
 
         rho = verification_key[0, 32]
         matrix = expand_matrix(parameters, rho)
-        challenge = Slice(Int32).new(N)
+        challenge = Slice(Int32).new(COEFFICIENT_COUNT)
         Ring.sample_challenge(challenge.to_unsafe, challenge_hash, parameters.challenge_weight)
         Ring.ntt(challenge.to_unsafe)
 
         # w′ = NTT⁻¹(Â ∘ NTT(z) − NTT(c) ∘ NTT(t₁ · 2^d))
-        columns.times { |index| Ring.ntt(response.to_unsafe + index * N) }
-        commitment = Slice(Int32).new(rows * N)
+        columns.times { |index| Ring.ntt(response.to_unsafe + index * COEFFICIENT_COUNT) }
+        commitment = Slice(Int32).new(rows * COEFFICIENT_COUNT)
         multiply_matrix_in_ntt_domain(commitment, matrix, response, rows, columns)
-        high_part = Slice(Int32).new(N)
-        scaled = Slice(Int32).new(N)
+        high_part = Slice(Int32).new(COEFFICIENT_COUNT)
+        scaled = Slice(Int32).new(COEFFICIENT_COUNT)
         packed_commitment = Bytes.new(rows * 32 * parameters.high_bit_count)
         rows.times do |row|
           Ring.unpack(high_part.to_unsafe, verification_key[32 + row * 320, 320], 10)
-          N.times { |position| high_part[position] = high_part[position] << Ring::DROPPED_BIT_COUNT }
+          COEFFICIENT_COUNT.times { |position| high_part[position] = high_part[position] << Ring::DROPPED_BIT_COUNT }
           Ring.ntt(high_part.to_unsafe)
-          N.times { |position| scaled[position] = 0 }
+          COEFFICIENT_COUNT.times { |position| scaled[position] = 0 }
           Ring.add_pointwise_product(scaled.to_unsafe, challenge.to_unsafe, high_part.to_unsafe)
-          target = commitment.to_unsafe + row * N
-          N.times { |position| target[position] = Ring.reduce(target[position] &- scaled[position]) }
+          target = commitment.to_unsafe + row * COEFFICIENT_COUNT
+          COEFFICIENT_COUNT.times { |position| target[position] = Ring.reduce(target[position] &- scaled[position]) }
           Ring.inverse_ntt(target)
 
           # w₁′ = UseHint(h, w′)
-          N.times do |position|
-            target[position] = Ring.use_hint(Ring.canonical(target[position]), hint[row * N + position], parameters.low_order_range)
+          COEFFICIENT_COUNT.times do |position|
+            target[position] = Ring.use_hint(Ring.canonical(target[position]), hint[row * COEFFICIENT_COUNT + position], parameters.low_order_range)
           end
           Ring.pack(packed_commitment[row * 32 * parameters.high_bit_count, 32 * parameters.high_bit_count], target, parameters.high_bit_count)
         end
@@ -416,10 +416,10 @@ module Beryl::Crypto::V1
       private def self.expand_matrix(parameters : ParameterSet, rho : Bytes) : Slice(Int32)
         rows = parameters.row_count
         columns = parameters.column_count
-        matrix = Slice(Int32).new(rows * columns * N)
+        matrix = Slice(Int32).new(rows * columns * COEFFICIENT_COUNT)
         rows.times do |row|
           columns.times do |column|
-            Ring.sample_ntt(matrix.to_unsafe + (row * columns + column) * N, rho, column.to_u8, row.to_u8)
+            Ring.sample_ntt(matrix.to_unsafe + (row * columns + column) * COEFFICIENT_COUNT, rho, column.to_u8, row.to_u8)
           end
         end
         matrix
@@ -430,8 +430,8 @@ module Beryl::Crypto::V1
       private def self.multiply_matrix(destination : Slice(Int32), matrix : Slice(Int32), vector_ntt : Slice(Int32), rows : Int32, columns : Int32) : Nil
         multiply_matrix_in_ntt_domain(destination, matrix, vector_ntt, rows, columns)
         rows.times do |row|
-          target = destination.to_unsafe + row * N
-          Ring.reduce_all(target, N)
+          target = destination.to_unsafe + row * COEFFICIENT_COUNT
+          Ring.reduce_all(target, COEFFICIENT_COUNT)
           Ring.inverse_ntt(target)
         end
       end
@@ -439,10 +439,10 @@ module Beryl::Crypto::V1
       # Writes Â ∘ *vector_ntt*, still in the NTT domain and times 2⁻³².
       private def self.multiply_matrix_in_ntt_domain(destination : Slice(Int32), matrix : Slice(Int32), vector_ntt : Slice(Int32), rows : Int32, columns : Int32) : Nil
         rows.times do |row|
-          target = destination.to_unsafe + row * N
-          N.times { |position| target[position] = 0 }
+          target = destination.to_unsafe + row * COEFFICIENT_COUNT
+          COEFFICIENT_COUNT.times { |position| target[position] = 0 }
           columns.times do |column|
-            Ring.add_pointwise_product(target, matrix.to_unsafe + (row * columns + column) * N, vector_ntt.to_unsafe + column * N)
+            Ring.add_pointwise_product(target, matrix.to_unsafe + (row * columns + column) * COEFFICIENT_COUNT, vector_ntt.to_unsafe + column * COEFFICIENT_COUNT)
           end
         end
       end
@@ -451,9 +451,9 @@ module Beryl::Crypto::V1
       # *count* polynomials.
       private def self.multiply_by_challenge(destination : Slice(Int32), challenge_ntt : Slice(Int32), vector_ntt : Slice(Int32), count : Int32) : Nil
         count.times do |index|
-          target = destination.to_unsafe + index * N
-          N.times { |position| target[position] = 0 }
-          Ring.add_pointwise_product(target, challenge_ntt.to_unsafe, vector_ntt.to_unsafe + index * N)
+          target = destination.to_unsafe + index * COEFFICIENT_COUNT
+          COEFFICIENT_COUNT.times { |position| target[position] = 0 }
+          Ring.add_pointwise_product(target, challenge_ntt.to_unsafe, vector_ntt.to_unsafe + index * COEFFICIENT_COUNT)
           Ring.inverse_ntt(target)
         end
       end
@@ -465,11 +465,11 @@ module Beryl::Crypto::V1
         columns = parameters.column_count
         matrix = expand_matrix(parameters, rho)
         first_secret_ntt = first_secret.dup
-        columns.times { |index| Ring.ntt(first_secret_ntt.to_unsafe + index * N) }
-        high_part = Slice(Int32).new(rows * N)
-        low_part = Slice(Int32).new(rows * N)
+        columns.times { |index| Ring.ntt(first_secret_ntt.to_unsafe + index * COEFFICIENT_COUNT) }
+        high_part = Slice(Int32).new(rows * COEFFICIENT_COUNT)
+        low_part = Slice(Int32).new(rows * COEFFICIENT_COUNT)
         multiply_matrix(high_part, matrix, first_secret_ntt, rows, columns)
-        (rows * N).times do |index|
+        (rows * COEFFICIENT_COUNT).times do |index|
           high, low = Ring.power2round(Ring.canonical(high_part[index] &+ second_secret[index]))
           high_part[index] = high
           low_part[index] = low
@@ -483,7 +483,7 @@ module Beryl::Crypto::V1
         encoded = Bytes.new(parameters.verification_key_size)
         rho.copy_to(encoded[0, 32])
         parameters.row_count.times do |row|
-          Ring.pack(encoded[32 + row * 320, 320], high_part.to_unsafe + row * N, 10)
+          Ring.pack(encoded[32 + row * 320, 320], high_part.to_unsafe + row * COEFFICIENT_COUNT, 10)
         end
         encoded
       end
@@ -498,16 +498,16 @@ module Beryl::Crypto::V1
         offset = 64 + MESSAGE_REPRESENTATIVE_SIZE
         secret_bytesize = 32 * parameters.eta_bit_count
         parameters.column_count.times do |index|
-          Ring.pack(encoded[offset, secret_bytesize], first_secret.to_unsafe + index * N, parameters.eta_bit_count, parameters.eta)
+          Ring.pack(encoded[offset, secret_bytesize], first_secret.to_unsafe + index * COEFFICIENT_COUNT, parameters.eta_bit_count, parameters.eta)
           offset += secret_bytesize
         end
         parameters.row_count.times do |index|
-          Ring.pack(encoded[offset, secret_bytesize], second_secret.to_unsafe + index * N, parameters.eta_bit_count, parameters.eta)
+          Ring.pack(encoded[offset, secret_bytesize], second_secret.to_unsafe + index * COEFFICIENT_COUNT, parameters.eta_bit_count, parameters.eta)
           offset += secret_bytesize
         end
         low_bytesize = 32 * Ring::DROPPED_BIT_COUNT
         parameters.row_count.times do |index|
-          Ring.pack(encoded[offset, low_bytesize], low_part.to_unsafe + index * N, Ring::DROPPED_BIT_COUNT, 1 << (Ring::DROPPED_BIT_COUNT - 1))
+          Ring.pack(encoded[offset, low_bytesize], low_part.to_unsafe + index * COEFFICIENT_COUNT, Ring::DROPPED_BIT_COUNT, 1 << (Ring::DROPPED_BIT_COUNT - 1))
           offset += low_bytesize
         end
         encoded
@@ -519,30 +519,30 @@ module Beryl::Crypto::V1
         end
         rows = parameters.row_count
         columns = parameters.column_count
-        first_secret = Slice(Int32).new(columns * N)
-        second_secret = Slice(Int32).new(rows * N)
-        low_part = Slice(Int32).new(rows * N)
+        first_secret = Slice(Int32).new(columns * COEFFICIENT_COUNT)
+        second_secret = Slice(Int32).new(rows * COEFFICIENT_COUNT)
+        low_part = Slice(Int32).new(rows * COEFFICIENT_COUNT)
         offset = 64 + MESSAGE_REPRESENTATIVE_SIZE
         secret_bytesize = 32 * parameters.eta_bit_count
         columns.times do |index|
-          Ring.unpack_offset(first_secret.to_unsafe + index * N, encoded[offset, secret_bytesize], parameters.eta_bit_count, parameters.eta)
+          Ring.unpack_offset(first_secret.to_unsafe + index * COEFFICIENT_COUNT, encoded[offset, secret_bytesize], parameters.eta_bit_count, parameters.eta)
           offset += secret_bytesize
         end
         rows.times do |index|
-          Ring.unpack_offset(second_secret.to_unsafe + index * N, encoded[offset, secret_bytesize], parameters.eta_bit_count, parameters.eta)
+          Ring.unpack_offset(second_secret.to_unsafe + index * COEFFICIENT_COUNT, encoded[offset, secret_bytesize], parameters.eta_bit_count, parameters.eta)
           offset += secret_bytesize
         end
         low_bytesize = 32 * Ring::DROPPED_BIT_COUNT
         rows.times do |index|
-          Ring.unpack_offset(low_part.to_unsafe + index * N, encoded[offset, low_bytesize], Ring::DROPPED_BIT_COUNT, 1 << (Ring::DROPPED_BIT_COUNT - 1))
+          Ring.unpack_offset(low_part.to_unsafe + index * COEFFICIENT_COUNT, encoded[offset, low_bytesize], Ring::DROPPED_BIT_COUNT, 1 << (Ring::DROPPED_BIT_COUNT - 1))
           offset += low_bytesize
         end
 
         # A coefficient of s₁ or s₂ below −η comes from a packed value above
         # 2η, which no key that key generation wrote holds. The scan joins
         # every verdict before deciding.
-        is_out_of_range = Ring.any_at_least?(first_secret.to_unsafe, columns * N, parameters.eta + 1) ||
-                          Ring.any_at_least?(second_secret.to_unsafe, rows * N, parameters.eta + 1)
+        is_out_of_range = Ring.any_at_least?(first_secret.to_unsafe, columns * COEFFICIENT_COUNT, parameters.eta + 1) ||
+                          Ring.any_at_least?(second_secret.to_unsafe, rows * COEFFICIENT_COUNT, parameters.eta + 1)
         if is_out_of_range
           Ring.wipe(first_secret)
           Ring.wipe(second_secret)
@@ -560,14 +560,14 @@ module Beryl::Crypto::V1
         offset = parameters.challenge_hash_size
         response_bytesize = 32 * (parameters.mask_bit_count + 1)
         parameters.column_count.times do |index|
-          Ring.pack(signature[offset, response_bytesize], response.to_unsafe + index * N, parameters.mask_bit_count + 1, parameters.mask_range)
+          Ring.pack(signature[offset, response_bytesize], response.to_unsafe + index * COEFFICIENT_COUNT, parameters.mask_bit_count + 1, parameters.mask_range)
           offset += response_bytesize
         end
         packed_hint = signature[offset, parameters.hint_limit + parameters.row_count]
         position = 0
         parameters.row_count.times do |row|
-          N.times do |index|
-            next if hint[row * N + index] == 0
+          COEFFICIENT_COUNT.times do |index|
+            next if hint[row * COEFFICIENT_COUNT + index] == 0
 
             packed_hint[position] = index.to_u8
             position += 1
@@ -584,7 +584,7 @@ module Beryl::Crypto::V1
       private def self.decode_hint(parameters : ParameterSet, packed_hint : Bytes) : Slice(Int32)?
         rows = parameters.row_count
         limit = parameters.hint_limit
-        hint = Slice(Int32).new(rows * N)
+        hint = Slice(Int32).new(rows * COEFFICIENT_COUNT)
         position = 0
         rows.times do |row|
           row_end = packed_hint[limit + row].to_i32
@@ -594,7 +594,7 @@ module Beryl::Crypto::V1
           while position < row_end
             return nil if position > row_start && packed_hint[position - 1] >= packed_hint[position]
 
-            hint[row * N + packed_hint[position]] = 1
+            hint[row * COEFFICIENT_COUNT + packed_hint[position]] = 1
             position += 1
           end
         end
