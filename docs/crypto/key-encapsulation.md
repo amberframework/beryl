@@ -25,22 +25,22 @@ decapsulation_key.decapsulate(encapsulation.ciphertext)
 |---|---|---|
 | `DecapsulationKey.generate` | a key from 32-byte seeds d and z drawn from `Random::Secure` | ML-KEM.KeyGen, Algorithm 19 |
 | `DecapsulationKey.from_seed(d, z)` | the key the two seeds determine (for vectors, and for keys stored as their 64-byte seed) | ML-KEM.KeyGen_internal, Algorithm 16 |
-| `DecapsulationKey.new(expanded)` | reads the 2,400-byte form ŝ ‖ ek ‖ H(ek) ‖ z after the hash check | §7.1, §7.3 |
-| `#encapsulation_key`, `#to_slice` | the public key; the 2,400-byte form | |
-| `#seed` | the 64-byte d ‖ z of a key made by `generate` or `from_seed`, the form §7.1 recommends storing; `nil` for a key read from 2,400 bytes | §7.1 |
+| `DecapsulationKey.new(expanded)` | reads the expanded form ŝ ‖ ek ‖ H(ek) ‖ z (`DECAPSULATION_KEY_SIZE` bytes) after the hash check | §7.1, §7.3 |
+| `#encapsulation_key`, `#to_slice` | the public key; the expanded form | |
+| `#seed` | the 64-byte d ‖ z of a key made by `generate` or `from_seed`, the form §7.1 recommends storing; `nil` for a key read from its expanded form | §7.1 |
 | `#decapsulate(ciphertext)` | the 32-byte shared secret, with implicit rejection | ML-KEM.Decaps, Algorithms 18 and 21 |
-| `EncapsulationKey.new(bytes)` | reads 1,184 bytes after the modulus check | §7.2 |
+| `EncapsulationKey.new(bytes)` | reads `ENCAPSULATION_KEY_SIZE` bytes after the modulus check | §7.2 |
 | `#encapsulate`, `#encapsulate(message)` | a ciphertext and shared secret, from a random message or from the 32 bytes given (for vectors) | ML-KEM.Encaps, Algorithms 17 and 20 |
 | `Encapsulation#wipe` | overwrites the returned shared secret once the caller has used it | |
 
-Sizes are the constants `ENCAPSULATION_KEY_SIZE` (1,184), `DECAPSULATION_KEY_SIZE` (2,400), `CIPHERTEXT_SIZE` (1,088) and `SHARED_SECRET_SIZE` (32).
+Sizes are the constants `ENCAPSULATION_KEY_SIZE`, `DECAPSULATION_KEY_SIZE`, `CIPHERTEXT_SIZE` and `SHARED_SECRET_SIZE`: 1,184, 2,400, 1,088 and 32 bytes for ML-KEM-768, and 1,568, 3,168, 1,568 and 32 for ML-KEM-1024.
 
-Errors all descend from `Beryl::Crypto::Error`: `InvalidEncapsulationKey` for an encapsulation key of the wrong size or with a coefficient not below q; `InvalidDecapsulationKey` for a decapsulation key of the wrong size, whose stored hash does not match its encapsulation key, or whose embedded encapsulation key fails the modulus check, `KeySizeMismatch` for seeds or a message that are not 32 bytes; `CiphertextSizeMismatch` when a ciphertext is not 1,088 bytes. That is the only way `decapsulate` raises: any 1,088-byte ciphertext gets a secret, and one that was not made for this key gets J(z ‖ c), a value unrelated to the real secret, so a caller learns nothing from which it got.
+Errors all descend from `Beryl::Crypto::Error`: `InvalidEncapsulationKey` for an encapsulation key of the wrong size or with a coefficient not below q; `InvalidDecapsulationKey` for a decapsulation key of the wrong size, whose stored hash does not match its encapsulation key, or whose embedded encapsulation key fails the modulus check, `KeySizeMismatch` for seeds or a message that are not 32 bytes; `CiphertextSizeMismatch` when a ciphertext is not `CIPHERTEXT_SIZE` bytes. That is the only way `decapsulate` raises: any ciphertext of that size gets a secret, and one that was not made for this key gets J(z ‖ c), a value unrelated to the real secret, so a caller learns nothing from which it got.
 
 ### Choices that differ from some other libraries
 
-- **The embedded encapsulation key is checked too.** FIPS 203 §7.3 asks only for the hash check when a 2,400-byte key is read; Beryl also runs the §7.2 modulus check on the encapsulation key inside it. ŝ itself is reduced mod q as it is read, as ByteDecode₁₂ specifies, rather than checked, so reading it does not branch on secret data.
-- **The matrix Â is expanded once per key.** An `EncapsulationKey` keeps Â (4.5 KiB) beside t̂, so encapsulating to the same key many times, and the re-encryption inside every decapsulation, skip the nine SHAKE128 samplings.
+- **The embedded encapsulation key is checked too.** FIPS 203 §7.3 asks only for the hash check when an expanded key is read; Beryl also runs the §7.2 modulus check on the encapsulation key inside it. ŝ itself is reduced mod q as it is read, as ByteDecode₁₂ specifies, rather than checked, so reading it does not branch on secret data.
+- **The matrix Â is expanded once per key.** An `EncapsulationKey` keeps Â beside t̂ (4.5 KiB for ML-KEM-768, 8 KiB for ML-KEM-1024), so encapsulating to the same key many times, and the re-encryption inside every decapsulation, skip the k² SHAKE128 samplings (9 and 16).
 
 ## ML-KEM-1024
 
@@ -54,7 +54,7 @@ Errors all descend from `Beryl::Crypto::Error`: `InvalidEncapsulationKey` for an
 | `SHARED_SECRET_SIZE` | 32 | 32 |
 | Matrix Â kept with a key | 4.5 KiB | 8 KiB |
 
-Published vectors for ML-KEM-1024, every one passing: 80 NIST ACVP cases (25 keyGen, 25 encapsulation, 10 decapsulation, 10 encapsulation-key checks, 10 decapsulation-key checks) and 580 Wycheproof cases (`mlkem_1024_keygen_seed_test.json` 100, `mlkem_1024_test.json` 202, `mlkem_1024_encaps_test.json` 269, `mlkem_1024_semi_expanded_decaps_test.json` 9), pinned by sha256 in `spec/vectors/manifest.json`. The differential run against libcrypto, the timing-leak measurement and the secret-flow probes described below cover ML-KEM-768; they exercise the shared code, and a run of each on the ML-KEM-1024 sizes is future work.
+Published vectors for ML-KEM-1024, every one passing: 80 NIST ACVP cases (25 keyGen, 25 encapsulation, 10 decapsulation, 10 encapsulation-key checks, 10 decapsulation-key checks) and 580 Wycheproof cases (`mlkem_1024_keygen_seed_test.json` 100, `mlkem_1024_test.json` 202, `mlkem_1024_encaps_test.json` 269, `mlkem_1024_semi_expanded_decaps_test.json` 9), pinned by sha256 in `spec/vectors/manifest.json`. The differential run against libcrypto, the timing-leak measurement and the two secret-flow probes described below each run on ML-KEM-1024 as well as on ML-KEM-768: the compiler emits separate code for each parameter set, so each is checked on its own.
 
 ## How the code avoids leaking secrets
 
@@ -89,9 +89,9 @@ The quick suite also runs 1,000 random key pairs through encapsulate and decapsu
 
 ### Differential against OpenSSL 4.1.0
 
-`spec/differential/libcrypto_kem_differential_spec.cr`, 100,000 cases, 0 mismatches. Each case draws d, z and two messages and checks that:
+`spec/differential/libcrypto_kem_differential_spec.cr`, 100,000 cases for each parameter set in CI. Each case draws d, z and two messages and checks that:
 
-- both libraries derive byte-identical 1,184-byte and 2,400-byte keys from (d, z);
+- both libraries derive byte-identical encapsulation and decapsulation keys from (d, z);
 - OpenSSL, encapsulating to Beryl's key with the message as its `ikme`, produces the ciphertext and secret Beryl's `encapsulate(message)` produces, and Beryl decapsulates it to that secret;
 - Beryl, encapsulating to OpenSSL's key, produces a ciphertext OpenSSL decapsulates to Beryl's secret;
 - with one random bit of that ciphertext flipped, both reject implicitly to the same secret.
@@ -101,7 +101,7 @@ CI runs it on Linux x86-64 and AArch64 against OpenSSL 4.1.0 built from its pinn
 ### Constant time, three methods
 
 - **Timing** (`spec/constant_time/kem_timing_spec.cr`, dudect method, |t| under 4.5, two runs of three): decapsulation of one fixed ciphertext against random ciphertexts; decapsulation of valid ciphertexts against the same ciphertexts with a bit flipped (the comparison and the choice of secret); and K-PKE key generation under all-zero σ and z against random ones, with ρ held fixed, since the matrix sampler's time follows the public ρ. On an Apple M-series Mac at 1,000,000 measurements per class: fixed against random ciphertexts |t| = 4.1 and 3.81, valid against invalid 2.54 and 1.72, key generation 2.53 and 2.34 (at 100,000 per class: 2.31 and 1.97, 2.07 and 1.35, 2.7 and 1.74). A first version of the key-generation check varied d itself, and so ρ; it showed |t| near 1,600, the matrix sampler following the public ρ, which is why ρ is now held fixed. At 10,000,000 per class (the count §4 of the plan sets), decapsulation of a fixed against random ciphertexts gave |t| = 3.74 and 4.17 in 15.5 minutes: no rise from 1,000,000, so no sign of a dependence that grows with the sample. CI runs 100,000 per class, pinned to one core.
-- **Memory checker** (`spec/probes/secret_taint.cr` under Valgrind): the seeds d and z, the message, and ŝ and z of a 2,400-byte key read back are undefined memory; Memcheck reports no branch or address computed from them through key generation, encapsulation, and decapsulation of a valid and an altered ciphertext. Run under Valgrind 3.26 on Linux AArch64 for this change (0 errors; the leaky run exits 99); CI runs it on x86-64 and AArch64.
+- **Memory checker** (`spec/probes/secret_taint.cr` under Valgrind): the seeds d and z, the message, and ŝ and z of an expanded key read back are undefined memory; Memcheck reports no branch or address computed from them through key generation, encapsulation, and decapsulation of a valid and an altered ciphertext. Run under Valgrind 3.26 on Linux AArch64 for this change (0 errors; the leaky run exits 99); CI runs it on x86-64 and AArch64.
 - **Compiled code** (`scripts/check_secret_flow.rb`): the checker treats every pointer that ML-KEM's polynomial arithmetic and the Keccak permutation receive as secret memory, and the matrix sampler as a function for public data that a secret may reach only through `Declassification.reveal`. Leaks planted for the test (a branch on a coefficient in compression, a table read indexed by a coefficient in the NTT) were both reported.
 
 ## Speed

@@ -79,7 +79,7 @@ context.list_of_key_share_groups = [Beryl::TLS::NamedGroup::MLKEM1024]
 context.list_of_cipher_suites = [Beryl::TLS::CipherSuite::TLS_AES_256_GCM_SHA384]
 ```
 
-- A share of the wrong length, or an encapsulation key that fails the FIPS 203 §7.2 modulus check, ends the handshake with `illegal_parameter`. An altered ciphertext of the right length decapsulates to a secret the server does not hold (implicit rejection), and the handshake fails at Finished.
+- A share of the wrong length, or an encapsulation key that fails the FIPS 203 §7.2 modulus check, ends the handshake with `illegal_parameter`. An altered ciphertext of the right length decapsulates to a secret the server does not hold (implicit rejection), so the client cannot open the server's first encrypted record (EncryptedExtensions) and the handshake ends with `bad_record_mac`.
 - A server that lists `MLKEM1024` first asks for it with a HelloRetryRequest when the client lists it without a share, as for the hybrid.
 - This gives the key exchange and the suite of that profile. The profile also requires ML-DSA-87 for CertificateVerify and for every certificate in the chain, which Beryl does not have yet, so a Beryl connection is not CNSA 2.0 compliant on the strength of this group.
 

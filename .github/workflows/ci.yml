@@ -208,14 +208,15 @@ jobs:
       # Built first, then run pinned to one processor so the measurements are
       # not moved between cores. Each check is decided by two runs out of
       # three (spec/support/timing_leak_measurement.cr).
-      - name: "Timing: HMAC, the ciphers, the curve operations and ML-KEM-768 take the same time whatever the secret"
+      - name: "Timing: HMAC, the ciphers, the curve operations, ML-KEM and the ML-DSA signing arithmetic take the same time whatever the secret"
         run: |
-          crystal build --release spec/constant_time/hmac_timing_spec.cr spec/constant_time/cipher_timing_spec.cr spec/constant_time/public_key_timing_spec.cr spec/constant_time/kem_timing_spec.cr -o constant_time_specs
+          crystal build --release spec/constant_time/hmac_timing_spec.cr spec/constant_time/cipher_timing_spec.cr spec/constant_time/public_key_timing_spec.cr spec/constant_time/kem_timing_spec.cr spec/constant_time/signature_timing_spec.cr -o constant_time_specs
           taskset -c 1 ./constant_time_specs --tag constant_time
         env:
           BERYL_CONSTANT_TIME_MEASUREMENTS: "1000000"
           BERYL_PUBLIC_KEY_CONSTANT_TIME_MEASUREMENTS: "100000"
           BERYL_KEM_CONSTANT_TIME_MEASUREMENTS: "100000"
+          BERYL_SIGNATURE_CONSTANT_TIME_MEASUREMENTS: "20000"
 
   aarch64:
     name: Linux on AArch64 (hash and cipher instructions found at run time)
@@ -422,7 +423,7 @@ jobs:
         run: ./curve_differential_spec --tag differential -e "curve "
 
   kem-differential:
-    name: Differential against libcrypto 4.1.0, SHA-3, SHAKE and ML-KEM-768 (${{ matrix.runner }})
+    name: Differential against libcrypto 4.1.0, SHA-3, SHAKE, ML-KEM-768 and ML-KEM-1024 (${{ matrix.runner }})
     strategy:
       fail-fast: false
       matrix:
@@ -447,7 +448,7 @@ jobs:
         run: crystal build --release spec/differential/libcrypto_kem_differential_spec.cr -o kem_differential_spec
         env:
           PKG_CONFIG_PATH: ${{ runner.temp }}/interop-tools/openssl/lib/pkgconfig
-      - name: Run the differential (100,000 cases each for SHA3-256, SHA3-512, SHAKE128, SHAKE256 and ML-KEM-768)
+      - name: Run the differential (100,000 cases each for SHA3-256, SHA3-512, SHAKE128, SHAKE256, ML-KEM-768 and ML-KEM-1024)
         run: ./kem_differential_spec --tag differential -e "kem "
         env:
           LD_LIBRARY_PATH: ${{ runner.temp }}/interop-tools/openssl/lib
