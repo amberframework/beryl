@@ -71,6 +71,13 @@ SECRET_BUFFER_FUNCTION = /BitslicedAdvancedEncryptionStandard::|ChaCha20StreamCi
                           ModuleLatticeKeyEncapsulation::PolynomialRing::(?!sample_ntt|decode_12_below_modulus)|
                           ModuleLatticeDigitalSignature::PolynomialRing::(?!sample_ntt|sample_challenge<|use_hint)/x.freeze
 
+# ML-DSA's ring arithmetic, whose buffers stay secret in the function that
+# called it (see `visit_call`).
+SECRET_COEFFICIENT_FUNCTION = /ModuleLatticeDigitalSignature::PolynomialRing::(?!sample_ntt|sample_challenge<|use_hint)/.freeze
+
+# A struct of public numbers: an ML-KEM or ML-DSA parameter set.
+PUBLIC_PARAMETER_STRUCT = /\Aextractvalue %"[^"]*::ParameterSet" /.freeze
+
 # Methods of the cipher objects. A cipher object keeps integers that are
 # public (a round count, a tag size) beside buffers that are secret (a key,
 # round keys, a hash key), so every buffer loaded from the object is secret
@@ -102,7 +109,7 @@ PUBLIC_ARGUMENT = /\A%(?:exponent|count|start|bytesize)\z/.freeze
 PUBLIC_DATA_FUNCTION = /EllipticCurveSignatureEncoding::|::Arithmetic::(?:Point\#add_public|Point\#add_affine_public|to_affine_together)<|
                         ModuleLatticeKeyEncapsulation::PolynomialRing::(?:sample_ntt|decode_12_below_modulus)|
                         ModuleLatticeDigitalSignature::PolynomialRing::(?:sample_ntt|sample_challenge<|use_hint)|
-                        ModuleLatticeDigitalSignature::Scheme::(?:expand_matrix|encode_signature)/x.freeze
+                        ModuleLatticeDigitalSignatureScheme::(?:expand_matrix|encode_signature)/x.freeze
 
 # The one place a verdict computed from secrets may decide what happens
 # next (src/beryl/crypto/declassification.cr). Its result is public.
@@ -111,7 +118,7 @@ SKIPPED_FUNCTION = /Exception::new|raise</.freeze
 EXPECTED_LEAK = /SecretFlowProbe::leaky_/.freeze
 LIST_OF_EXPECTED_LEAKS = [/SecretFlowProbe::leaky_comparison</, /SecretFlowProbe::leaky_comparison_of_round_keys</,
                           /SecretFlowProbe::leaky_limb_lookup</, /SecretFlowProbe::leaky_table_selection</,
-                          /SecretFlowProbe::leaky_flags_clobber</].freeze
+                          /SecretFlowProbe::leaky_flags_clobber</, /SecretFlowProbe::leaky_coefficient_scan</].freeze
 COMPRESSION_FUNCTION = /#compress(?:_with_portable_code)?</.freeze
 
 # Instructions allowed in assembly: none of them takes a time that depends on
@@ -261,7 +268,7 @@ def parse_parameters(parameter_text)
     name = parameter.strip[/(#{VALUE_TOKEN})\z/, 1]
     next unless name
 
-    kind = if parameter.match?(/%"Slice\(UInt(?:8|32|64)\)"/) then :slice
+    kind = if parameter.match?(/%"Slice\((?:UInt(?:8|32|64)|Int32)\)"/) then :slice
            elsif parameter.strip.start_with?("ptr") then :pointer
            else :other
            end
@@ -373,7 +380,10 @@ class SecretFlow
         @secret_values[instruction.result] = true if source && secret?(source)
         # A slice built here, or returned by a call, still points where it did; an
         # optional slice (a union) still points where the slice inside it did.
-        @origin[instruction.result] = @origin[source] if source && @origin.key?(source)
+        # A number read out of a parameter set (a struct of public sizes
+        # beside the name of the set) points nowhere.
+        is_public_number = instruction.text.match?(PUBLIC_PARAMETER_STRUCT)
+        @origin[instruction.result] = @origin[source] if source && @origin.key?(source) && !is_public_number
       end
     when "getelementptr"
       visit_getelementptr(instruction, operands)
@@ -385,6 +395,11 @@ class SecretFlow
         # no call and no jump in between (a stack slot the optimizer shares).
       elsif pointer && leads_to_secret?(pointer)
         @secret_values[instruction.result] = true
+      elsif instruction.text.start_with?("load %\"Slice(Int32)\"")
+        # Coefficients kept in an object: the s₁, s₂ and t₀ of a decoded
+        # ML-DSA private key.
+        @origin[instruction.result] = [instruction.result, ""]
+        @secret_bases[instruction.result] = true
       elsif instruction.text.start_with?("load ptr")
         @origin[instruction.result] = [instruction.result, ""]
         # A buffer that a cipher object owns holds key material.
@@ -431,7 +446,7 @@ class SecretFlow
   def visit_assembly(instruction)
     template = instruction.text[/ asm (?:sideeffect |alignstack |inteldialect |unwind )*"((?:[^"\\]|\\.)*)"/, 1].to_s
     template = template.gsub(/\\([0-9A-Fa-f]{2})/) { Regexp.last_match(1).hex.chr }
-    list_of_arguments = instruction.text[/"\((.*)\)\z/, 1].to_s.scan(VALUE_TOKEN).select { |token| @defined[token] }
+    list_of_arguments = instruction.text[/"\((.*)\)(?: #\d+)?\z/, 1].to_s.scan(VALUE_TOKEN).select { |token| @defined[token] }
     if template.strip.empty?
       @secret_values[instruction.result] = true if instruction.result && list_of_arguments.any? { |argument| secret?(argument) }
       return
@@ -481,15 +496,22 @@ class SecretFlow
       return
     end
     if callee.match?(DECLASSIFICATION)
-      @list_of_declassifications << "#{@function.name}: #{callee}" if operands.any? { |operand| secret?(operand) }
+      @list_of_declassifications << "#{@function.name}: #{callee}" if operands.any? { |operand| secret?(operand) || leads_to_secret?(operand) }
       return
     end
 
     # A stack byte buffer handed to another function may come back holding a
-    # digest or a tag.
+    # digest or a tag, and any buffer handed to ML-DSA's ring arithmetic
+    # holds, or comes back holding, coefficients computed from the key (s₁,
+    # s₂, t₀, the mask y, w and its parts, c·s₁): secret in the caller from
+    # then on, until `Declassification.reveal` publishes them.
+    is_coefficient_arithmetic = callee.match?(SECRET_COEFFICIENT_FUNCTION)
     operands.each do |operand|
       origin = @origin[operand]
-      @secret_bases[origin[0]] = true if origin && byte_buffer_on_stack?(origin[0])
+      next unless origin
+
+      is_buffer_argument = instruction.text.match?(/(?:ptr(?: [a-z_]+(?:\([^)]*\))?)* |%"Slice\([^)]*\)" )#{Regexp.escape(operand)}(?![\w.])/)
+      @secret_bases[origin[0]] = true if byte_buffer_on_stack?(origin[0]) || is_coefficient_arithmetic && is_buffer_argument
     end
     if (state_paths = @state_paths_by_compression_function[callee])
       receiver = @origin[operands.first]
@@ -532,7 +554,15 @@ class SecretFlow
     @secret_values[instruction.result] = true if operands.any? { |operand| secret?(operand) }
     return unless POINTER_PASSING_OPCODES.include?(instruction.opcode)
 
-    source = operands.find { |operand| @origin.key?(operand) }
+    list_of_sources = operands
+    if instruction.opcode == "insertvalue"
+      # A struct being filled points where it already did, or where the
+      # pointer put into it does; a number put into it (a size read from
+      # another struct) says nothing about where it points.
+      inserted_pointer = instruction.text[/, ptr (#{VALUE_TOKEN}),/, 1]
+      list_of_sources = [operands.first, inserted_pointer].compact
+    end
+    source = list_of_sources.find { |operand| @origin.key?(operand) }
     return unless source
 
     origin = @origin[source]
@@ -579,8 +609,8 @@ list_of_functions.each { |function| puts "  #{function.name[0, 150]}" }
 puts "assembly statements checked by their text: #{assembly_statement_count}"
 puts "secret values passed on to another function (checked there): #{list_of_notes.uniq.size}"
 list_of_notes.uniq.each { |note| puts "  #{note[0, 260]}" }
-puts "verdicts revealed through Declassification.reveal: #{list_of_declassifications.uniq.size}"
-list_of_declassifications.uniq.each { |declassification| puts "  #{declassification[0, 260]}" }
+puts "values revealed through Declassification.reveal: #{list_of_declassifications.size} calls in #{list_of_declassifications.uniq.size} places"
+list_of_declassifications.group_by(&:itself).each { |declassification, list_of_calls| puts "  #{list_of_calls.size} × #{declassification[0, 260]}" }
 puts "findings in the deliberate leaks: #{expected.size}"
 expected.each { |finding| puts "  #{finding.function_name[/SecretFlowProbe::\w+/]}: #{finding.kind}: #{finding.text}" }
 puts "findings anywhere else: #{unexpected.size}"

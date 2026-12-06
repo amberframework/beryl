@@ -420,9 +420,10 @@ module Beryl::Crypto::V1::ModuleLatticeDigitalSignature
         signs ^= (signs ^ (signs >> 1)) & is_accepted.to_i64!.to_u64!
       end
       SecretWiping.wipe(stream.to_slice)
-      # Whether all τ coefficients were placed: false once in more than
-      # 2²⁰⁰ challenges, and the same for every key.
-      Declassification.reveal(current_index == COEFFICIENT_COUNT)
+      # Whether all τ coefficients were placed: false for fewer than one
+      # challenge in 2²⁰⁰, and the same for every key. Computed from c̃, so
+      # the caller passes it through `Declassification.reveal`.
+      current_index == COEFFICIENT_COUNT
     end
 
     # Writes into *hint* the *count* hint bits of *low* + *addend* and
@@ -457,9 +458,10 @@ module Beryl::Crypto::V1::ModuleLatticeDigitalSignature
 
     # One bit of MakeHint in the form of the reference code (`make_hint`
     # in `rounding.c`, the method of §5.1 of the Dilithium specification
-    # that FIPS 204 §6.2 allows in place of Algorithm 39): 1 when *low* is above γ₂, or below −γ₂, or equal to −γ₂ with
-    # *high* not zero; else 0. Built from masks, since it runs on an
-    # attempt that the hint-weight check may still reject.
+    # that FIPS 204 §6.2 allows in place of Algorithm 39): 1 when *low* is
+    # above γ₂, or below −γ₂, or equal to −γ₂ with *high* not zero; else 0.
+    # Built from masks, since it runs on an attempt that the hint-weight
+    # check may still reject.
     @[AlwaysInline]
     def self.hint_bit(low : Int32, high : Int32, low_order_range : Int32) : Int32
       is_above = (low_order_range &- low) >> 31
