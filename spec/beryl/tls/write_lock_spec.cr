@@ -127,11 +127,11 @@ end
 private def close_after_failure(client : TLS::Socket, server : TLS::Socket) : Nil
   begin
     server.close
-  rescue IO::Error
+  rescue IO::Error | TLS::Error
   end
   begin
     client.close
-  rescue IO::Error
+  rescue IO::Error | TLS::Error
   end
 end
 
