@@ -248,10 +248,18 @@ module Beryl::TLS
       write(Slice.new(pointerof(byte), 1))
     end
 
-    # Seals the gathered plaintext into a record and flushes the IO.
+    # Seals the gathered plaintext into a record and flushes the IO, both
+    # under one take of the write lock.
     def flush : self
-      write_pending_plaintext
-      unbuffered_flush
+      if @pending_plaintext_bytesize == 0
+        unbuffered_flush
+      else
+        handshake_outcome
+        @write_mutex.synchronize do
+          seal_pending_plaintext
+          @record_layer.flush
+        end
+      end
       self
     end
 
@@ -372,32 +380,48 @@ module Beryl::TLS
     private def write_pending_plaintext : Nil
       return if @pending_plaintext_bytesize == 0
       handshake_outcome
-      @write_mutex.synchronize do
-        return if @pending_plaintext_bytesize == 0
-        @is_sealing_pending_plaintext = true
-        begin
-          unbuffered_write(@pending_plaintext_storage[0, @pending_plaintext_bytesize])
-        ensure
-          @pending_plaintext_bytesize = 0
-          @is_sealing_pending_plaintext = false
+      @write_mutex.synchronize { seal_pending_plaintext }
+    end
+
+    # Seals the gathered plaintext into a record; the caller holds the
+    # write lock and ran the handshake.
+    private def seal_pending_plaintext : Nil
+      return if @pending_plaintext_bytesize == 0
+      @is_sealing_pending_plaintext = true
+      begin
+        with_io_errors do
+          write_application_data_holding_lock(outcome_for_sending, @pending_plaintext_storage[0, @pending_plaintext_bytesize])
         end
+      ensure
+        @pending_plaintext_bytesize = 0
+        @is_sealing_pending_plaintext = false
       end
     end
 
     private def write_application_data(slice : Bytes) : Nil
+      outcome = outcome_for_sending
+      @write_mutex.synchronize { write_application_data_holding_lock(outcome, slice) }
+    end
+
+    # The handshake result, once the connection may still send: after a
+    # fatal alert either way, nothing more is sent (§6.2).
+    private def outcome_for_sending : HandshakeOutcome
       outcome = handshake_outcome
-      # After a fatal alert either way, nothing more is sent (§6.2).
       raise ConnectionClosed.new("the connection failed earlier", AlertDescription::InternalError) if @has_failed
-      @write_mutex.synchronize do
-        # Checked under the lock, so a writer that waited on it while
-        # `close_write` sent close_notify sends nothing after it.
-        check_write_open
-        if @is_key_update_owed || is_key_worn_out?(slice.size)
-          with_alert_on_failure { send_key_update(outcome, KeyUpdateRequest::UpdateNotRequested) }
-          @is_key_update_owed = false
-        end
-        with_alert_on_failure { @record_layer.write_application_data(slice) }
+      outcome
+    end
+
+    # Seals *slice* into records and sends them; the caller holds the
+    # write lock.
+    private def write_application_data_holding_lock(outcome : HandshakeOutcome, slice : Bytes) : Nil
+      # Checked under the lock, so a writer that waited on it while
+      # `close_write` sent close_notify sends nothing after it.
+      check_write_open
+      if @is_key_update_owed || is_key_worn_out?(slice.size)
+        with_alert_on_failure { send_key_update(outcome, KeyUpdateRequest::UpdateNotRequested) }
+        @is_key_update_owed = false
       end
+      with_alert_on_failure { @record_layer.write_application_data(slice) }
     end
 
     def unbuffered_flush : Nil
