@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- TLS: `Socket#flush` takes the write lock once, where it took it three
+  times (sealing the gathered plaintext, the nested record write, then the
+  IO flush). Records, sequence numbers, KeyUpdates, close_notify and the
+  handling of a failed write are unchanged; a WebSocket or HTTP/2 server
+  that flushes each message saves two lock takes per message.
+
 - TLS: `Context#require_cnsa_2_profile` holds every connection of a
   context to the CNSA 2.0 profile for TLS 1.3
   (draft-becker-cnsa2-tls-profile-07): `TLS_AES_256_GCM_SHA384`,
