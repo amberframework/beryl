@@ -86,9 +86,10 @@ module Beryl::Certificates
     # :nodoc:
     #
     # A wildcard needs at least two labels after it and must not cover a
-    # public suffix (CA/Browser Forum baseline requirements §3.2.2.6).
+    # suffix from the ICANN section of the Public Suffix List (CA/Browser
+    # Forum baseline requirements §3.2.2.6; see `PublicSuffixList`).
     def self.wildcard_base_allowed?(base : String) : Bool
-      base.includes?('.') && !PublicSuffixList.public_suffix?(base)
+      base.includes?('.') && !PublicSuffixList.icann_public_suffix?(base)
     end
 
     # :nodoc:
