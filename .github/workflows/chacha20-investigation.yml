@@ -45,18 +45,33 @@ jobs:
       - name: Install dependencies
         if: steps.processor.outputs.measure == 'yes'
         run: shards install --frozen --skip-postinstall --skip-executables
-      - name: "Build the CI spec binary with the ChaCha20 example running the experiments"
+      - name: "Build the CI spec binary twice, its ChaCha20 example reading its inputs from the environment (key layout; general)"
         if: steps.processor.outputs.measure == 'yes'
         run: |
-          ruby scripts/investigation/patch_for_experiments.rb
-          git diff --stat
-          crystal build --release spec/constant_time/cipher_timing_spec.cr -o experiments
-          sha256sum experiments
-      - name: "Measure: six processes, each running every variant at 8,000,000 per class, the zero-key control first and last"
+          for shape in key general; do
+            cp spec/constant_time/cipher_timing_spec.cr /tmp/cipher_timing_spec.cr
+            ruby scripts/investigation/patch_for_experiments.rb $shape
+            git diff --stat
+            crystal build --release spec/constant_time/cipher_timing_spec.cr -o experiments_$shape
+            cp /tmp/cipher_timing_spec.cr spec/constant_time/cipher_timing_spec.cr
+          done
+          sha256sum experiments_*
+      - name: "Measure: six rounds of ten configurations at 8,000,000 per class, one process each, the zero-key controls in every round"
         if: steps.processor.outputs.measure == 'yes'
+        env:
+          BERYL_CONSTANT_TIME_MEASUREMENTS: "8000000"
         run: |
-          variants="zero-key-repeated,one-bit-key-repeated,all-ones-key-repeated,key-a-against-key-b-repeated,header-protection-repeated-sample,header-protection-zero-sample,zero-key-repeated-output-refilled,fixed-random-key-repeated,fixed-random-key-nonce-per-slot,fixed-message-nonce-per-slot,zero-key-repeated"
-          for process in 1 2 3 4 5 6; do
-            echo "PROCESS $process"
-            BERYL_EXPERIMENT_VARIANTS="$variants" BERYL_CONSTANT_TIME_MEASUREMENTS=8000000 taskset -c 1 ./experiments --tag constant_time -e "ChaCha20 takes the same time" | grep "EXPERIMENT" || true
+          run() { label=$1; binary=$2; shift 2; env BERYL_EXPERIMENT_LABEL=$label "$@" taskset -c 1 ./experiments_$binary --tag constant_time -e "ChaCha20 takes the same time" | grep "^EXPERIMENT" || echo "EXPERIMENT $label produced no result"; }
+          for round in 1 2 3 4 5 6; do
+            echo "ROUND $round"
+            run K0-zero-key-against-random-keys key
+            run K1-one-bit-key-against-random-keys key BERYL_FIRST_KEY=01$(printf "00%.0s" $(seq 31))
+            run K2-all-ones-key-against-random-keys key BERYL_FIRST_KEY=$(printf "ff%.0s" $(seq 32))
+            run K3-key-a-against-key-b key BERYL_FIRST_KEY=fixed-random BERYL_SECOND_KEY=fixed-random
+            run K4-fixed-random-key-against-random-keys key BERYL_FIRST_KEY=fixed-random
+            run K5-zero-key-output-refilled key BERYL_REFILL_OUTPUT=1
+            run G0-zero-key-against-random-keys general
+            run G4-header-protection-repeated-sample general BERYL_FIRST_KEY=fixed-random BERYL_SECOND_KEY=same BERYL_FIRST_SAMPLE=fixed-random BERYL_INPUT_BYTESIZE=5
+            run G4z-header-protection-zero-sample general BERYL_FIRST_KEY=fixed-random BERYL_SECOND_KEY=same BERYL_FIRST_SAMPLE=$(printf "00%.0s" $(seq 16)) BERYL_INPUT_BYTESIZE=5
+            run G6-fixed-random-key-against-random-keys-fresh-nonces general BERYL_FIRST_KEY=fixed-random BERYL_FIRST_SAMPLE=random
           done
