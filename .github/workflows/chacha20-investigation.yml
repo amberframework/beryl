@@ -52,16 +52,20 @@ jobs:
           objdump -d --no-show-raw-insn -C investigation | awk '/ChaCha20StreamCipher::xor_keystream.*>:$/{p=1;print;next} p&&/^$/{p=0} p' > chacha20_body.txt
           echo "instructions: $(wc -l < chacha20_body.txt), using xmm: $(grep -c xmm chacha20_body.txt || true), ymm: $(grep -c ymm chacha20_body.txt || true), zmm: $(grep -c zmm chacha20_body.txt || true)"
           head -3 chacha20_body.txt
-      - name: "The CI check itself, unchanged, three times"
+      - name: "Measure: each process runs one layout; the CI check itself runs in the same rotation"
         if: steps.processor.outputs.measure == 'yes'
         run: |
           crystal build --release spec/constant_time/cipher_timing_spec.cr -o cipher_timing
-          for attempt in 1 2 3; do taskset -c 1 ./cipher_timing --tag constant_time -e "ChaCha20 takes the same time" | grep "constant time" || true; done
-        env:
-          BERYL_CONSTANT_TIME_MEASUREMENTS: "1000000"
-      - name: Measure
-        if: steps.processor.outputs.measure == 'yes'
-        run: taskset -c 1 ./investigation --tag chacha20_investigation
-        env:
-          BERYL_INVESTIGATION_MEASUREMENTS: "1000000,4000000"
-          BERYL_INVESTIGATION_REPETITIONS: "2"
+          for round in 1 2 3 4 5 6; do
+            echo "ROUND $round"
+            BERYL_CONSTANT_TIME_MEASUREMENTS=1000000 taskset -c 1 ./cipher_timing --tag constant_time -e "ChaCha20 takes the same time" | grep "constant time" || true
+            for variant in ci once twice-random random; do
+              BERYL_INVESTIGATION_VARIANT=$variant BERYL_INVESTIGATION_MEASUREMENTS=1000000 taskset -c 1 ./investigation --tag chacha20_investigation | grep INVESTIGATION || true
+            done
+          done
+          for round in 1 2; do
+            echo "ROUND large $round"
+            for variant in ci once twice-random; do
+              BERYL_INVESTIGATION_VARIANT=$variant BERYL_INVESTIGATION_MEASUREMENTS=4000000 taskset -c 1 ./investigation --tag chacha20_investigation | grep INVESTIGATION || true
+            done
+          done
