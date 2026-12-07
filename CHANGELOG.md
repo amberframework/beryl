@@ -7,8 +7,11 @@
 Post-quantum TLS from end to end: ML-DSA signatures (FIPS 204) in
 certificates and in the handshake, ML-KEM-1024 (FIPS 203) and its TLS
 group, and a CNSA 2.0 profile that holds every connection of a context to
-ML-KEM-1024, ML-DSA-87 and `TLS_AES_256_GCM_SHA384`. All of it is opt-in,
-so a context configured as before behaves as before. `Socket#flush` also
+ML-KEM-1024, ML-DSA-87 and `TLS_AES_256_GCM_SHA384`. The TLS parts are
+opt-in: the `MLKEM1024` group, the ML-DSA schemes on a client, and the
+profile. Certificate chain verification accepts ML-DSA keys and signatures
+with no setting, as it accepts Ed25519. Session tickets move to format 3,
+so a ticket sealed by 0.2.8 gets a full handshake. `Socket#flush` also
 takes its write lock once instead of three times.
 
 - Specs: the write-lock specs check that the KeyUpdate a peer asked for
@@ -29,6 +32,11 @@ takes its write lock once instead of three times.
   while a setting breaks it. It applies the profile's negotiation
   rules and is not a validation
   ([docs/tls.md](docs/tls.md#the-cnsa-20-profile)). (#74)
+- TLS: session tickets move to format 3, which records whether the
+  session met the CNSA 2.0 profile. A 0.2.9 server does not open a ticket
+  sealed by 0.2.8 (format 2) and gives its client a full handshake, so
+  servers that share a ticket key during a rolling upgrade refuse each
+  other's tickets until all of them run 0.2.9. (#74)
 - ML-DSA in certificates (RFC 9881) and in TLS (draft-ietf-tls-mldsa).
   Chain verification accepts ML-DSA-44, -65 and -87 keys and signatures,
   with the key usage rule of RFC 9881 §5; `Certificates.read_private_key`
