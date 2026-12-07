@@ -53,28 +53,29 @@ jobs:
           objdump -d --no-show-raw-insn -C investigation | awk '/ChaCha20StreamCipher::xor_keystream.*>:$/{p=1;print;next} p&&/^$/{p=0} p' > chacha20_body.txt
           echo "instructions: $(wc -l < chacha20_body.txt), using xmm: $(grep -c xmm chacha20_body.txt || true), ymm: $(grep -c ymm chacha20_body.txt || true), zmm: $(grep -c zmm chacha20_body.txt || true)"
           head -3 chacha20_body.txt
-      - name: "Build the ChaCha20 check: unchanged, and with three changes to its inputs"
+      - name: "Build the ChaCha20 check unchanged and as fixed in pull request (head 20a5fda)"
         if: steps.processor.outputs.measure == 'yes'
         run: |
           crystal build --release spec/constant_time/cipher_timing_spec.cr -o check_unchanged
-          for variant in fixed-random-key zero-key-nonce-per-slot aa-twice; do
-            cp spec/constant_time/cipher_timing_spec.cr /tmp/cipher_timing_spec.cr
-            ruby scripts/investigation/patch_chacha20_check.rb $variant
-            git diff --stat
-            crystal build --release spec/constant_time/cipher_timing_spec.cr -o check_$variant
-            cp /tmp/cipher_timing_spec.cr spec/constant_time/cipher_timing_spec.cr
-          done
+          cp spec/constant_time/cipher_timing_spec.cr /tmp/cipher_timing_spec.cr
+          cp scripts/investigation/cipher_timing_spec_with_fix.cr spec/constant_time/cipher_timing_spec.cr
+          git diff --stat
+          crystal build --release spec/constant_time/cipher_timing_spec.cr -o check_fixed
+          cp /tmp/cipher_timing_spec.cr spec/constant_time/cipher_timing_spec.cr
           sha256sum check_*
-      - name: "Measure: six rounds at 1,000,000 per class, then the unchanged check at 8,000,000 per class four times"
+      - name: "Measure: six rounds at 1,000,000 per class, then four at 8,000,000, each binary once per round"
         if: steps.processor.outputs.measure == 'yes'
         run: |
           for round in 1 2 3 4 5 6; do
             echo "ROUND $round"
-            for binary in unchanged fixed-random-key zero-key-nonce-per-slot aa-twice; do
+            for binary in unchanged fixed; do
               echo "BINARY $binary: $(BERYL_CONSTANT_TIME_MEASUREMENTS=1000000 taskset -c 1 ./check_$binary --tag constant_time -e "ChaCha20 takes the same time" | grep "constant time" || true)"
             done
           done
           for round in 1 2 3 4; do
             echo "ROUND $((round + 6))"
-            echo "BINARY unchanged_8m: $(BERYL_CONSTANT_TIME_MEASUREMENTS=8000000 taskset -c 1 ./check_unchanged --tag constant_time -e "ChaCha20 takes the same time" | grep "constant time" || true)"
+            for binary in unchanged fixed; do
+              echo "BINARY ${binary}_8m: $(BERYL_CONSTANT_TIME_MEASUREMENTS=8000000 taskset -c 1 ./check_$binary --tag constant_time -e "ChaCha20 takes the same time" | grep "constant time" || true)"
+            done
           done
+          echo "PLANTED: $(BERYL_CONSTANT_TIME_MEASUREMENTS=1000000 taskset -c 1 ./check_fixed --tag constant_time -e "key scan that stops" | grep "constant time" || true)"
