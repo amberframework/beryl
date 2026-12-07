@@ -251,14 +251,10 @@ module Beryl::TLS
     # Seals the gathered plaintext into a record and flushes the IO, both
     # under one take of the write lock.
     def flush : self
-      if @pending_plaintext_bytesize == 0
-        unbuffered_flush
-      else
-        handshake_outcome
-        @write_mutex.synchronize do
-          seal_pending_plaintext
-          @record_layer.flush
-        end
+      handshake_outcome if @pending_plaintext_bytesize > 0
+      @write_mutex.synchronize do
+        seal_pending_plaintext
+        @record_layer.flush
       end
       self
     end

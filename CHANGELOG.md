@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Specs: the write-lock specs check that the KeyUpdate a peer asked for
+  goes out before the next record (RFC 8446 §4.6.3) and only once, and a
+  broken write lock now fails them within seconds with a message instead
+  of stalling the run. `Socket#flush` reads as one block; its behavior is
+  unchanged.
+
 - TLS: `Socket#flush` takes the write lock once, where it took it three
   times (sealing the gathered plaintext, the nested record write, then the
   IO flush). Records, sequence numbers, KeyUpdates, close_notify and the

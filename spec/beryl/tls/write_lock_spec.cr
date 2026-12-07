@@ -3,9 +3,11 @@ require "../../spec_helper"
 private alias TLS = Beryl::TLS
 
 # A reentrant mutex that counts how often it is taken, nested takes
-# included, as `Beryl::TLS::Socket` takes its write lock.
+# included, as `Beryl::TLS::Socket` takes its write lock. It can also
+# signal the next fiber that comes to take it.
 private class CountingMutex < Mutex
   @take_count = Atomic(Int32).new(0)
+  @next_lock_reached : Channel(Nil)? = nil
 
   def initialize
     super(:reentrant)
@@ -19,8 +21,18 @@ private class CountingMutex < Mutex
     @take_count.set(0)
   end
 
+  # Signals *reached* once the next fiber comes to take the lock, before
+  # it waits on it.
+  def signal_next_lock(reached : Channel(Nil)) : Nil
+    @next_lock_reached = reached
+  end
+
   def lock : Nil
     @take_count.add(1)
+    if next_lock_reached = @next_lock_reached
+      @next_lock_reached = nil
+      next_lock_reached.send(nil)
+    end
     super
   end
 end
@@ -100,9 +112,26 @@ private def connect_with_controlled_client(&)
   client.write_mutex_for_spec = counting_mutex
   begin
     yield client, server, controlled_io, counting_mutex
-  ensure
-    client.close unless client.closed?
-    server.close unless server.closed?
+  rescue failure
+    close_after_failure(client, server)
+    raise failure
+  end
+  client.close unless client.closed?
+  server.close unless server.closed?
+end
+
+# Closes both ends after an example failed, so the failure is what the
+# run reports. A writer of a broken example can wait on a full socket
+# while it holds the write lock; the server closes first, so that write
+# fails and the client close that waits on the lock goes on.
+private def close_after_failure(client : TLS::Socket, server : TLS::Socket) : Nil
+  begin
+    server.close
+  rescue IO::Error
+  end
+  begin
+    client.close
+  rescue IO::Error
   end
 end
 
@@ -164,7 +193,7 @@ describe Beryl::TLS::Socket do
     end
 
     it "keeps a write from another fiber while the gathered plaintext is being sealed" do
-      connect_with_controlled_client do |client, server, controlled_io, _counting_mutex|
+      connect_with_controlled_client do |client, server, controlled_io, counting_mutex|
         client.print "a"
         entered = Channel(Nil).new(1)
         release = Channel(Nil).new(1)
@@ -176,13 +205,17 @@ describe Beryl::TLS::Socket do
           flushed.send(nil)
         end
         receive_within_five_seconds(entered, "the flush reaching the IO")
+        # The flush holds the lock while it waits in the IO, so the next
+        # fiber to come to the lock is the second writer.
+        second_writer_at_lock = Channel(Nil).new(1)
+        counting_mutex.signal_next_lock(second_writer_at_lock)
         written = Channel(Nil).new(1)
         spawn(name: "write lock spec second writer") do
           client.print "b"
         ensure
           written.send(nil)
         end
-        sleep 20.milliseconds
+        receive_within_five_seconds(second_writer_at_lock, "the second writer reaching the write lock")
         release.send(nil)
         receive_within_five_seconds(flushed, "the flush")
         receive_within_five_seconds(written, "the second write")
@@ -209,6 +242,17 @@ describe Beryl::TLS::Socket do
         server.flush
         server.sent_key_update_count.should eq(1)
         client.gets.should eq("pong")
+        # RFC 8446 §4.6.3: the KeyUpdate comes before the record, so the
+        # client opened "pong" as the first record under the new key.
+        client_read_protection = client.@record_layer.read_protection || fail "the client has no read protection"
+        client_read_protection.sequence_number.should eq(1)
+
+        # The KeyUpdate is owed once: the next flush sends none.
+        server.print "again\n"
+        server.flush
+        server.sent_key_update_count.should eq(1)
+        client.gets.should eq("again")
+        client_read_protection.sequence_number.should eq(2)
       end
     end
 
@@ -227,7 +271,7 @@ describe Beryl::TLS::Socket do
     end
 
     it "refuses a write that waited on the lock while close_write sent close_notify" do
-      connect_with_controlled_client do |client, server, controlled_io, _counting_mutex|
+      connect_with_controlled_client do |client, server, controlled_io, counting_mutex|
         client.print "last\n"
         entered = Channel(Nil).new(1)
         release = Channel(Nil).new(1)
@@ -239,6 +283,8 @@ describe Beryl::TLS::Socket do
           closed.send(nil)
         end
         receive_within_five_seconds(entered, "close_write reaching the IO")
+        late_writer_at_lock = Channel(Nil).new(1)
+        counting_mutex.signal_next_lock(late_writer_at_lock)
         refused = Channel(Exception?).new(1)
         spawn(name: "write lock spec late writer") do
           # A write of a whole record waits on the lock that close_write
@@ -248,7 +294,7 @@ describe Beryl::TLS::Socket do
         rescue error
           refused.send(error)
         end
-        sleep 20.milliseconds
+        receive_within_five_seconds(late_writer_at_lock, "the late write reaching the write lock")
         release.send(nil)
         receive_within_five_seconds(closed, "close_write")
         error = receive_within_five_seconds(refused, "the late write")
@@ -263,26 +309,41 @@ describe Beryl::TLS::Socket do
       connect_with_controlled_client do |client, server, _controlled_io, _counting_mutex|
         writer_count = 4
         message_count = 200
-        finished = Channel(Nil).new(writer_count)
+        finished = Channel(Exception?).new(writer_count)
         writer_count.times do |writer|
           spawn(name: "write lock spec writer #{writer}") do
             message_count.times do |message|
               client.print "#{writer}:#{message}\n"
               client.flush
             end
-          ensure
             finished.send(nil)
+          rescue error
+            finished.send(error)
           end
         end
-        list_of_last_messages = Array.new(writer_count, -1)
-        (writer_count * message_count).times do
-          line = server.gets || fail "the stream ended early"
-          writer, message = line.split(':').map(&.to_i)
-          message.should eq(list_of_last_messages[writer] + 1)
-          list_of_last_messages[writer] = message
+        # The reader runs in its own fiber, so a broken record stream fails
+        # the example within seconds instead of stalling the run.
+        read = Channel(Array(Int32) | Exception).new(1)
+        spawn(name: "write lock spec reader") do
+          list_of_last_messages = Array.new(writer_count, -1)
+          (writer_count * message_count).times do
+            line = server.gets || raise "the stream ended early"
+            writer, message = line.split(':').map(&.to_i)
+            expected_message = list_of_last_messages[writer] + 1
+            raise "writer #{writer} sent message #{message} where #{expected_message} was next" unless message == expected_message
+            list_of_last_messages[writer] = message
+          end
+          read.send(list_of_last_messages)
+        rescue error
+          read.send(error)
         end
-        writer_count.times { receive_within_five_seconds(finished, "a writer finishing") }
-        list_of_last_messages.should eq(Array.new(writer_count, message_count - 1))
+        read_result = receive_within_five_seconds(read, "reading every message")
+        fail "the reader stopped: #{read_result.message}" if read_result.is_a?(Exception)
+        writer_count.times do
+          writer_error = receive_within_five_seconds(finished, "a writer finishing")
+          fail "a writer stopped: #{writer_error.message}" if writer_error
+        end
+        read_result.should eq(Array.new(writer_count, message_count - 1))
       end
     end
   end
