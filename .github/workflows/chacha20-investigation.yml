@@ -7,6 +7,7 @@ on:
     paths:
       - ".github/workflows/chacha20-investigation.yml"
       - "spec/constant_time/chacha20_investigation_spec.cr"
+      - "scripts/investigation/**"
 
 permissions:
   contents: read
@@ -52,20 +53,25 @@ jobs:
           objdump -d --no-show-raw-insn -C investigation | awk '/ChaCha20StreamCipher::xor_keystream.*>:$/{p=1;print;next} p&&/^$/{p=0} p' > chacha20_body.txt
           echo "instructions: $(wc -l < chacha20_body.txt), using xmm: $(grep -c xmm chacha20_body.txt || true), ymm: $(grep -c ymm chacha20_body.txt || true), zmm: $(grep -c zmm chacha20_body.txt || true)"
           head -3 chacha20_body.txt
-      - name: "Measure: each process runs one layout; the CI check itself runs in the same rotation"
+      - name: "Build the ChaCha20 check five ways: unchanged, three key layouts, and inside the investigation binary"
         if: steps.processor.outputs.measure == 'yes'
         run: |
-          crystal build --release spec/constant_time/cipher_timing_spec.cr -o cipher_timing
-          for round in 1 2 3 4 5 6; do
-            echo "ROUND $round"
-            BERYL_CONSTANT_TIME_MEASUREMENTS=1000000 taskset -c 1 ./cipher_timing --tag constant_time -e "ChaCha20 takes the same time" | grep "constant time" || true
-            for variant in ci once twice-random random; do
-              BERYL_INVESTIGATION_VARIANT=$variant BERYL_INVESTIGATION_MEASUREMENTS=1000000 taskset -c 1 ./investigation --tag chacha20_investigation | grep INVESTIGATION || true
-            done
+          crystal build --release spec/constant_time/cipher_timing_spec.cr -o check_unchanged
+          for variant in fixed aa-twice aa-once; do
+            cp spec/constant_time/cipher_timing_spec.cr /tmp/cipher_timing_spec.cr
+            ruby scripts/investigation/patch_chacha20_check.rb $variant
+            git diff --stat
+            crystal build --release spec/constant_time/cipher_timing_spec.cr -o check_$variant
+            cp /tmp/cipher_timing_spec.cr spec/constant_time/cipher_timing_spec.cr
           done
-          for round in 1 2; do
-            echo "ROUND large $round"
-            for variant in ci once twice-random; do
-              BERYL_INVESTIGATION_VARIANT=$variant BERYL_INVESTIGATION_MEASUREMENTS=4000000 taskset -c 1 ./investigation --tag chacha20_investigation | grep INVESTIGATION || true
+          cp investigation check_in_investigation_binary
+          sha256sum check_*
+      - name: "Measure: eight rounds, each binary once per round, the ChaCha20 check alone at 1,000,000 per class"
+        if: steps.processor.outputs.measure == 'yes'
+        run: |
+          for round in 1 2 3 4 5 6 7 8; do
+            echo "ROUND $round"
+            for binary in unchanged fixed aa-twice aa-once in_investigation_binary; do
+              echo "BINARY $binary: $(BERYL_CONSTANT_TIME_MEASUREMENTS=1000000 taskset -c 1 ./check_$binary --tag constant_time -e "ChaCha20 takes the same time" | grep "constant time" || true)"
             done
           done
