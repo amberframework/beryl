@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- TLS: `Context#require_cnsa_2_profile` holds every connection of a
+  context to the CNSA 2.0 profile for TLS 1.3
+  (draft-becker-cnsa2-tls-profile-07): `TLS_AES_256_GCM_SHA384`,
+  `MLKEM1024` and `mldsa87` alone, ML-DSA-87 chains on both ends,
+  resumption only of sessions established under it, and no handshake
+  while a setting breaks it. It applies the profile's negotiation
+  rules and is not a validation
+  ([docs/tls.md](docs/tls.md#the-cnsa-20-profile)).
+
 - ML-DSA in certificates (RFC 9881) and in TLS (draft-ietf-tls-mldsa).
   Chain verification accepts ML-DSA-44, -65 and -87 keys and signatures,
   with the key usage rule of RFC 9881 §5; `Certificates.read_private_key`

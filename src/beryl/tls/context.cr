@@ -3,6 +3,7 @@ require "./certificate_verifier"
 require "./session_ticket"
 require "./limits"
 require "./client_verify_mode"
+require "./cnsa_2_profile"
 
 module Beryl::TLS
   # Whether a client checks the server's certificate chain.
@@ -31,6 +32,106 @@ module Beryl::TLS
     #
     # Where random values come from; replaced only by specs.
     property randomness : HandshakeRandomness = HandshakeRandomness.new
+
+    # Whether this context holds every connection to the CNSA 2.0 profile
+    # for TLS (see `require_cnsa_2_profile`).
+    getter? requires_cnsa_2_profile : Bool = false
+
+    # Holds every connection made with this context to the CNSA 2.0 profile
+    # for TLS 1.3 (draft-becker-cnsa2-tls-profile-07), with no fallback: a
+    # peer that cannot meet it gets no connection (§5, "the session MUST
+    # fail if any aspect of CNSA compliance is not achieved").
+    #
+    # It sets the cipher suites to TLS_AES_256_GCM_SHA384, the groups and
+    # key shares to MLKEM1024 and the signature schemes to mldsa87, each on
+    # its own, and from then on:
+    # - a handshake does not start while any of those lists holds anything
+    #   else, while a client skips server verification, while a server
+    #   asks for client certificates without requiring one, or while a
+    #   chain this context presents is not an ML-DSA-87 chain;
+    # - a peer's chain must have an ML-DSA-87 leaf key and ML-DSA-87
+    #   signatures on every certificate, and is refused with
+    #   `unsupported_certificate` otherwise;
+    # - a session is resumed only when it was established under the profile.
+    #
+    # Tickets and cached sessions from before this call are dropped. The
+    # rest of the profile is how Beryl always behaves: TLS 1.3 alone,
+    # `psk_dhe_ke` alone, no early data.
+    #
+    # This is not a validation. Certificate status (§11) and the CNSA
+    # certificate profile stay with whoever issues and distributes the
+    # certificates and their revocation lists.
+    def require_cnsa_2_profile : Nil
+      @requires_cnsa_2_profile = true
+      @list_of_cipher_suites = [Cnsa2Profile::CIPHER_SUITE]
+      @list_of_groups = [Cnsa2Profile::GROUP]
+      apply_cnsa_2_profile
+      # What the context already holds is checked now; every setting is
+      # checked again, with the ones set later, when a connection starts.
+      # The switch stays on either way, so a context that cannot meet the
+      # profile makes no connection.
+      violation = cnsa_2_profile_violation(is_starting_connection: false)
+      raise Error.new("the CNSA 2.0 profile cannot be applied to this context: #{violation}") if violation
+    end
+
+    # :nodoc:
+    #
+    # Raises `Error` when this context requires the CNSA 2.0 profile and
+    # its settings do not meet it. Each handshake calls it first, so the
+    # order in which the settings and the switch were set does not matter.
+    def check_cnsa_2_profile : Nil
+      return unless requires_cnsa_2_profile?
+      violation = cnsa_2_profile_violation
+      raise Error.new("this context requires the CNSA 2.0 profile, and #{violation}") if violation
+    end
+
+    # Returns the first setting of this context that breaks the CNSA 2.0
+    # profile, in words, or nil when every setting meets it. Every setting
+    # a connection under the profile depends on is read here
+    # (`Cnsa2Profile::CLIENT_SETTING_DECISIONS` and
+    # `SERVER_SETTING_DECISIONS` list them all). With
+    # *is_starting_connection* false, a setting that is still unset (a
+    # server's certificate, a verifier built on first use) is passed over.
+    def cnsa_2_profile_violation(*, is_starting_connection : Bool = true) : String?
+      unless list_of_cipher_suites == [Cnsa2Profile::CIPHER_SUITE]
+        return "its cipher suites are not TLS_AES_256_GCM_SHA384 alone"
+      end
+      return "its groups are not MLKEM1024 alone" unless list_of_groups == [Cnsa2Profile::GROUP]
+      role_cnsa_2_profile_violation(is_starting_connection)
+    end
+
+    # :nodoc:
+    #
+    # The names of this context's settings (its instance variables), for the
+    # spec that holds `Cnsa2Profile`'s decision tables complete.
+    def list_of_setting_names : Array(String)
+      {{ @type.instance_vars.map(&.name.stringify) }}
+    end
+
+    # Raises `ArgumentError` unless *list_of_schemes* is a list a TLS 1.3
+    # peer may be sent: at least one scheme (RFC 9846 §4.2.3), each one that
+    # CertificateVerify can carry and Beryl verifies.
+    protected def check_signature_schemes(list_of_schemes : Array(SignatureScheme)) : Nil
+      raise ArgumentError.new("a list of signature schemes holds at least one scheme") if list_of_schemes.empty?
+      list_of_schemes.each do |scheme|
+        next if scheme.ml_dsa? || CertificateVerifier::LIST_OF_VERIFIED_SIGNATURE_SCHEMES.includes?(scheme)
+        raise ArgumentError.new("#{scheme} is not a scheme TLS 1.3 signs CertificateVerify with, or not one Beryl verifies")
+      end
+    end
+
+    private abstract def apply_cnsa_2_profile : Nil
+    private abstract def role_cnsa_2_profile_violation(is_starting_connection : Bool) : String?
+
+    # :nodoc:
+    #
+    # Raises `Error` with `unsupported_certificate` when this context
+    # requires the CNSA 2.0 profile and the peer's *list_of_certificates*
+    # does not meet it.
+    def check_cnsa_2_profile_of_peer_chain(list_of_certificates : Array(Certificates::Certificate)) : Nil
+      return unless requires_cnsa_2_profile?
+      violation = Cnsa2Profile.chain_violation(list_of_certificates)
+      raise Error.new("the CNSA 2.0 profile is required, and #{violation}", AlertDescription::UnsupportedCertificate) if violation
+    end
 
     # Sets one ALPN protocol, as `OpenSSL::SSL::Context#alpn_protocol=`.
     def alpn_protocol=(protocol : String) : String
@@ -62,7 +163,7 @@ module Beryl::TLS
       # ML-DSA schemes (`MlDsa44`, `MlDsa65`, `MlDsa87`) are supported and
       # left out of this default: a context that lists one accepts a
       # server whose certificate holds an ML-DSA key.
-      property list_of_signature_schemes : Array(SignatureScheme) = [
+      getter list_of_signature_schemes : Array(SignatureScheme) = [
         SignatureScheme::EcdsaSecp256r1Sha256, SignatureScheme::RsaPssRsaeSha256, SignatureScheme::RsaPssRsaeSha384,
         SignatureScheme::RsaPssRsaeSha512, SignatureScheme::Ed25519, SignatureScheme::EcdsaSecp384r1Sha384,
       ]
@@ -70,6 +171,15 @@ module Beryl::TLS
       # X25519MLKEM768 and X25519, as Chrome sends them, so a server
       # without ML-KEM answers with X25519 and no HelloRetryRequest.
       property list_of_key_share_groups : Array(NamedGroup) = [NamedGroup::X25519MLKEM768, NamedGroup::X25519]
+
+      # Sets the schemes accepted in CertificateVerify. Raises
+      # `ArgumentError` for an empty list and for a scheme TLS 1.3 does not
+      # sign CertificateVerify with.
+      def list_of_signature_schemes=(list_of_schemes : Array(SignatureScheme)) : Array(SignatureScheme)
+        check_signature_schemes(list_of_schemes)
+        @list_of_signature_schemes = list_of_schemes
+      end
+
       @trust_store : Certificates::TrustStore? = nil
       @certificate_verifier : CertificateVerifier? = nil
       @certified_key : CertifiedKey? = nil
@@ -160,6 +270,34 @@ module Beryl::TLS
         @certificate_verifier = nil
         @verify_mode = mode
       end
+
+      private def apply_cnsa_2_profile : Nil
+        @list_of_key_share_groups = [Cnsa2Profile::GROUP]
+        # The profile puts its own values first in every list, where a
+        # GREASE value would otherwise lead.
+        @is_sending_grease = false
+        @list_of_signature_schemes = [Cnsa2Profile::SIGNATURE_SCHEME]
+        @session_cache = SessionCache.new
+      end
+
+      private def role_cnsa_2_profile_violation(is_starting_connection : Bool) : String?
+        return "its key shares are not MLKEM1024 alone" unless list_of_key_share_groups == [Cnsa2Profile::GROUP]
+        return "its signature schemes are not mldsa87 alone" unless list_of_signature_schemes == [Cnsa2Profile::SIGNATURE_SCHEME]
+        return "it does not verify the server's certificate" unless verify_mode.peer?
+        return "it sends GREASE values, which would lead its lists" if is_sending_grease?
+        # §8, §8.4: the server is authenticated by a chain to a trusted
+        # authority, so the verifier in use has to be one that does that.
+        verifier = is_starting_connection ? certificate_verifier : @certificate_verifier
+        if verifier && !verifier.validates_chain_to_trust_anchor?
+          return "its certificate verifier (#{verifier.class}) does not validate a chain to a trust anchor"
+        end
+        if key = certified_key?
+          if violation = Cnsa2Profile.chain_violation(key.list_of_certificates)
+            return "in its own chain, #{violation}"
+          end
+        end
+        nil
+      end
     end
 
     # Server settings.
@@ -191,7 +329,15 @@ module Beryl::TLS
       # The signature schemes this server asks for in a CertificateRequest
       # and accepts in a client's CertificateVerify, in order. The ML-DSA
       # schemes are supported and left out of this default.
-      property list_of_signature_schemes : Array(SignatureScheme) = CertificateVerifier::LIST_OF_VERIFIED_SIGNATURE_SCHEMES.dup
+      getter list_of_signature_schemes : Array(SignatureScheme) = CertificateVerifier::LIST_OF_VERIFIED_SIGNATURE_SCHEMES.dup
+
+      # Sets the schemes asked of clients. Raises `ArgumentError` for an
+      # empty list and for a scheme TLS 1.3 does not sign CertificateVerify
+      # with.
+      def list_of_signature_schemes=(list_of_schemes : Array(SignatureScheme)) : Array(SignatureScheme)
+        check_signature_schemes(list_of_schemes)
+        @list_of_signature_schemes = list_of_schemes
+      end
 
       # How many tickets the server sends after a full handshake.
       getter session_ticket_count : Int32 = 1
@@ -315,6 +461,35 @@ module Beryl::TLS
       # Whether the server sends session tickets.
       def session_tickets_enabled? : Bool
         @session_ticket_count > 0
+      end
+
+      private def apply_cnsa_2_profile : Nil
+        @list_of_signature_schemes = [Cnsa2Profile::SIGNATURE_SCHEME]
+        @ticket_key = Random::Secure.random_bytes(32)
+      end
+
+      private def role_cnsa_2_profile_violation(is_starting_connection : Bool) : String?
+        return "its signature schemes are not mldsa87 alone" unless list_of_signature_schemes == [Cnsa2Profile::SIGNATURE_SCHEME]
+        if client_verify_mode.optional?
+          return "it asks for a client certificate without requiring one (§8.4: an empty Certificate ends the handshake)"
+        end
+        # §8.4: a client chain not signed by a known, trusted authority ends
+        # the handshake, so the verifier in use has to check that.
+        if client_verify_mode.requests_certificate?
+          verifier = is_starting_connection ? client_certificate_verifier : @client_certificate_verifier
+          if verifier && !verifier.validates_chain_to_trust_anchor?
+            return "its client certificate verifier (#{verifier.class}) does not validate a chain to a trust anchor"
+          end
+        end
+        list_of_own_keys = list_of_certified_keys_by_server_name.values
+        has_single_key = !@certified_key.nil? || !@list_of_chain_certificates.nil?
+        list_of_own_keys << certified_key if has_single_key || (is_starting_connection && list_of_own_keys.empty?)
+        list_of_own_keys.each do |key|
+          if violation = Cnsa2Profile.chain_violation(key.list_of_certificates)
+            return "in a chain it presents, #{violation}"
+          end
+        end
+        nil
       end
 
       # Whether the server asks for a client certificate, and whether one is

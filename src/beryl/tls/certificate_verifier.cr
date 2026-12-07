@@ -22,6 +22,14 @@ module Beryl::TLS
     # (leaf first) is not trusted for *hostname*.
     abstract def verify_chain(chain : Array(Certificates::Certificate), hostname : String?) : Nil
 
+    # Whether `verify_chain` accepts a chain only when it leads to a trust
+    # anchor this verifier holds. False unless a verifier says otherwise, so
+    # a verifier written elsewhere has to declare it; a context held to the
+    # CNSA 2.0 profile starts no handshake with one that does not.
+    def validates_chain_to_trust_anchor? : Bool
+      false
+    end
+
     # :nodoc:
     #
     # The alert a failed chain verification is reported with (RFC 9846
@@ -101,6 +109,10 @@ module Beryl::TLS
   # the `serverAuth` purpose, the digitalSignature key usage when present,
   # and the RFC 9525 name or IP address check.
   class WebPkiVerifier < CertificateVerifier
+    def validates_chain_to_trust_anchor? : Bool
+      true
+    end
+
     getter trust_store : Certificates::TrustStore
 
     def initialize(@trust_store : Certificates::TrustStore = Certificates::TrustStore.mozilla, *,
@@ -135,6 +147,10 @@ module Beryl::TLS
   # verifier = Beryl::TLS::ClientCertificateVerifier.new(Beryl::Certificates::TrustStore.from_pem(File.read("clients-ca.pem")))
   # ```
   class ClientCertificateVerifier < CertificateVerifier
+    def validates_chain_to_trust_anchor? : Bool
+      true
+    end
+
     getter trust_store : Certificates::TrustStore
 
     def initialize(@trust_store : Certificates::TrustStore, *, @time_source : -> Time = -> { Time.utc })

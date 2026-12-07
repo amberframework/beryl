@@ -138,6 +138,22 @@ describe "Beryl::TLS ML-DSA" do
       error.alert_description.should eq(TLS::AlertDescription::InternalError)
     end
 
+    it "does not verify an ML-DSA scheme under a P-256, RSA or Ed25519 key" do
+      content = Random::Secure.random_bytes(130)
+      {KeyKind::P256, KeyKind::Rsa2048, KeyKind::Ed25519}.each do |key_kind|
+        certified_key = TestCertificateAuthority::Authority.new.issue(key_kind)
+        leaf = certified_key.list_of_certificates.first
+        key = leaf.subject_public_key_info.verification_key || fail "the leaf key was not read"
+        signature = certified_key.sign(certified_key.list_of_signature_schemes.first, content, TLS::HandshakeRandomness.new)
+        LIST_OF_PARAMETER_SETS.each do |_, scheme|
+          TLS::CertificateVerifier.scheme_fits_key?(leaf, scheme).should be_false
+          TLS::CertificateVerifier.verify_with_key(key, scheme, content, signature).should be_false
+          error = expect_raises(TLS::Error) { certified_key.sign(scheme, content, TLS::HandshakeRandomness.new) }
+          error.alert_description.should eq(TLS::AlertDescription::InternalError)
+        end
+      end
+    end
+
     it "signs with fresh randomness: two signatures of one content differ and both verify" do
       certified_key = TestCertificateAuthority::Authority.new.issue(KeyKind::MlDsa65)
       content = Random::Secure.random_bytes(130)
@@ -201,12 +217,64 @@ describe "Beryl::TLS ML-DSA" do
       end
     end
 
+    it "is refused by the client when the server signs mldsa65 under an ML-DSA-87 leaf (decrypt_error: the key does not verify that scheme)" do
+      authority = TestCertificateAuthority::Authority.new("Beryl Test Root ML-DSA-87", key_kind: KeyKind::MlDsa87)
+      server_context = TLS::Context::Server.new
+      server_context.certified_key = TLS::CertifiedKey.new(authority.issue(KeyKind::MlDsa87).list_of_certificates,
+        authority.issue(KeyKind::MlDsa65).private_key)
+      client_context = client_accepting(authority, [TLS::SignatureScheme::MlDsa65, TLS::SignatureScheme::MlDsa87])
+      TlsHarness.connect(server_context, client_context) do |client, _|
+        error = client.should be_a(TLS::Error)
+        error.alert_description.should eq(TLS::AlertDescription::DecryptError)
+      end
+    end
+
+    it "is refused by the client when the server signs mldsa87 under an ML-DSA-65 leaf (decrypt_error)" do
+      authority = TestCertificateAuthority::Authority.new("Beryl Test Root ML-DSA-65", key_kind: KeyKind::MlDsa65)
+      server_context = TLS::Context::Server.new
+      server_context.certified_key = TLS::CertifiedKey.new(authority.issue(KeyKind::MlDsa65).list_of_certificates,
+        authority.issue(KeyKind::MlDsa87).private_key)
+      client_context = client_accepting(authority, [TLS::SignatureScheme::MlDsa65, TLS::SignatureScheme::MlDsa87])
+      TlsHarness.connect(server_context, client_context) do |client, _|
+        alert_of(client).should eq(TLS::AlertDescription::DecryptError)
+      end
+    end
+
     it "refuses an ML-DSA chain from an authority the client does not trust (unknown_ca)" do
       server_context, _ = post_quantum_server(KeyKind::MlDsa87)
       stranger = TestCertificateAuthority::Authority.new("Another Root", key_kind: KeyKind::MlDsa87)
       TlsHarness.connect(server_context, client_accepting(stranger, [TLS::SignatureScheme::MlDsa87])) do |client, _|
         alert_of(client).should eq(TLS::AlertDescription::UnknownCa)
       end
+    end
+  end
+
+  context "a context's list of signature schemes" do
+    it "is refused when empty, for a client and for a server" do
+      expect_raises(ArgumentError, /at least one scheme/) { TLS::Context::Client.new.list_of_signature_schemes = [] of TLS::SignatureScheme }
+      expect_raises(ArgumentError, /at least one scheme/) { TLS::Context::Server.new.list_of_signature_schemes = [] of TLS::SignatureScheme }
+    end
+
+    it "is refused when it names a scheme TLS 1.3 does not sign CertificateVerify with, and keeps the list it had" do
+      {TLS::SignatureScheme::RsaPkcs1Sha256, TLS::SignatureScheme::RsaPkcs1Sha1, TLS::SignatureScheme::EcdsaSha1}.each do |scheme|
+        client_context = TLS::Context::Client.new
+        earlier_list = client_context.list_of_signature_schemes.dup
+        expect_raises(ArgumentError, /not a scheme TLS 1.3 signs/) { client_context.list_of_signature_schemes = [TLS::SignatureScheme::MlDsa87, scheme] }
+        client_context.list_of_signature_schemes.should eq(earlier_list)
+        server_context = TLS::Context::Server.new
+        expect_raises(ArgumentError, /not a scheme TLS 1.3 signs/) { server_context.list_of_signature_schemes = [scheme] }
+        server_context.list_of_signature_schemes.should eq(TLS::CertificateVerifier::LIST_OF_VERIFIED_SIGNATURE_SCHEMES)
+      end
+    end
+
+    it "accepts the three ML-DSA schemes and every scheme Beryl verifies, for a client and for a server" do
+      list_of_schemes = LIST_OF_PARAMETER_SETS.map { |_, scheme| scheme } + TLS::CertificateVerifier::LIST_OF_VERIFIED_SIGNATURE_SCHEMES
+      client_context = TLS::Context::Client.new
+      client_context.list_of_signature_schemes = list_of_schemes
+      client_context.list_of_signature_schemes.should eq(list_of_schemes)
+      server_context = TLS::Context::Server.new
+      server_context.list_of_signature_schemes = list_of_schemes
+      server_context.list_of_signature_schemes.should eq(list_of_schemes)
     end
   end
 
@@ -228,6 +296,20 @@ describe "Beryl::TLS ML-DSA" do
         server = server.should be_a(TLS::Socket::Server)
         peer = server.peer_certificate || fail "the server holds no peer certificate"
         peer.subject_public_key_info.verification_key.should be_a(V1::MLDSA87::VerificationKey)
+      end
+    end
+
+    it "is refused by the server when the client signs mldsa65 under an ML-DSA-87 leaf (illegal_parameter)" do
+      server_context, authority = post_quantum_server(KeyKind::MlDsa87)
+      server_context.client_verify_mode = TLS::ClientVerifyMode::Required
+      server_context.client_trust_store = authority.trust_store
+      server_context.list_of_signature_schemes = [TLS::SignatureScheme::MlDsa65, TLS::SignatureScheme::MlDsa87]
+      server_context.session_ticket_count = 0
+      client_context = client_accepting(authority, [TLS::SignatureScheme::MlDsa87])
+      client_context.certified_key = TLS::CertifiedKey.new(authority.issue_client(KeyKind::MlDsa87).list_of_certificates,
+        authority.issue_client(KeyKind::MlDsa65).private_key)
+      TlsHarness.connect(server_context, client_context) do |_, server|
+        alert_of(server).should eq(TLS::AlertDescription::IllegalParameter)
       end
     end
 

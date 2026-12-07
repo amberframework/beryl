@@ -6,7 +6,7 @@
 # It sends one GET, prints the response, then one line that states what
 # was negotiated:
 #
-#     negotiated: TLSv1.3 TLS_AES_128_GCM_SHA256 X25519MLKEM768 alpn=h2 resumed=false
+#     negotiated: TLSv1.3 TLS_AES_128_GCM_SHA256 X25519MLKEM768 alpn=h2 resumed=false cnsa_2_profile=missed
 #
 # `--connections 2` connects twice with the same context, so the second
 # connection can resume the first's session; `--key-update` sends a
@@ -32,6 +32,7 @@ list_of_alpn_protocols = [] of String
 list_of_groups = [] of Beryl::TLS::NamedGroup
 list_of_cipher_suites = [] of Beryl::TLS::CipherSuite
 list_of_signature_schemes = [] of Beryl::TLS::SignatureScheme
+is_requiring_cnsa_2_profile = false
 
 OptionParser.parse do |parser|
   parser.banner = "Usage: https_client [options]"
@@ -58,6 +59,9 @@ OptionParser.parse do |parser|
   parser.on("--signature-schemes LIST", "Comma-separated CertificateVerify schemes to accept, e.g. MlDsa87 or EcdsaSecp256r1Sha256,MlDsa65") do |value|
     list_of_signature_schemes = value.split(',').map { |name| Beryl::TLS::SignatureScheme.parse(name) }
   end
+  parser.on("--cnsa-2-profile", "Hold the connection to the CNSA 2.0 profile: TLS_AES_256_GCM_SHA384, MLKEM1024 and mldsa87 alone") do
+    is_requiring_cnsa_2_profile = true
+  end
   parser.on("-h", "--help", "Show this help") do
     STDOUT.puts parser
     exit
@@ -81,6 +85,11 @@ unless list_of_groups.empty?
 end
 context.list_of_cipher_suites = list_of_cipher_suites unless list_of_cipher_suites.empty?
 context.list_of_signature_schemes = list_of_signature_schemes unless list_of_signature_schemes.empty?
+begin
+  context.require_cnsa_2_profile if is_requiring_cnsa_2_profile
+rescue error : Beryl::TLS::Error
+  abort error.message
+end
 
 connection_count.times do
   tcp_socket = TCPSocket.new(connect_address.empty? ? host : connect_address, port)
@@ -89,6 +98,6 @@ connection_count.times do
   socket << "GET " << path << " HTTP/1.1\r\nHost: " << host << "\r\nUser-Agent: " << user_agent << "\r\nConnection: close\r\n\r\n"
   socket.flush
   STDOUT.print socket.gets_to_end
-  STDOUT.puts "negotiated: #{socket.tls_version} #{socket.cipher} #{socket.group} alpn=#{socket.alpn_protocol || "-"} resumed=#{socket.resumed?}"
+  STDOUT.puts "negotiated: #{socket.tls_version} #{socket.cipher} #{socket.group} alpn=#{socket.alpn_protocol || "-"} resumed=#{socket.resumed?} cnsa_2_profile=#{socket.meets_cnsa_2_profile? ? "met" : "missed"}"
   socket.close
 end
