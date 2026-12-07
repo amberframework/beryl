@@ -9,7 +9,7 @@
 # For each request it prints the TLS parameters of the connection the
 # request came on, so a test can read what a browser negotiated:
 #
-#     tls: 127.0.0.1:53211 TLSv1.3 TLS_AES_128_GCM_SHA256 X25519MLKEM768
+#     tls: 127.0.0.1:53211 TLSv1.3 TLS_AES_128_GCM_SHA256 X25519MLKEM768 cnsa_2_profile=missed
 #
 # `--client-verify required --client-ca clients-ca.pem` asks every client
 # for a certificate from that authority, and the response then names the
@@ -74,7 +74,7 @@ class ClientCertificateServer
   def connection_parameters(address : ::Socket::Address?) : String
     socket = @mutex.synchronize { @socket_by_address[address.to_s]? }
     return "#{address} unknown" unless socket
-    "#{address} #{socket.tls_version} #{socket.cipher} #{socket.group}"
+    "#{address} #{socket.tls_version} #{socket.cipher} #{socket.group} cnsa_2_profile=#{socket.meets_cnsa_2_profile? ? "met" : "missed"}"
   end
 end
 
@@ -135,7 +135,11 @@ if path = client_ca_path
   context.client_ca_certificates = path
 end
 context.client_certificate_verifier = Beryl::TLS::InsecureVerifier.new if is_accepting_any_client_chain
-context.require_cnsa_2_profile if is_requiring_cnsa_2_profile
+begin
+  context.require_cnsa_2_profile if is_requiring_cnsa_2_profile
+rescue error : Beryl::TLS::Error
+  abort error.message
+end
 
 tcp_server = TCPServer.new(host, port)
 tls_server = ClientCertificateServer.new(tcp_server, context)

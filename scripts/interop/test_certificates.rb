@@ -77,7 +77,9 @@ module TestCertificates
   # Makes a second root, with an ML-DSA-87 key (pq-ca.pem), and under it a
   # leaf of each ML-DSA parameter set for localhost and 127.0.0.1
   # (KIND.key, KIND.pem and KIND-chain.pem, leaf then root) and one
-  # ML-DSA-87 client certificate (client-mldsa87.*). `generate` runs first:
+  # ML-DSA-87 client certificate (client-mldsa87.*), and an ML-DSA-87 server
+  # leaf and client certificate under the P-256 root
+  # (mldsa87-under-p256.*, client-mldsa87-under-p256.*). `generate` runs first:
   # it writes the leaf's extension file. OpenSSL writes each private key in
   # the "both" form of RFC 9881 §6 (seed and expanded key).
   def self.generate_post_quantum(openssl, environment, directory)
@@ -99,6 +101,17 @@ module TestCertificates
         "-out", "client-mldsa87.pem", "-days", "20", "-extfile", "client.ext", chdir: directory)
     File.write(File.join(directory, "client-mldsa87-chain.pem"),
                File.read(File.join(directory, "client-mldsa87.pem")) + File.read(File.join(directory, "pq-ca.pem")))
+    # ML-DSA-87 leaves whose issuer is the P-256 root: the key is the one
+    # the CNSA 2.0 profile names and the chain is one it refuses (§8.4).
+    { "mldsa87-under-p256" => ["/CN=localhost", "leaf.ext"],
+      "client-mldsa87-under-p256" => ["/#{CLIENT_SUBJECT} mldsa87 under p256", "client.ext"] }.each do |name, (subject, extension_file)|
+      run(environment, openssl, "req", "-newkey", "ML-DSA-87", "-nodes", "-keyout", "#{name}.key", "-out", "#{name}.csr",
+          "-subj", subject, chdir: directory)
+      run(environment, openssl, "x509", "-req", "-in", "#{name}.csr", "-CA", "ca.pem", "-CAkey", "ca.key", "-CAcreateserial",
+          "-out", "#{name}.pem", "-days", "20", "-extfile", extension_file, chdir: directory)
+      File.write(File.join(directory, "#{name}-chain.pem"),
+                 File.read(File.join(directory, "#{name}.pem")) + File.read(File.join(directory, "ca.pem")))
+    end
   end
 
   def self.run(environment, *command, chdir:)

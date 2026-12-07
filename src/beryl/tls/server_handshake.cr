@@ -42,6 +42,10 @@ module Beryl::TLS
     @list_of_alpn_protocols_to_offer : Array(String)? = nil
     @secrets = HandshakeSecrets.new
 
+    # What the profile verdict of the outcome is computed from.
+    @list_of_signature_schemes_used = [] of SignatureScheme
+    @list_of_chains_presented = [] of Array(Certificates::Certificate)
+
     def initialize(@record_layer : RecordLayer, @context : Context::Server)
       @randomness = @context.randomness
     end
@@ -179,6 +183,8 @@ module Beryl::TLS
         content = Messages::CertificateVerify.signed_content(@transcript.digest(hash), is_server: true)
         signature = certified_key.sign(scheme, content, @randomness)
         write_and_record(Messages::CertificateVerify.new(scheme.value, signature).encode)
+        @list_of_signature_schemes_used << scheme
+        @list_of_chains_presented << certified_key.list_of_certificates
       end
       write_and_record(Messages::Finished.new(KeySchedule.finished_verify_data(hash, server_handshake_secret, @transcript.digest(hash))).encode)
 
@@ -214,9 +220,15 @@ module Beryl::TLS
       resumption_master_secret = @secrets.handed_on(schedule.resumption_master_secret(@transcript.digest(hash)))
       @transcript.clear
 
+      profile_violation = Cnsa2Profile.negotiation_violation(selection.cipher_suite, selection.group, @list_of_signature_schemes_used,
+        @list_of_chains_presented, is_resumed: !resumed_state.nil?,
+        is_resuming_profile_session: resumed_state.try(&.established_under_cnsa_2_profile?) || false)
+      if @context.requires_cnsa_2_profile? && profile_violation
+        raise Error.new("the CNSA 2.0 profile is required, and #{profile_violation}", AlertDescription::HandshakeFailure)
+      end
       outcome = HandshakeOutcome.new(selection.cipher_suite, client_application_secret, server_application_secret,
         exporter_master_secret, resumption_master_secret, selection.alpn_protocol, selection.server_name,
-        list_of_peer_certificates, !resumed_state.nil?, selection.peer_record_size_limit, selection.group)
+        list_of_peer_certificates, !resumed_state.nil?, selection.peer_record_size_limit, selection.group, profile_violation)
       send_session_tickets(client_hello, outcome)
       outcome
     end
@@ -301,6 +313,8 @@ module Beryl::TLS
       unless verifier.verify_signature(leaf, scheme, content, certificate_verify.signature)
         raise Error.new("the client's CertificateVerify does not verify", AlertDescription::DecryptError)
       end
+      @list_of_signature_schemes_used << scheme
+      @list_of_chains_presented << list_of_certificates
       @transcript.add(certificate_verify_message)
       list_of_certificates
     end
@@ -523,8 +537,10 @@ module Beryl::TLS
         next unless state
         next unless state.cipher_suite.hash_algorithm == hash
         # A context held to the CNSA 2.0 profile resumes only a session
-        # that used its suite (its ticket key dates from the switch).
-        next if @context.requires_cnsa_2_profile? && state.cipher_suite != Cnsa2Profile::CIPHER_SUITE
+        # whose ticket says, under the ticket key's authentication, that
+        # its handshake met the profile: whichever server sealed it, and
+        # whenever the key was set.
+        next if @context.requires_cnsa_2_profile? && !state.established_under_cnsa_2_profile?
         # A ticket from the future (another process's clock, or a forged
         # issue time under a shared key) is never resumed.
         age_milliseconds = now_milliseconds - state.issued_at_unix_milliseconds
@@ -579,7 +595,7 @@ module Beryl::TLS
         pre_shared_key = KeySchedule.resumption_pre_shared_key(hash, outcome.resumption_master_secret, nonce)
         age_add = IO::ByteFormat::BigEndian.decode(UInt32, @randomness.random_bytes(4))
         state = SealedSessionState.new(outcome.cipher_suite, pre_shared_key, Time.utc.to_unix_ms, lifetime, age_add,
-          outcome.alpn_protocol, outcome.server_name, list_of_peer_certificate_data)
+          outcome.alpn_protocol, outcome.server_name, list_of_peer_certificate_data, outcome.meets_cnsa_2_profile?)
         ticket = state.seal(@context.ticket_key)
         Crypto::SecretWiping.wipe(pre_shared_key)
         @record_layer.write_handshake(Messages::NewSessionTicket.new(lifetime, age_add, nonce, ticket).encode)

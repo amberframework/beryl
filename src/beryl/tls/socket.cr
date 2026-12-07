@@ -88,6 +88,21 @@ module Beryl::TLS
       handshake_outcome.resumed?
     end
 
+    # Whether this connection's handshake negotiated what the CNSA 2.0
+    # profile for TLS names and nothing else: TLS_AES_256_GCM_SHA384,
+    # ML-KEM-1024, mldsa87 in every CertificateVerify and ML-DSA-87 on
+    # every certificate presented; or, resumed, a session that did, with a
+    # fresh ML-KEM-1024 exchange. It reports what was negotiated, whether
+    # or not the context required the profile, and is not a validation.
+    def meets_cnsa_2_profile? : Bool
+      handshake_outcome.meets_cnsa_2_profile?
+    end
+
+    # Why `meets_cnsa_2_profile?` is false, or nil when it is true.
+    def cnsa_2_profile_violation : String?
+      handshake_outcome.cnsa_2_profile_violation
+    end
+
     # The negotiated key exchange group.
     def group : NamedGroup?
       handshake_outcome.group
@@ -697,7 +712,7 @@ module Beryl::TLS
           hostname, outcome.cipher_suite,
           KeySchedule.resumption_pre_shared_key(hash, outcome.resumption_master_secret, ticket.ticket_nonce),
           ticket.ticket, ticket.ticket_age_add, Time.instant, ticket.ticket_lifetime.seconds, outcome.alpn_protocol,
-          @context.certificate_verifier, @context.requires_cnsa_2_profile?))
+          @context.certificate_verifier, outcome.meets_cnsa_2_profile?))
       end
     end
 

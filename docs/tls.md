@@ -97,9 +97,10 @@ Beryl signs and verifies CertificateVerify with ML-DSA (FIPS 204): the schemes `
 
   The same list goes out as `signature_algorithms_cert`, which a server such as OpenSSL holds the whole chain to: list the scheme of every signature in the chain, not only the leaf's.
 - **Client certificates** work the same way in the other direction: a server lists the schemes it asks clients for in `Context::Server#list_of_signature_schemes`.
-- A scheme for another parameter set than the certificate's key is refused with `illegal_parameter` on a server and does not verify on a client.
+- A scheme for another parameter set than the certificate's key is refused: with `illegal_parameter` by a server, and by a client with `decrypt_error` (the key does not verify that scheme) or, when the client did not list the scheme, `illegal_parameter`.
+- `list_of_signature_schemes=` raises `ArgumentError` for an empty list and for a scheme TLS 1.3 does not sign CertificateVerify with (RSA PKCS #1 v1.5, SHA-1), on a client and on a server.
 
-With `MLKEM1024` and `TLS_AES_256_GCM_SHA384` listed as above and an ML-DSA-87 chain, every part of the handshake is post-quantum. The interop matrix runs that handshake against OpenSSL 4.1.0 in both roles, each parameter set in both roles, and ML-DSA-87 client certificates in both roles.
+With `MLKEM1024` and `TLS_AES_256_GCM_SHA384` listed as above and a chain in which the leaf's key is ML-DSA-87 and every certificate is signed with ML-DSA-87, the key exchange, the record protection and every signature of the handshake are post-quantum. The lists alone do not hold the chain to that: a peer whose ML-DSA-87 leaf was issued by a P-256 or RSA authority is accepted when that authority is trusted, and the chain's signatures are then classical. [The CNSA 2.0 profile](#the-cnsa-20-profile) closes that gap: under it a chain with any signature other than ML-DSA-87 ends the handshake with `unsupported_certificate`, and `Socket#meets_cnsa_2_profile?` answers for one connection. The interop matrix runs that handshake against OpenSSL 4.1.0 in both roles, each parameter set in both roles, and ML-DSA-87 client certificates in both roles.
 
 One size to know: an ML-DSA-87 certificate is about 7.4 KB and its signature 4.6 KB, so a chain of two with CertificateVerify is about 20 KB, and a session ticket for a client that presented such a chain carries that chain (tickets are skipped past 32 KiB of client certificates).
 
@@ -125,12 +126,21 @@ context.require_cnsa_2_profile
 | FIPS 203 checks, `illegal_parameter` on failure | as always for `MLKEM1024` | §5 |
 | `mldsa87` first and alone in signature_algorithms, signature_algorithms_cert and CertificateRequest | the one scheme in each; no GREASE value ahead of it (GREASE is turned off) | §8.1 to §8.3 |
 | Certificates signed with ML-DSA-87, CertificateVerify with ML-DSA-87 | a peer's chain must have an ML-DSA-87 leaf key and an ML-DSA-87 signature on every certificate, else `unsupported_certificate`; the context's own chains are held to the same | §8.4, §8.5 |
-| The client authenticates the server | a client that skips verification starts no handshake | §8 |
-| An empty client Certificate ends the handshake | `ClientVerifyMode::Optional` starts no handshake; `Required` answers `certificate_required` | §8.4 |
-| `psk_dhe_ke` alone; resumption allowed | as always; a session is resumed only when it was established under the profile, and tickets and cached sessions from before the call are dropped | §9, §10 |
+| Each end authenticates the other by a chain to a trusted authority | a client that skips verification starts no handshake, and neither does a context whose certificate verifier was replaced by one that does not declare that it validates chains to a trust anchor (`CertificateVerifier#validates_chain_to_trust_anchor?`; `InsecureVerifier` does not) | §8, §8.4 |
+| The client answers a CertificateRequest with a certificate; an empty client Certificate ends the handshake | a client with no certificate ends the handshake itself (`handshake_failure`, and an error that names the profile); on a server `ClientVerifyMode::Optional` starts no handshake and `Required` answers an empty Certificate with `certificate_required` | §8.4 |
+| `psk_dhe_ke` alone; resumption allowed | as always, with a fresh ML-KEM-1024 exchange. Each ticket records, sealed under the ticket key, whether the handshake it came from met the profile by what it negotiated; a server resumes only a ticket that says so, whichever context sealed it and whenever the ticket key was set, and a client offers only a cached session that did. Tickets and cached sessions from before the call are dropped | §9, §10 |
 | No early_data | as always | §12 |
 
-The lists stay ordinary properties, and a handshake checks them first: when one was changed after the call, when a chain the context presents is not an ML-DSA-87 chain, or when another setting above breaks the profile, the handshake does not start and the error says which. `Context#cnsa_2_profile_violation` returns the same words, or nil.
+The profile is a property of the whole context, checked twice:
+
+- **At the call.** `require_cnsa_2_profile` sets the lists, then reads every setting the context already holds and raises `Beryl::TLS::Error` ("the CNSA 2.0 profile cannot be applied to this context: ...") when one breaks the profile. The switch stays on, so that context makes no connection.
+- **At the start of every connection.** The same check runs over the context as it then stands, so the order of the configuration calls does not matter: a list changed after the call, a chain that is not an ML-DSA-87 chain, a replaced verifier or any other setting above ends the handshake before any handshake message is sent, and the error says which. `Context#cnsa_2_profile_violation` returns the same words, or nil.
+
+Every setting of a context has a written decision (set by the profile, checked, or free to change, with the reason) in `Cnsa2Profile::CLIENT_SETTING_DECISIONS` and `SERVER_SETTING_DECISIONS`. A spec compares those tables with the contexts' instance variables, so a setting added to a context later fails the suite until it is given a decision.
+
+A server that receives the profile's values among others selects the profile's values, as the draft asks ("MUST select ... if offered"); a peer that cannot use them gets no connection.
+
+**Asking a connection.** `Socket#meets_cnsa_2_profile?` answers from what one handshake negotiated, whether or not its context required the profile: the suite, the group, the scheme of every CertificateVerify and the signature on every certificate presented, or, for a resumed session, the ticket's record and the fresh exchange. `Socket#cnsa_2_profile_violation` says which rule a connection missed. Under the profile a handshake that would answer false ends with `handshake_failure` instead of connecting. Like the switch, the answer is about negotiation and is not a validation.
 
 Not covered: external pre-shared keys (§9; Beryl has none), DTLS (§13; Beryl has none), and fetching revocation lists or OCSP answers (§11).
 
@@ -145,7 +155,7 @@ context.private_key = "client.key"             # PKCS #8, SEC 1 or PKCS #1
 ```
 
 - The client signs CertificateVerify with the first scheme its key supports (P-256 `ecdsa_secp256r1_sha256`, RSA `rsa_pss_rsae_sha256/384/512`, `ed25519`) that the request's `signature_algorithms` lists, using the client context string (RFC 9846 §4.4.3). Certificate and CertificateVerify enter the transcript after the server's Finished and before the client's.
-- With no certificate configured, or no scheme in common, the client sends an empty Certificate and the server decides (§4.4.2.4).
+- With no certificate configured, or no scheme in common, the client sends an empty Certificate and the server decides (§4.4.2.4). A client held to [the CNSA 2.0 profile](#the-cnsa-20-profile) ends the handshake instead.
 - `certificate_authorities` is checked for its form (an empty list is a `decode_error`) and otherwise informational: a configured certificate is sent whatever authorities the server names.
 - A chain without its key, or a key without its chain, raises `Beryl::TLS::Error` naming the missing half when a handshake needs the certificate.
 
