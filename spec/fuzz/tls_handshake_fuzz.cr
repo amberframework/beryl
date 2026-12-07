@@ -182,7 +182,9 @@ module TlsHandshakeFuzz
       end
       retry_server = TlsHarness.server_context(key_kind)
       retry_server.list_of_groups = [TLS::NamedGroup::Secp256r1]
-      list_of_recordings << record("#{key_kind} HelloRetryRequest", retry_server, TlsHarness.client_context)
+      retry_client = TlsHarness.client_context
+      retry_client.list_of_signature_schemes |= retry_server.certified_key.list_of_signature_schemes
+      list_of_recordings << record("#{key_kind} HelloRetryRequest", retry_server, retry_client)
     end
     list_of_recordings
   end
