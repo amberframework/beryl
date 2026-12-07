@@ -8,6 +8,7 @@ on:
       - ".github/workflows/chacha20-investigation.yml"
       - "spec/constant_time/chacha20_investigation_spec.cr"
       - "scripts/investigation/**"
+      - "spec/constant_time/chacha20_experiment.cr"
 
 permissions:
   contents: read
@@ -16,11 +17,11 @@ jobs:
   measure:
     name: Measure (runner ${{ matrix.runner_index }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 50
     strategy:
       fail-fast: false
       matrix:
-        runner_index: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40]
+        runner_index: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60]
     steps:
       - name: State the processor
         run: |
@@ -44,38 +45,18 @@ jobs:
       - name: Install dependencies
         if: steps.processor.outputs.measure == 'yes'
         run: shards install --frozen --skip-postinstall --skip-executables
-      - name: Build
-        if: steps.processor.outputs.measure == 'yes'
-        run: crystal build --release spec/constant_time/chacha20_investigation_spec.cr -o investigation
-      - name: "Code path: the portable ChaCha20 the check calls (no run-time dispatch in it)"
+      - name: "Build the CI spec binary with the ChaCha20 example running the experiments"
         if: steps.processor.outputs.measure == 'yes'
         run: |
-          objdump -d --no-show-raw-insn -C investigation | awk '/ChaCha20StreamCipher::xor_keystream.*>:$/{p=1;print;next} p&&/^$/{p=0} p' > chacha20_body.txt
-          echo "instructions: $(wc -l < chacha20_body.txt), using xmm: $(grep -c xmm chacha20_body.txt || true), ymm: $(grep -c ymm chacha20_body.txt || true), zmm: $(grep -c zmm chacha20_body.txt || true)"
-          head -3 chacha20_body.txt
-      - name: "Build the ChaCha20 check unchanged and as fixed in pull request (head 20a5fda)"
-        if: steps.processor.outputs.measure == 'yes'
-        run: |
-          crystal build --release spec/constant_time/cipher_timing_spec.cr -o check_unchanged
-          cp spec/constant_time/cipher_timing_spec.cr /tmp/cipher_timing_spec.cr
-          cp scripts/investigation/cipher_timing_spec_with_fix.cr spec/constant_time/cipher_timing_spec.cr
+          ruby scripts/investigation/patch_for_experiments.rb
           git diff --stat
-          crystal build --release spec/constant_time/cipher_timing_spec.cr -o check_fixed
-          cp /tmp/cipher_timing_spec.cr spec/constant_time/cipher_timing_spec.cr
-          sha256sum check_*
-      - name: "Measure: six rounds at 1,000,000 per class, then four at 8,000,000, each binary once per round"
+          crystal build --release spec/constant_time/cipher_timing_spec.cr -o experiments
+          sha256sum experiments
+      - name: "Measure: six processes, each running every variant at 8,000,000 per class, the zero-key control first and last"
         if: steps.processor.outputs.measure == 'yes'
         run: |
-          for round in 1 2 3 4 5 6; do
-            echo "ROUND $round"
-            for binary in unchanged fixed; do
-              echo "BINARY $binary: $(BERYL_CONSTANT_TIME_MEASUREMENTS=1000000 taskset -c 1 ./check_$binary --tag constant_time -e "ChaCha20 takes the same time" | grep "constant time" || true)"
-            done
+          variants="zero-key-repeated,one-bit-key-repeated,all-ones-key-repeated,key-a-against-key-b-repeated,header-protection-repeated-sample,header-protection-zero-sample,zero-key-repeated-output-refilled,fixed-random-key-repeated,fixed-random-key-nonce-per-slot,fixed-message-nonce-per-slot,zero-key-repeated"
+          for process in 1 2 3 4 5 6; do
+            echo "PROCESS $process"
+            BERYL_EXPERIMENT_VARIANTS="$variants" BERYL_CONSTANT_TIME_MEASUREMENTS=8000000 taskset -c 1 ./experiments --tag constant_time -e "ChaCha20 takes the same time" | grep "EXPERIMENT" || true
           done
-          for round in 1 2 3 4; do
-            echo "ROUND $((round + 6))"
-            for binary in unchanged fixed; do
-              echo "BINARY ${binary}_8m: $(BERYL_CONSTANT_TIME_MEASUREMENTS=8000000 taskset -c 1 ./check_$binary --tag constant_time -e "ChaCha20 takes the same time" | grep "constant time" || true)"
-            done
-          done
-          echo "PLANTED: $(BERYL_CONSTANT_TIME_MEASUREMENTS=1000000 taskset -c 1 ./check_fixed --tag constant_time -e "key scan that stops" | grep "constant time" || true)"
