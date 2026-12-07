@@ -18,8 +18,9 @@ module Beryl::Certificates
   # - a presented name may start with one wildcard label `*`, which matches
   #   exactly one non-empty label of the reference name (§6.3); a wildcard
   #   anywhere else, a partial wildcard such as `f*.example.com`, and a
-  #   wildcard covering a whole public suffix (`*.com`, `*.co.uk`) do not
-  #   match;
+  #   wildcard covering a whole ICANN-section public suffix (`*.com`,
+  #   `*.co.uk`) do not match; one under a PRIVATE-section suffix
+  #   (`*.s3.amazonaws.com`) does (see `PublicSuffixList`);
   # - an IP address is compared with the subject alternative iPAddress
   #   entries only, byte for byte (§6.2.2).
   struct ServiceIdentity

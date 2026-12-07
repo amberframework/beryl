@@ -44,6 +44,13 @@ describe "a wildcard and the Public Suffix List" do
     wildcard_matches?("*.us-east-1.compute.amazonaws.com", "ec2-192-0-2-1.us-east-1.compute.amazonaws.com").should be_true
   end
 
+  it "accepts a wildcard over a registrable name whose parent is an ICANN suffix" do
+    # `amazonaws.com` is registrable under `com`; `s3.amazonaws.com` is the
+    # PRIVATE suffix one label below it.
+    wildcard_matches?("*.amazonaws.com", "s3.amazonaws.com").should be_true
+    Beryl::Certificates::PublicSuffixList.icann_public_suffix?("amazonaws.com").should be_false
+  end
+
   it "refuses a wildcard over an ICANN-section suffix" do
     wildcard_matches?("*.com", "example.com").should be_false
     wildcard_matches?("*.co.uk", "example.co.uk").should be_false

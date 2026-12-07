@@ -11,7 +11,9 @@ require "../spec_helper"
 LIMBO_SKIPPED_FEATURES = {} of String => String
 
 # Cases whose expected result Beryl departs from: one side of a
-# `conflicts_with` pair, or a rule where Beryl follows Go and OpenSSL.
+# `conflicts_with` pair, a rule where Beryl follows Go and OpenSSL, or an
+# expectation that conflicts with the requirement it cites (the
+# PRIVATE-section wildcard case, against baseline requirements §3.2.2.6).
 LIMBO_SKIPPED_CONFLICTS = {
   "webpki::eku::ee-without-eku"                               => "conflicts with rfc5280::eku::ee-without-eku, which Beryl follows: a leaf without extended key usage is accepted, as Go and OpenSSL accept it, so private CAs for PostgreSQL and MySQL keep working",
   "webpki::ca-as-leaf"                                        => "conflicts with rfc5280::ca-as-leaf and pathlen::validation-ignores-pathlen-in-leaf, which Beryl follows: a CA certificate may stand as leaf when its cA and keyCertSign agree",

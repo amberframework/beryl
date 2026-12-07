@@ -34,15 +34,15 @@ module Beryl::Certificates
       names = Set(String).new
       wildcard_parents = Set(String).new
       exceptions = Set(String).new
-      is_in_icann_section = false
+      in_icann_section = false
       TEXT.each_line do |line|
         rule = line.strip
         if rule.starts_with?(ICANN_SECTION_BEGIN)
-          is_in_icann_section = true
+          in_icann_section = true
         elsif rule.starts_with?(ICANN_SECTION_END)
           break
         end
-        next if !is_in_icann_section || rule.empty? || rule.starts_with?("//") || !rule.ascii_only?
+        next if !in_icann_section || rule.empty? || rule.starts_with?("//") || !rule.ascii_only?
 
         rule = rule.downcase
         if rule.starts_with?('!')
