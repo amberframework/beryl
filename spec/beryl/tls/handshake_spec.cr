@@ -127,6 +127,8 @@ describe "Beryl::TLS handshakes over a socket pair" do
           # A group outside the defaults (MLKEM1024) is listed as well as shared.
           client_context.list_of_groups |= [group]
           client_context.list_of_key_share_groups = [group]
+          # So is a signature scheme outside the defaults (ML-DSA).
+          client_context.list_of_signature_schemes |= server_context.certified_key.list_of_signature_schemes
           TlsHarness.connect(server_context, client_context) do |client_result, server_result|
             client, server = expect_connected(client_result, server_result)
             client.cipher.should eq(suite.to_s)

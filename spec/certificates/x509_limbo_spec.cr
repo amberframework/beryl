@@ -8,9 +8,7 @@ require "../spec_helper"
 # skipped.
 
 # Cases Beryl does not run, by feature, with the reason.
-LIMBO_SKIPPED_FEATURES = {
-  "has-mldsa" => "ML-DSA (RFC 9881) keys and signatures: ML-DSA in certificate verification is not written yet",
-}
+LIMBO_SKIPPED_FEATURES = {} of String => String
 
 # Cases whose expected result Beryl departs from: one side of a
 # `conflicts_with` pair, or a rule where Beryl follows Go and OpenSSL.

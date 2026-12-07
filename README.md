@@ -58,7 +58,7 @@ The calls on `Beryl::Crypto` always use the algorithm Beryl recommends today. `B
 | Authenticated encryption | XChaCha20-Poly1305, ChaCha20-Poly1305, AES-GCM; for existing formats AES-CBC | draft-irtf-cfrg-xchacha-03, RFC 8439, FIPS 197, SP 800-38D, SP 800-38A | [ciphers-and-aeads.md](docs/crypto/ciphers-and-aeads.md) |
 | Curves | X25519 key agreement, Ed25519 signatures, P-256 ECDSA (RFC 6979 nonces) and ECDH, P-384 ECDSA verification | RFC 7748, RFC 8032, FIPS 186-5, SP 800-186, SEC 1 | [public-key.md](docs/crypto/public-key.md) |
 | Key encapsulation | ML-KEM-768 and ML-KEM-1024 (post-quantum) | FIPS 203 | [key-encapsulation.md](docs/crypto/key-encapsulation.md) |
-| Post-quantum signatures | ML-DSA-44, ML-DSA-65 and ML-DSA-87 | FIPS 204 | [module-lattice-signatures.md](docs/crypto/module-lattice-signatures.md) |
+| Post-quantum signatures | ML-DSA-44, ML-DSA-65 and ML-DSA-87; in certificates and, when a context lists them, in TLS | FIPS 204, RFC 9881, draft-ietf-tls-mldsa | [module-lattice-signatures.md](docs/crypto/module-lattice-signatures.md) |
 | RSA | PKCS #1 v1.5 and PSS signatures, OAEP encryption, 2,048 to 4,096-bit private keys | RFC 8017 | [public-key.md](docs/crypto/public-key.md#rsa) |
 | Certificates | X.509 certificates, CRLs and private key files; chain verification against the pinned Mozilla roots or the system bundle; host names checked | RFC 5280, RFC 9525, RFC 7468 | [certificates.md](docs/certificates.md) |
 | TLS | TLS 1.3 client and server (`Beryl::TLS`), shaped like `OpenSSL::SSL`: groups X25519MLKEM768 (post-quantum hybrid, offered first), X25519 and secp256r1, and MLKEM1024 (ML-KEM-1024 alone), which a context can be set to and which is left out of the defaults; session tickets, HelloRetryRequest, ALPN, SNI, KeyUpdate, record size limit; TLS 1.3 only | RFC 8446 (9846), draft-ietf-tls-ecdhe-mlkem, RFC 8448, RFC 8449, RFC 7301, RFC 6066, RFC 8701 | [tls.md](docs/tls.md) |
@@ -155,7 +155,7 @@ Every row, with operations per second and its paired 95% interval, and how to re
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/brand/verified-dark.svg">
-  <img src="docs/brand/verified-light.svg" width="100%" alt="How Beryl is checked. x509-limbo: 9,795 cases run, every one matches its expected result. Differential against OpenSSL: 0 mismatches over 1,000,000 X25519 cases and 200,000 cases each for P-256, P-384 and Ed25519. Timing: the dudect statistic stays below 4.5 over 1,000,000 measurements per class for the curves on the build Mac. Fuzzing: 0 findings in 10,000,000 mutated DER inputs.">
+  <img src="docs/brand/verified-light.svg" width="100%" alt="How Beryl is checked. x509-limbo: 9,799 cases run, every one matches its expected result. Differential against OpenSSL: 0 mismatches over 1,000,000 X25519 cases and 200,000 cases each for P-256, P-384 and Ed25519. Timing: the dudect statistic stays below 4.5 over 1,000,000 measurements per class for the curves on the build Mac. Fuzzing: 0 findings in 10,000,000 mutated DER inputs.">
 </picture>
 
 ```mermaid
@@ -183,7 +183,7 @@ flowchart LR
 CI runs these on Linux x86-64 and Linux AArch64 for every pull request ([ci.yml](.github/workflows/ci.yml)); the one exception is the hash differential, below.
 
 - **Published vectors and Wycheproof.** 4,957 cases for the hashes and MACs, 2,957 for the curves, the NIST CAVP and Wycheproof files for the ciphers and RSA, and 5,947 Wycheproof cases whose keys are read from DER. Every vector file is pinned by sha256 and checked again before it is read.
-- **x509-limbo.** Of its 9,807 cases, 9,795 run and every one matches its expected result; the 12 skipped are printed with the reason.
+- **x509-limbo.** Of its 9,807 cases, 9,799 run and every one matches its expected result, the six ML-DSA cases of RFC 9881 among them; the 8 skipped are printed with the reason.
 - **Differential against OpenSSL.** Random inputs through both libraries, with outputs equal byte for byte and altered inputs refused by both: 1,000,000 cases per cipher and for X25519, 200,000 for Ed25519, P-256 and P-384, and 20,000, 5,000 and 2,000 per RSA scheme at 2,048, 3,072 and 4,096 bits. Certificates: 40,960 Certificate Transparency log chains get the same verdict as OpenSSL. The hashes and MACs (1,000,000 cases each) run on request, because they take one to two hours.
 - **dudect timing.** Each secret operation under a fixed secret against random secrets, with the Welch t statistic required below 4.5: 10,000,000 measurements per class for HMAC and the ciphers and 1,000,000 for the curves on the build Mac, 1,000,000 and 100,000 in CI. Each check is decided by two runs out of three, and CI logs the processor it ran on.
 - **Valgrind secret taint.** Every key, message and scalar is undefined memory to Memcheck, so any branch or address computed from one is an error. A deliberately leaky comparison must be reported, and CI checks that it is.

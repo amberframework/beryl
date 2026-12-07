@@ -31,6 +31,7 @@ user_agent = "beryl-https-client"
 list_of_alpn_protocols = [] of String
 list_of_groups = [] of Beryl::TLS::NamedGroup
 list_of_cipher_suites = [] of Beryl::TLS::CipherSuite
+list_of_signature_schemes = [] of Beryl::TLS::SignatureScheme
 
 OptionParser.parse do |parser|
   parser.banner = "Usage: https_client [options]"
@@ -54,6 +55,9 @@ OptionParser.parse do |parser|
   parser.on("--cipher-suites LIST", "Comma-separated TLS 1.3 suites") do |value|
     list_of_cipher_suites = value.split(',').map { |name| Beryl::TLS::CipherSuite.parse(name) }
   end
+  parser.on("--signature-schemes LIST", "Comma-separated CertificateVerify schemes to accept, e.g. MlDsa87 or EcdsaSecp256r1Sha256,MlDsa65") do |value|
+    list_of_signature_schemes = value.split(',').map { |name| Beryl::TLS::SignatureScheme.parse(name) }
+  end
   parser.on("-h", "--help", "Show this help") do
     STDOUT.puts parser
     exit
@@ -76,6 +80,7 @@ unless list_of_groups.empty?
   context.list_of_key_share_groups = [list_of_groups.first]
 end
 context.list_of_cipher_suites = list_of_cipher_suites unless list_of_cipher_suites.empty?
+context.list_of_signature_schemes = list_of_signature_schemes unless list_of_signature_schemes.empty?
 
 connection_count.times do
   tcp_socket = TCPSocket.new(connect_address.empty? ? host : connect_address, port)

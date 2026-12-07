@@ -85,6 +85,7 @@ private_key_path = "server.key"
 list_of_alpn_protocols = [] of String
 list_of_groups = [] of Beryl::TLS::NamedGroup
 list_of_cipher_suites = [] of Beryl::TLS::CipherSuite
+list_of_signature_schemes = [] of Beryl::TLS::SignatureScheme
 client_verify_mode = Beryl::TLS::ClientVerifyMode::None
 client_ca_path = nil
 is_accepting_any_client_chain = false
@@ -109,6 +110,9 @@ OptionParser.parse do |parser|
   parser.on("--any-client-chain", "Accept a client chain from any issuer; still check its CertificateVerify") do
     is_accepting_any_client_chain = true
   end
+  parser.on("--signature-schemes LIST", "Comma-separated CertificateVerify schemes to ask clients for, e.g. MlDsa87") do |value|
+    list_of_signature_schemes = value.split(',').map { |name| Beryl::TLS::SignatureScheme.parse(name) }
+  end
   parser.on("-h", "--help", "Show this help") do
     STDOUT.puts parser
     exit
@@ -121,6 +125,7 @@ context.private_key = private_key_path
 context.alpn_protocols = list_of_alpn_protocols unless list_of_alpn_protocols.empty?
 context.list_of_groups = list_of_groups unless list_of_groups.empty?
 context.list_of_cipher_suites = list_of_cipher_suites unless list_of_cipher_suites.empty?
+context.list_of_signature_schemes = list_of_signature_schemes unless list_of_signature_schemes.empty?
 context.client_verify_mode = client_verify_mode
 if path = client_ca_path
   context.client_ca_certificates = path

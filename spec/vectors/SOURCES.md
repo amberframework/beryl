@@ -489,6 +489,10 @@ License: IETF Trust Legal Provisions (RFC text reproduced unmodified)
   - Pinned at: retrieved 2026-11-22 (RFCs are immutable once published)
   - Download sha256: `456e8f17558fdbd206f968b96fc6f1b4a71ea331ab30ad17f711ab3adaa7d701`
   - `spec/vectors/rfc/rfc6979.txt` sha256 `456e8f17558fdbd206f968b96fc6f1b4a71ea331ab30ad17f711ab3adaa7d701`
+- Download: https://www.rfc-editor.org/rfc/rfc9881.txt
+  - Pinned at: retrieved 2026-12-06 (RFCs are immutable once published)
+  - Download sha256: `20ae3b519bc69e32989fa6e625ab8746453eddf457e20ddbfd79d841a44237a2`
+  - `spec/vectors/rfc/rfc9881.txt` sha256 `20ae3b519bc69e32989fa6e625ab8746453eddf457e20ddbfd79d841a44237a2`
 
 ## x509-limbo
 

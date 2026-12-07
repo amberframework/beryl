@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- ML-DSA in certificates (RFC 9881) and in TLS (draft-ietf-tls-mldsa).
+  Chain verification accepts ML-DSA-44, -65 and -87 keys and signatures,
+  with the key usage rule of RFC 9881 §5; `Certificates.read_private_key`
+  reads an ML-DSA key as a seed, an expanded key or both, and refuses a
+  file whose two forms disagree. TLS signs and verifies CertificateVerify
+  with `mldsa44`, `mldsa65` and `mldsa87` (0x0904 to 0x0906): a server
+  with an ML-DSA certificate needs no setting, and a client lists the
+  schemes in `list_of_signature_schemes`, which leaves them out by
+  default. New: `Context::Server#list_of_signature_schemes`, the schemes
+  a server asks clients for. Every example of RFC 9881 Appendix C and
+  x509-limbo's six ML-DSA cases pass; interop cells against OpenSSL 4.1.0
+  run in both roles ([docs/tls.md](docs/tls.md#ml-dsa-signatures-opt-in),
+  [docs/certificates.md](docs/certificates.md#ml-dsa-rfc-9881)).
+
 - Checks: the timing-leak measurement, the Valgrind and LLVM IR secret-flow
   probes and the differential against OpenSSL 4.1.0 now run on ML-KEM-1024
   as well as ML-KEM-768, and a timing-leak measurement covers the arithmetic
@@ -16,8 +30,7 @@
   keeps the challenge of a rejected attempt secret (a fixed-work
   SampleInBall), and the Valgrind and LLVM IR secret-flow probes cover key
   generation, signing and verification. A context longer than 255 bytes
-  raises the new `Beryl::Crypto::ContextTooLong`. Not yet
-  used by TLS or by certificate verification
+  raises the new `Beryl::Crypto::ContextTooLong`
   ([docs/crypto/module-lattice-signatures.md](docs/crypto/module-lattice-signatures.md)).
 
 - TLS: the `MLKEM1024` group (codepoint 0x0202, draft-ietf-tls-mlkem),

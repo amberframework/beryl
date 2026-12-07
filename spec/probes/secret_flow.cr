@@ -8,8 +8,9 @@
 # `scripts/check_secret_flow.rb` follows them through the optimized LLVM IR
 # and reports any branch, table index or division that depends on one.
 # `leaky_comparison`, `leaky_comparison_of_round_keys`,
-# `leaky_table_selection`, `leaky_limb_lookup`, `leaky_flags_clobber` and
-# `leaky_coefficient_scan` are the faults the check exists to catch and must be reported.
+# `leaky_table_selection`, `leaky_limb_lookup`, `leaky_flags_clobber`,
+# `leaky_coefficient_scan`, `leaky_coefficient_lookup` and
+# `leaky_coefficient_division` are the faults the check exists to catch and must be reported.
 require "../../src/beryl/crypto"
 require "../support/wycheproof"
 
@@ -337,6 +338,25 @@ module SecretFlowProbe
     false
   end
 
+  # Reads a table at an index taken from a coefficient of an ML-DSA private
+  # key: the fault a table-driven reduction or sampler would have.
+  @[NoInline]
+  def self.leaky_coefficient_lookup(packed_polynomial : Bytes, table : Slice(Int32)) : Int32
+    coefficients = Slice(Int32).new(256)
+    Beryl::Crypto::V1::ModuleLatticeDigitalSignature::PolynomialRing.unpack_offset(coefficients.to_unsafe, packed_polynomial, 3, 2)
+    table.to_unsafe[(coefficients[0] &+ 2) & 7]
+  end
+
+  # Divides by a coefficient of an ML-DSA private key: the fault a
+  # reduction written with `%` would have, since a division instruction
+  # takes a time that depends on its operands.
+  @[NoInline]
+  def self.leaky_coefficient_division(packed_polynomial : Bytes, dividend : UInt32) : UInt32
+    coefficients = Slice(Int32).new(256)
+    Beryl::Crypto::V1::ModuleLatticeDigitalSignature::PolynomialRing.unpack_offset(coefficients.to_unsafe, packed_polynomial, 3, 2)
+    dividend // ((coefficients[0] &+ 3).to_u32! | 1_u32)
+  end
+
   # Compares with an early exit: the textbook timing leak.
   @[NoInline]
   def self.leaky_comparison(first : Bytes, second : Bytes) : Bool
@@ -450,6 +470,8 @@ is_verified &= SecretFlowProbe.mldsa_signing(mldsa_key, plaintext).size == Secre
 is_verified &= SecretFlowProbe.mldsa_signing(mldsa_key_read_back, plaintext).size == SecretFlowProbe::MLDSA87::SIGNATURE_SIZE
 # s₁ of an ML-DSA-87 private key starts after ρ, K and tr; a polynomial of it is 96 bytes.
 is_verified &= SecretFlowProbe.leaky_coefficient_scan(mldsa_key.to_slice[128, 96])
+is_verified &= SecretFlowProbe.leaky_coefficient_lookup(mldsa_key.to_slice[128, 96], Slice(Int32).new(8) { |index| index + 1 }) > 0
+is_verified &= SecretFlowProbe.leaky_coefficient_division(mldsa_key.to_slice[128, 96], key[0].to_u32 + 1000_u32) > 0_u32
 
 list_of_digests = [
   Beryl::Crypto::Compatibility::MD5.digest(key), Beryl::Crypto::Compatibility::SHA1.digest(key),
