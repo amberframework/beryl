@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner_index: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24]
+        runner_index: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40]
     steps:
       - name: State the processor
         run: |
@@ -27,23 +27,41 @@ jobs:
           lscpu | grep -E 'L1d|L2|Thread|Core|Socket|Flags' | cut -c1-200
           grep -m1 microcode /proc/cpuinfo
           cat /sys/devices/system/clocksource/clocksource0/current_clocksource
+      - name: Stop unless the runner is an AMD EPYC 7763 (round 2 measures only that processor)
+        id: processor
+        run: |
+          if lscpu | grep -q "EPYC 7763"; then echo "measure=yes" >> "$GITHUB_OUTPUT"; else echo "measure=no" >> "$GITHUB_OUTPUT"; fi
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        if: steps.processor.outputs.measure == 'yes'
       - name: Refresh the package index (the runner image's can point at removed packages)
+        if: steps.processor.outputs.measure == 'yes'
         run: sudo apt-get update -q
       - uses: crystal-lang/install-crystal@d8ef131ecec0352ce0e39b81b0a6d95def58fe2f # v1
+        if: steps.processor.outputs.measure == 'yes'
         with:
           crystal: 1.21.0
       - name: Install dependencies
+        if: steps.processor.outputs.measure == 'yes'
         run: shards install --frozen --skip-postinstall --skip-executables
       - name: Build
+        if: steps.processor.outputs.measure == 'yes'
         run: crystal build --release spec/constant_time/chacha20_investigation_spec.cr -o investigation
       - name: "Code path: the portable ChaCha20 the check calls (no run-time dispatch in it)"
+        if: steps.processor.outputs.measure == 'yes'
         run: |
           objdump -d --no-show-raw-insn -C investigation | awk '/ChaCha20StreamCipher::xor_keystream.*>:$/{p=1;print;next} p&&/^$/{p=0} p' > chacha20_body.txt
           echo "instructions: $(wc -l < chacha20_body.txt), using xmm: $(grep -c xmm chacha20_body.txt || true), ymm: $(grep -c ymm chacha20_body.txt || true), zmm: $(grep -c zmm chacha20_body.txt || true)"
           head -3 chacha20_body.txt
+      - name: "The CI check itself, unchanged, three times"
+        if: steps.processor.outputs.measure == 'yes'
+        run: |
+          crystal build --release spec/constant_time/cipher_timing_spec.cr -o cipher_timing
+          for attempt in 1 2 3; do taskset -c 1 ./cipher_timing --tag constant_time -e "ChaCha20 takes the same time" | grep "constant time" || true; done
+        env:
+          BERYL_CONSTANT_TIME_MEASUREMENTS: "1000000"
       - name: Measure
+        if: steps.processor.outputs.measure == 'yes'
         run: taskset -c 1 ./investigation --tag chacha20_investigation
         env:
-          BERYL_INVESTIGATION_MEASUREMENTS: "1000000,8000000"
+          BERYL_INVESTIGATION_MEASUREMENTS: "1000000,4000000"
           BERYL_INVESTIGATION_REPETITIONS: "2"
