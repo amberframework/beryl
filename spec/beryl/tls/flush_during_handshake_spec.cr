@@ -50,7 +50,7 @@ describe Beryl::TLS::Socket do
       end
     end
 
-    it "lets a handshake finish while another fiber flushes at each of its writes, and flushes after it" do
+    it "works at each write of a handshake on another fiber, and flushes after it" do
       client_io, server_io = UNIXSocket.pair
       observed_io = ObservedIO.new(server_io)
       server = TLS::Socket::Server.new(observed_io, TlsHarness.server_context, accept: false)

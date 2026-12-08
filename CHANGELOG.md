@@ -16,8 +16,11 @@
 - TLS: a connection closed or failed on one thread while another uses its
   keys ends cleanly there too. A record opened or sealed, a session ticket
   key or exported keying material derived, or a KeyUpdate or handshake
-  finished while the secrets are being wiped is wiped and refused, and the
-  other thread sees the connection's end.
+  finished while the secrets are being wiped is refused, and the other
+  thread sees the connection's end.
+- TLS: small writes are gathered under the write lock. A write on one
+  thread while another closed or wrote to the connection could send bytes
+  out of order or left over in the buffer.
 - TLS: `flush` from another fiber while a server handshake runs leaves the
   handshake's records to the handshake. It could send some of them twice or
   out of order, and the handshake failed.

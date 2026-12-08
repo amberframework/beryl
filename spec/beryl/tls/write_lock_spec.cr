@@ -161,11 +161,12 @@ describe Beryl::TLS::Socket do
         client.flush
         counting_mutex.take_count.should eq(1)
 
-        # A write that flushes on a newline pays the same single take.
+        # A write that flushes on a newline takes it twice: to gather, then to
+        # seal and flush.
         client.flush_on_newline = true
         counting_mutex.reset_take_count
         client.print "two\n"
-        counting_mutex.take_count.should eq(1)
+        counting_mutex.take_count.should eq(2)
         server.gets.should eq("two")
       end
     end

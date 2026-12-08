@@ -49,7 +49,6 @@ module Beryl::TLS
     # `@pending_plaintext_bytesize` bytes of the storage.
     @pending_plaintext_storage = Bytes.empty
     @pending_plaintext_bytesize = 0
-    @is_sealing_pending_plaintext = false
     @handshake_mutex = Mutex.new
     # Reentrant: a failed write sends its alert while holding the lock.
     @write_mutex = Mutex.new(:reentrant)
@@ -112,9 +111,10 @@ module Beryl::TLS
     end
 
     # Returns keying material exported from the connection (RFC 9846
-    # §7.5), e.g. for channel binding. Raises `ConnectionClosed` once the
-    # connection closed or failed, also when another thread closes it while
-    # the material is derived.
+    # §7.5), e.g. for channel binding. Raises `ConnectionClosed` (`IO::Error`
+    # on a server closed before its handshake) once the connection closed
+    # or failed, also when another thread closes it while the material is
+    # derived.
     def export_keying_material(label : String, context : Bytes, bytesize : Int32) : Bytes
       outcome = handshake_outcome
       hash = outcome.cipher_suite.hash_algorithm
@@ -238,12 +238,11 @@ module Beryl::TLS
         return unbuffered_write(slice)
       end
       write_pending_plaintext if @pending_plaintext_bytesize + slice.size > largest_bytesize
-      # Only while gathered plaintext is being sealed (by a writer that may
-      # have yielded inside the IO) does another fiber's write take the
-      # lock and wait; otherwise appending yields nowhere and needs none.
-      if @is_sealing_pending_plaintext
-        @write_mutex.synchronize { append_pending_plaintext(slice, largest_bytesize) }
-      else
+      @write_mutex.synchronize do
+        # Checked under the lock: what is gathered after `close` or
+        # `close_write` sealed the last of it would never be sent.
+        check_open
+        check_write_open
         append_pending_plaintext(slice, largest_bytesize)
       end
       flush if flush_on_newline? && slice.includes?('\n'.ord.to_u8)
@@ -371,6 +370,8 @@ module Beryl::TLS
       @read_buffer
     end
 
+    # Appends *slice* to the gathered plaintext; the caller holds the write
+    # lock, so no other thread seals or grows the storage meanwhile.
     private def append_pending_plaintext(slice : Bytes, largest_bytesize : Int32) : Nil
       needed = @pending_plaintext_bytesize + slice.size
       if needed > @pending_plaintext_storage.size
@@ -382,11 +383,10 @@ module Beryl::TLS
       @pending_plaintext_bytesize = needed
     end
 
-    # Seals the gathered plaintext. The write lock is held, and
-    # `@is_sealing_pending_plaintext` set, until it is sealed, so a write
-    # from another fiber (a WebSocket pong, say) waits instead of
-    # overwriting it. The handshake runs first, outside the lock, as it
-    # does for every write.
+    # Seals the gathered plaintext. The write lock is held until it is
+    # sealed, so a write from another fiber (a WebSocket pong, say) waits
+    # instead of overwriting it. The handshake runs first, outside the
+    # lock, as it does for every write.
     private def write_pending_plaintext : Nil
       return if @pending_plaintext_bytesize == 0
       handshake_outcome
@@ -397,14 +397,12 @@ module Beryl::TLS
     # write lock and ran the handshake.
     private def seal_pending_plaintext : Nil
       return if @pending_plaintext_bytesize == 0
-      @is_sealing_pending_plaintext = true
       begin
         with_io_errors do
           write_application_data_holding_lock(outcome_for_sending, @pending_plaintext_storage[0, @pending_plaintext_bytesize])
         end
       ensure
         @pending_plaintext_bytesize = 0
-        @is_sealing_pending_plaintext = false
       end
     end
 
@@ -476,6 +474,8 @@ module Beryl::TLS
     # run yet (a server socket made with `accept: false`).
     protected def handshake_outcome : HandshakeOutcome
       if outcome = @outcome
+        # Pairs with the fence in `take_over_secrets`.
+        Atomic.fence(:acquire)
         return outcome
       end
       @handshake_mutex.synchronize do
@@ -633,6 +633,9 @@ module Beryl::TLS
     # raises: `IO::Error` (closed stream) on a closed socket,
     # `ConnectionClosed` after a failure.
     private def raise_connection_over : NoReturn
+      # `close` sets `@closed` before it wipes: a thread that saw the wipe
+      # sees that too.
+      Atomic.fence(:acquire)
       check_open
       raise ConnectionClosed.new("the connection failed earlier", AlertDescription::InternalError)
     end
