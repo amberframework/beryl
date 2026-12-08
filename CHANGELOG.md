@@ -18,6 +18,9 @@
   key or exported keying material derived, or a KeyUpdate or handshake
   finished while the secrets are being wiped is wiped and refused, and the
   other thread sees the connection's end.
+- TLS: `flush` from another fiber while a server handshake runs leaves the
+  handshake's records to the handshake. It could send some of them twice or
+  out of order, and the handshake failed.
 - TLS client: drawing the six GREASE values of a ClientHello always ends.
   About 1 connection in 100,000 drew random bytes that kept it looping.
   (#85)
