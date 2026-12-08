@@ -595,6 +595,9 @@ module Beryl::TLS
     # seals and the read path opens and derives without it: each checks
     # after using a key or secret that it was not wiped meanwhile.
     private def wipe_secrets : Nil
+      # Pairs with the fence in `raise_connection_over`: `@closed` is in
+      # memory before the flag.
+      Atomic.fence(:release)
       @are_secrets_wiped = true
       # Pairs with the fence in `secrets_wiped?`.
       Atomic.fence

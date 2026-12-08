@@ -60,6 +60,17 @@ describe Beryl::TLS::Socket do
         server.gets.should be_nil
       end
     end
+
+    it "refuses a small write that waited on the lock while close_write ended the sending side" do
+      with_connection do |client, server|
+        client.print "last\n"
+        error = error_after_waiting_on_the_write_lock(client, -> { client.print "late\n" }) { client.close_write }
+        error.should be_a(IO::Error)
+        error.try(&.message).should eq("Closed stream (the write side was closed)")
+        server.gets.should eq("last")
+        server.gets.should be_nil
+      end
+    end
   end
 
   describe "#accept" do

@@ -1,6 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.2.10 (2026-12-08)
+
+TLS connections used from several threads end cleanly whichever thread
+closes them, and a TLS client's GREASE draw always ends. Update if your
+program opens TLS connections as a client, or uses one from more than one
+thread.
 
 - TLS: a read or write that meets keys another fiber wiped now ends as
   the connection's end, not with `Crypto::KeyWiped`. A failed write (a
@@ -20,7 +25,9 @@
   thread sees the connection's end.
 - TLS: small writes are gathered under the write lock. A write on one
   thread while another closed or wrote to the connection could send bytes
-  out of order or left over in the buffer.
+  out of order or left over in the buffer. A small write now waits while
+  another fiber's write holds the lock, so a fiber that must keep reading
+  leaves writing to another.
 - TLS: `flush` from another fiber while a server handshake runs leaves the
   handshake's records to the handshake. It could send some of them twice or
   out of order, and the handshake failed.
