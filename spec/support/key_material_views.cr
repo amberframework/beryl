@@ -29,3 +29,9 @@ class Beryl::TLS::RecordProtection
     @authenticated_encryption
   end
 end
+
+# Lets a spec watch, or act on, the moment a connection reads its secrets.
+abstract class Beryl::TLS::Socket
+  def outcome_for_spec=(@outcome : Beryl::TLS::HandshakeOutcome?)
+  end
+end

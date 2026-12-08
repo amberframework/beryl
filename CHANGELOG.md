@@ -1,7 +1,39 @@
 # Changelog
 
-## Unreleased
+## 0.2.10 (2026-12-08)
 
+TLS connections used from several threads end cleanly whichever thread
+closes them, and a TLS client's GREASE draw always ends. Update if your
+program opens TLS connections as a client, or uses one from more than one
+thread.
+
+- TLS: a read or write that meets keys another fiber wiped now ends as
+  the connection's end, not with `Crypto::KeyWiped`. A failed write (a
+  peer that went away) wipes the connection's keys at once. A fiber
+  blocked in `read` that then got the peer's last bytes, or a second
+  writer waiting on the write lock, raised `KeyWiped`, which is neither an
+  `IO::Error` nor a `TLS::Error`, so servers reported an unhandled
+  exception. Both now raise `ConnectionClosed` (as `ConnectionFailed`, an
+  `IO::Error`, with `is_raising_io_errors`); a read raises `IO::Error`
+  "Closed stream" when the other fiber closed the socket. `KeyWiped` on a
+  connection that neither closed nor failed still raises.
+  (amberframework/amber#1542)
+- TLS: a connection closed or failed on one thread while another uses its
+  keys ends cleanly there too. A record opened or sealed, a session ticket
+  key or exported keying material derived, or a KeyUpdate or handshake
+  finished while the secrets are being wiped is refused, and the other
+  thread sees the connection's end.
+- TLS: small writes are gathered under the write lock. A write on one
+  thread while another closed or wrote to the connection could send bytes
+  out of order or left over in the buffer. A small write now waits while
+  another fiber's write holds the lock, so a fiber that must keep reading
+  leaves writing to another.
+- TLS: `flush` from another fiber while a server handshake runs leaves the
+  handshake's records to the handshake. It could send some of them twice or
+  out of order, and the handshake failed.
+- TLS client: drawing the six GREASE values of a ClientHello always ends.
+  About 1 connection in 100,000 drew random bytes that kept it looping.
+  (#85)
 - Certificates: a wildcard is refused only when it covers a suffix from
   the ICANN section of the Public Suffix List (`*.com`, `*.co.uk`), as
   CA/Browser Forum baseline requirements §3.2.2.6 and Chromium read it.
