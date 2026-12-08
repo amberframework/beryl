@@ -23,18 +23,17 @@ jobs:
           crystal: 1.21.0
       - name: Install dependencies
         run: shards install --frozen --skip-postinstall --skip-executables
-      - name: Build the three binaries the measurements used and report where each timed function sits
+      - name: Build the CI check at the head where it failed and report where each timed function sits
         run: |
-          specs="spec/constant_time/hmac_timing_spec.cr spec/constant_time/cipher_timing_spec.cr spec/constant_time/public_key_timing_spec.cr spec/constant_time/kem_timing_spec.cr spec/constant_time/signature_timing_spec.cr"
-          crystal build --release $specs -o stock
-          crystal build --release $specs scripts/investigation/response_step_experiment.cr -o experiment
-          crystal build --release $specs scripts/investigation/response_step_experiment_first_layout.cr -o first_layout
-          sha256sum stock experiment first_layout
-          for binary in experiment; do
-            objdump -d --no-show-raw-insn $binary > $binary.txt
-            ruby scripts/investigation/function_layout.rb $binary.txt $binary
-            nm $binary | grep -E "ZETAS|INVERSE_NTT_FACTOR" | sed "s/^/SYMBOL $binary: /"
-          done
+          git fetch -q origin cb0560cf50c862df29018a883a3012bb0f0b17c7
+          git worktree add -q ../failed-head cb0560cf50c862df29018a883a3012bb0f0b17c7
+          cp scripts/investigation/function_layout.rb /tmp/function_layout.rb
+          cd ../failed-head
+          shards install --frozen --skip-postinstall --skip-executables
+          crystal build --release spec/constant_time/hmac_timing_spec.cr spec/constant_time/cipher_timing_spec.cr spec/constant_time/public_key_timing_spec.cr spec/constant_time/kem_timing_spec.cr spec/constant_time/signature_timing_spec.cr -o failed_head
+          sha256sum failed_head
+          objdump -d --no-show-raw-insn failed_head > failed_head.txt
+          ruby /tmp/function_layout.rb failed_head.txt failed_head
 
   measure:
     name: Measure (runner ${{ matrix.runner_index }})
@@ -65,14 +64,15 @@ jobs:
       - name: Install dependencies
         if: steps.plan.outputs.plan != 'none'
         run: shards install --frozen --skip-postinstall --skip-executables
-      - name: Build the check as CI does, and the configurable form
+      - name: Build the CI check at the head where it failed
         if: steps.plan.outputs.plan != 'none'
         run: |
-          specs="spec/constant_time/hmac_timing_spec.cr spec/constant_time/cipher_timing_spec.cr spec/constant_time/public_key_timing_spec.cr spec/constant_time/kem_timing_spec.cr spec/constant_time/signature_timing_spec.cr"
-          crystal build --release $specs -o stock
-          crystal build --release $specs scripts/investigation/response_step_experiment.cr -o experiment
-          crystal build --release $specs scripts/investigation/response_step_experiment_first_layout.cr -o first_layout
-          sha256sum stock experiment first_layout
+          git fetch -q origin cb0560cf50c862df29018a883a3012bb0f0b17c7
+          git worktree add -q ../failed-head cb0560cf50c862df29018a883a3012bb0f0b17c7
+          cd ../failed-head
+          shards install --frozen --skip-postinstall --skip-executables
+          crystal build --release spec/constant_time/hmac_timing_spec.cr spec/constant_time/cipher_timing_spec.cr spec/constant_time/public_key_timing_spec.cr spec/constant_time/kem_timing_spec.cr spec/constant_time/signature_timing_spec.cr -o "$GITHUB_WORKSPACE/stock"
+          sha256sum "$GITHUB_WORKSPACE/stock"
       - name: Measure, one process per configuration
         if: steps.plan.outputs.plan != 'none'
         env:
@@ -86,10 +86,7 @@ jobs:
           run() { label=$1; shift; env BERYL_EXPERIMENT_LABEL=$label BERYL_SIGNATURE_CONSTANT_TIME_MEASUREMENTS=200000 "$@" taskset -c 1 ./experiment --tag constant_time -e "measures one configuration" | grep -E "^(EXPERIMENT|DETAIL|ADDRESSES)" || echo "EXPERIMENT $label produced no result"; }
           for round in 1 2 3; do
             echo "ROUND $round"
-            for stage in ntt ntt0 ntt16 ntt32 ntt48; do
-              run ZR-$stage BERYL_FIRST_CLASS=zero BERYL_SECOND_CLASS=random BERYL_STAGE=$stage BERYL_SIGNATURE_CONSTANT_TIME_MEASUREMENTS=400000
-            done
-            for stage in ntt0 ntt48; do
-              run AA-$stage BERYL_FIRST_CLASS=random BERYL_SECOND_CLASS=random BERYL_STAGE=$stage BERYL_SIGNATURE_CONSTANT_TIME_MEASUREMENTS=400000
-            done
+            stock CI-20k 20000
+            stock CI-20k 20000
+            stock CI-200k 200000
           done
