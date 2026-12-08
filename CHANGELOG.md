@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Certificates: a wildcard is refused only when it covers a suffix from
+  the ICANN section of the Public Suffix List (`*.com`, `*.co.uk`), as
+  CA/Browser Forum baseline requirements §3.2.2.6 and Chromium read it.
+  A wildcard directly under a PRIVATE-section suffix now matches, so the
+  certificates Amazon S3 presents for virtual-hosted bucket names
+  (`*.s3.us-east-2.amazonaws.com`, `*.s3.amazonaws.com`) verify, as do
+  `*.appspot.com` and `*.github.io`. `PublicSuffixList.public_suffix?` is
+  renamed `icann_public_suffix?` to say which rules it reads. (#81)
+
 ## 0.2.9 (2026-12-07)
 
 Post-quantum TLS from end to end: ML-DSA signatures (FIPS 204) in
