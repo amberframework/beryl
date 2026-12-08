@@ -39,6 +39,9 @@ module Beryl::TLS
     property? is_raising_io_errors : Bool = false
 
     @outcome : HandshakeOutcome? = nil
+    # The traffic secrets in use now; a KeyUpdate replaces one of them.
+    @client_application_secret = Bytes.empty
+    @server_application_secret = Bytes.empty
     # The plaintext of the record last opened that is not yet read: a
     # slice of the record layer's buffer.
     @read_buffer = Bytes.empty
@@ -109,11 +112,14 @@ module Beryl::TLS
     end
 
     # Returns keying material exported from the connection (RFC 9846
-    # §7.5), e.g. for channel binding.
+    # §7.5), e.g. for channel binding. Raises `ConnectionClosed` once the
+    # connection closed or failed, also when another thread closes it while
+    # the material is derived.
     def export_keying_material(label : String, context : Bytes, bytesize : Int32) : Bytes
       outcome = handshake_outcome
-      raise ConnectionClosed.new("the connection's secrets were wiped when it closed", AlertDescription::InternalError) if @are_secrets_wiped
-      KeySchedule.export_keying_material(outcome.cipher_suite.hash_algorithm, outcome.exporter_master_secret, label, context, bytesize)
+      hash = outcome.cipher_suite.hash_algorithm
+      material = derived_before_wipe { KeySchedule.export_keying_material(hash, outcome.exporter_master_secret, label, context, bytesize) }
+      material || raise ConnectionClosed.new("the connection's secrets were wiped when it closed", AlertDescription::InternalError)
     end
 
     def local_address
@@ -468,6 +474,7 @@ module Beryl::TLS
           return outcome
         end
         raise ConnectionClosed.new("the handshake failed earlier", AlertDescription::InternalError) if @has_failed
+        raise_connection_over if secrets_wiped?
         outcome = with_handshake_deadline { with_alert_on_failure { run_handshake } }
         # The flight and the ClientHello are sent and read: an idle connection
         # keeps no buffer sized for them.
@@ -478,8 +485,28 @@ module Beryl::TLS
         if outcome.peer_record_size_limit
           @record_layer.largest_incoming_inner_plaintext_bytesize = @limits.record_size_limit
         end
-        @outcome = outcome
+        take_over_secrets(outcome)
         outcome
+      end
+    end
+
+    # Makes the secrets of a finished handshake the connection's, under the
+    # write lock every wipe holds. A connection another thread closed while
+    # the handshake ran takes none over: they are wiped, with the record
+    # keys the handshake installed after the close.
+    private def take_over_secrets(outcome : HandshakeOutcome) : Nil
+      @write_mutex.synchronize do
+        if @are_secrets_wiped
+          wipe_secrets_of(outcome)
+          wipe_secrets
+          raise_connection_over
+        end
+        @client_application_secret = outcome.client_application_traffic_secret
+        @server_application_secret = outcome.server_application_traffic_secret
+        # `handshake_outcome` reads `@outcome` without a lock: the secrets
+        # are in memory before a thread can find them through it.
+        Atomic.fence
+        @outcome = outcome
       end
     end
 
@@ -499,6 +526,10 @@ module Beryl::TLS
         outcome = handshake_outcome
         hash = outcome.cipher_suite.hash_algorithm
         advance_read_secret(outcome, hash)
+        # Another thread may have wiped the old secret before the next was
+        # derived from it, or missed the keys installed since. Raising here
+        # wipes what is installed now (`with_alert_on_failure`).
+        raise_connection_over if secrets_wiped?
         # The answer to update_requested is one KeyUpdate before the next
         # application data, however many requests arrive first (§4.6.3).
         if key_update.request.update_requested?
@@ -521,6 +552,9 @@ module Beryl::TLS
     private def next_secret(hash : HashAlgorithm, secret : Bytes) : Bytes
       next_secret = KeySchedule.next_application_traffic_secret(hash, secret)
       Crypto::SecretWiping.wipe(secret)
+      # The read side takes no lock against `wipe_secrets`: the secret is in
+      # memory before that can find it, so no late store undoes the wipe.
+      Atomic.fence
       next_secret
     end
 
@@ -545,27 +579,42 @@ module Beryl::TLS
     end
 
     # Wipes the traffic secrets, the exporter and resumption master
-    # secrets and the record keys. Called at close and after a failure,
-    # holding the write lock so no record is sealed while its key goes.
+    # secrets and the record keys the connection holds now; a later call
+    # wipes what was installed since. Called at close and after a failure,
+    # holding the write lock. After the handshake every record is sealed
+    # under that lock, so none is sealed while its key goes. The handshake
+    # seals and the read path opens and derives without it: each checks
+    # after using a key or secret that it was not wiped meanwhile.
     private def wipe_secrets : Nil
-      return if @are_secrets_wiped
       @are_secrets_wiped = true
       # Pairs with the fence in `secrets_wiped?`.
       Atomic.fence
-      wipe_traffic_secrets
-      if outcome = @outcome
-        Crypto::SecretWiping.wipe(outcome.exporter_master_secret)
-        Crypto::SecretWiping.wipe(outcome.resumption_master_secret)
-      end
+      Crypto::SecretWiping.wipe(@client_application_secret)
+      Crypto::SecretWiping.wipe(@server_application_secret)
+      @outcome.try { |outcome| wipe_secrets_of(outcome) }
       @record_layer.read_protection.try(&.wipe)
       @record_layer.write_protection.try(&.wipe)
     end
 
-    private abstract def wipe_traffic_secrets : Nil
+    private def wipe_secrets_of(outcome : HandshakeOutcome) : Nil
+      {outcome.client_application_traffic_secret, outcome.server_application_traffic_secret,
+       outcome.exporter_master_secret, outcome.resumption_master_secret}.each { |secret| Crypto::SecretWiping.wipe(secret) }
+    end
+
+    # Returns the bytes the block derives from one of the connection's
+    # secrets, or nil, with the bytes wiped, when the secrets were wiped by
+    # the time it was done: the block may then have read zeros.
+    private def derived_before_wipe(& : -> Bytes) : Bytes?
+      derived = yield
+      return derived unless secrets_wiped?
+      Crypto::SecretWiping.wipe(derived)
+      nil
+    end
 
     # Whether the secrets were wiped, or are being wiped now. The read path
-    # takes no lock against `wipe_secrets`: with the fence, a read that met
-    # any wiped byte of its key sees true here.
+    # and `export_keying_material` take no lock against `wipe_secrets`: with
+    # the fence, a thread that met any wiped byte of a key or secret sees
+    # true here.
     private def secrets_wiped? : Bool
       Atomic.fence
       @are_secrets_wiped
@@ -612,6 +661,8 @@ module Beryl::TLS
       yield
     rescue error : Crypto::KeyWiped
       raise error unless secrets_wiped?
+      # A handshake may have installed keys since the wipe.
+      @write_mutex.synchronize { wipe_secrets }
       raise_connection_over
     rescue error : TLS::Error | IO::Error
       @has_failed = true
@@ -669,10 +720,7 @@ module Beryl::TLS
         # deadline fired is refused too, and its secrets wiped.
         late = finished.receive
         @has_failed = true
-        if late.is_a?(HandshakeOutcome)
-          {late.client_application_traffic_secret, late.server_application_traffic_secret,
-           late.exporter_master_secret, late.resumption_master_secret}.each { |secret| Crypto::SecretWiping.wipe(secret) }
-        end
+        wipe_secrets_of(late) if late.is_a?(HandshakeOutcome)
         @write_mutex.synchronize { wipe_secrets }
         raise HandshakeTimeout.new("the handshake took longer than #{timeout}", AlertDescription::InternalError)
       end
@@ -685,8 +733,6 @@ module Beryl::TLS
       getter context : Context::Client
       getter hostname : String?
       @list_of_peer_certificates = [] of Certificates::Certificate
-      @client_application_secret = Bytes.empty
-      @server_application_secret = Bytes.empty
 
       # *hostname* is the name (or IP address) the certificate must match
       # and, for a name, the SNI sent.
@@ -725,10 +771,7 @@ module Beryl::TLS
         if @context.verify_mode.peer? && @hostname.nil?
           raise TLS::Error.new("a client that verifies the server needs a hostname", AlertDescription::InternalError)
         end
-        outcome = ClientHandshake.new(@record_layer, @context, @hostname).perform
-        @client_application_secret = outcome.client_application_traffic_secret
-        @server_application_secret = outcome.server_application_traffic_secret
-        outcome
+        ClientHandshake.new(@record_layer, @context, @hostname).perform
       end
 
       private def advance_read_secret(outcome : HandshakeOutcome, hash : HashAlgorithm) : Nil
@@ -744,11 +787,6 @@ module Beryl::TLS
         @record_layer.flush
       end
 
-      private def wipe_traffic_secrets : Nil
-        Crypto::SecretWiping.wipe(@client_application_secret)
-        Crypto::SecretWiping.wipe(@server_application_secret)
-      end
-
       private def handle_other_post_handshake_message(handshake_type : HandshakeType?, body : Bytes) : Nil
         unless handshake_type == HandshakeType::NewSessionTicket
           raise TLS::Error.new("#{handshake_type || "an unknown handshake message"} after the handshake", AlertDescription::UnexpectedMessage)
@@ -762,9 +800,10 @@ module Beryl::TLS
         return unless hostname
         outcome = handshake_outcome
         hash = outcome.cipher_suite.hash_algorithm
+        pre_shared_key = derived_before_wipe { KeySchedule.resumption_pre_shared_key(hash, outcome.resumption_master_secret, ticket.ticket_nonce) }
+        raise_connection_over unless pre_shared_key
         @context.session_cache.store(SessionTicket.new(
-          hostname, outcome.cipher_suite,
-          KeySchedule.resumption_pre_shared_key(hash, outcome.resumption_master_secret, ticket.ticket_nonce),
+          hostname, outcome.cipher_suite, pre_shared_key,
           ticket.ticket, ticket.ticket_age_add, Time.instant, ticket.ticket_lifetime.seconds, outcome.alpn_protocol,
           @context.certificate_verifier, outcome.meets_cnsa_2_profile?))
       end
@@ -775,8 +814,6 @@ module Beryl::TLS
     # write, so a server's accept loop never waits on a slow client.
     class Server < Socket
       getter context : Context::Server
-      @client_application_secret = Bytes.empty
-      @server_application_secret = Bytes.empty
 
       def initialize(io : IO, context : Context::Server, sync_close : Bool = false, accept : Bool = true)
         @context = context
@@ -840,8 +877,6 @@ module Beryl::TLS
         # The server's tickets went out with its handshake and it sends no
         # more, so the resumption master secret goes now.
         Crypto::SecretWiping.wipe(outcome.resumption_master_secret)
-        @client_application_secret = outcome.client_application_traffic_secret
-        @server_application_secret = outcome.server_application_traffic_secret
         outcome
       end
 
@@ -856,11 +891,6 @@ module Beryl::TLS
         replace_write_protection(RecordProtection.new(outcome.cipher_suite, @server_application_secret))
         @sent_key_update_count += 1
         @record_layer.flush
-      end
-
-      private def wipe_traffic_secrets : Nil
-        Crypto::SecretWiping.wipe(@client_application_secret)
-        Crypto::SecretWiping.wipe(@server_application_secret)
       end
     end
   end

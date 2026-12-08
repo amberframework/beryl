@@ -228,9 +228,15 @@ describe Beryl::TLS::Socket do
         failing_io.hold_next_write(entered, release)
         first_error = error_raised_in_fiber("wiped keys spec first writer") { server.write("first".to_slice) }
         receive_within_five_seconds(entered, "the first write reaching the IO")
-        second_error = error_raised_in_fiber("wiped keys spec second writer") { server.write("second".to_slice) }
-        # The second writer passes its checks and waits on the lock.
-        sleep 50.milliseconds
+        # The fibers of this example share one thread and the send does not
+        # yield, so this example goes on only once the second writer passed
+        # its checks and waits on the lock.
+        writing = Channel(Nil).new(1)
+        second_error = error_raised_in_fiber("wiped keys spec second writer") do
+          writing.send(nil)
+          server.write("second".to_slice)
+        end
+        receive_within_five_seconds(writing, "the second write")
         failing_io.is_refusing_writes = true
         release.send(nil)
         receive_within_five_seconds(first_error, "the first write").try(&.message).should eq("the peer reset the connection")

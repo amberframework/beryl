@@ -9,10 +9,15 @@
   writer waiting on the write lock, raised `KeyWiped`, which is neither an
   `IO::Error` nor a `TLS::Error`, so servers reported an unhandled
   exception. Both now raise `ConnectionClosed` (as `ConnectionFailed`, an
-  `IO::Error`, with `is_raising_io_errors`), or `IO::Error` "Closed stream"
-  when the other fiber closed the socket. A record opened while another
-  thread wiped its key is dropped. `KeyWiped` on a connection that neither
-  closed nor failed still raises. (amberframework/amber#1542)
+  `IO::Error`, with `is_raising_io_errors`); a read raises `IO::Error`
+  "Closed stream" when the other fiber closed the socket. `KeyWiped` on a
+  connection that neither closed nor failed still raises.
+  (amberframework/amber#1542)
+- TLS: a connection closed or failed on one thread while another uses its
+  keys ends cleanly there too. A record opened or sealed, a session ticket
+  key or exported keying material derived, or a KeyUpdate or handshake
+  finished while the secrets are being wiped is wiped and refused, and the
+  other thread sees the connection's end.
 - TLS client: drawing the six GREASE values of a ClientHello always ends.
   About 1 connection in 100,000 drew random bytes that kept it looping.
   (#85)
