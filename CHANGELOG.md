@@ -13,6 +13,9 @@
   when the other fiber closed the socket. A record opened while another
   thread wiped its key is dropped. `KeyWiped` on a connection that neither
   closed nor failed still raises. (amberframework/amber#1542)
+- TLS client: drawing the six GREASE values of a ClientHello always ends.
+  About 1 connection in 100,000 drew random bytes that kept it looping.
+  (#85)
 - Certificates: a wildcard is refused only when it covers a suffix from
   the ICANN section of the Public Suffix List (`*.com`, `*.co.uk`), as
   CA/Browser Forum baseline requirements §3.2.2.6 and Chromium read it.
