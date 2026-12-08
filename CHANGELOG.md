@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- TLS: a read or write that meets keys another fiber wiped now ends as
+  the connection's end, not with `Crypto::KeyWiped`. A failed write (a
+  peer that went away) wipes the connection's keys at once. A fiber
+  blocked in `read` that then got the peer's last bytes, or a second
+  writer waiting on the write lock, raised `KeyWiped`, which is neither an
+  `IO::Error` nor a `TLS::Error`, so servers reported an unhandled
+  exception. Both now raise `ConnectionClosed` (as `ConnectionFailed`, an
+  `IO::Error`, with `is_raising_io_errors`), or `IO::Error` "Closed stream"
+  when the other fiber closed the socket. A record opened while another
+  thread wiped its key is dropped. `KeyWiped` on a connection that neither
+  closed nor failed still raises. (amberframework/amber#1542)
 - Certificates: a wildcard is refused only when it covers a suffix from
   the ICANN section of the Public Suffix List (`*.com`, `*.co.uk`), as
   CA/Browser Forum baseline requirements §3.2.2.6 and Chromium read it.

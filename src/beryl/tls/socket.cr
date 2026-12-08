@@ -350,6 +350,9 @@ module Beryl::TLS
       raise ConnectionClosed.new("the connection failed earlier", AlertDescription::InternalError) if @has_failed
       while @read_buffer.empty?
         record = with_alert_on_failure { @record_layer.read_after_handshake }
+        # A key wiped on another thread while it opened this record may
+        # have opened it to anything, a close_notify included.
+        raise_connection_over if secrets_wiped?
         return Bytes.empty unless record
         content_type, content = record
         if content_type.application_data?
@@ -547,6 +550,8 @@ module Beryl::TLS
     private def wipe_secrets : Nil
       return if @are_secrets_wiped
       @are_secrets_wiped = true
+      # Pairs with the fence in `secrets_wiped?`.
+      Atomic.fence
       wipe_traffic_secrets
       if outcome = @outcome
         Crypto::SecretWiping.wipe(outcome.exporter_master_secret)
@@ -557,6 +562,22 @@ module Beryl::TLS
     end
 
     private abstract def wipe_traffic_secrets : Nil
+
+    # Whether the secrets were wiped, or are being wiped now. The read path
+    # takes no lock against `wipe_secrets`: with the fence, a read that met
+    # any wiped byte of its key sees true here.
+    private def secrets_wiped? : Bool
+      Atomic.fence
+      @are_secrets_wiped
+    end
+
+    # Raises what a read or write that starts once the secrets are wiped
+    # raises: `IO::Error` (closed stream) on a closed socket,
+    # `ConnectionClosed` after a failure.
+    private def raise_connection_over : NoReturn
+      check_open
+      raise ConnectionClosed.new("the connection failed earlier", AlertDescription::InternalError)
+    end
 
     private def record_key_update : Nil
       now = Time.instant
@@ -569,10 +590,6 @@ module Beryl::TLS
       end
     end
 
-    # Runs the block; on a failure marks the connection failed, sends the
-    # alert a TLS error names and wipes the connection's secrets, all under
-    # the write lock: the read path sends alerts too, and two records
-    # sealed at once could share a nonce.
     # Raises a TLS failure from the block as `ConnectionFailed` when
     # `is_raising_io_errors?`.
     private def with_io_errors(&)
@@ -582,12 +599,25 @@ module Beryl::TLS
       raise ConnectionFailed.new(error)
     end
 
+    # Runs the block; on a failure marks the connection failed, sends the
+    # alert a TLS error names and wipes the connection's secrets, all under
+    # the write lock: the read path sends alerts too, and two records
+    # sealed at once could share a nonce.
+    #
+    # Another fiber may close the connection, or meet a failure, while this
+    # one waits for the IO or the write lock. The keys are then wiped, and
+    # the block ends as if it had started after that. `KeyWiped` on a
+    # connection whose secrets were not wiped is a fault and is raised.
     private def with_alert_on_failure(&)
       yield
+    rescue error : Crypto::KeyWiped
+      raise error unless secrets_wiped?
+      raise_connection_over
     rescue error : TLS::Error | IO::Error
       @has_failed = true
       @write_mutex.synchronize do
-        if error.is_a?(TLS::Error) && !error.is_a?(PeerAlert | HandshakeTimeout | ConnectionClosed)
+        # With the keys wiped there is nothing to seal an alert with.
+        if error.is_a?(TLS::Error) && !error.is_a?(PeerAlert | HandshakeTimeout | ConnectionClosed) && !@are_secrets_wiped
           @record_layer.write_alert(AlertLevel::Fatal, error.alert_description)
         end
       ensure
