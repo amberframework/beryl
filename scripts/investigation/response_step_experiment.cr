@@ -9,6 +9,8 @@
 #     zero          every coefficient 0
 #     random        fresh random coefficients in every slot (the check's second class)
 #     seed:N        one fixed vector drawn from seed N, the same in every slot
+#     constant:K    every coefficient K
+#     zeros:P:seed:N  a fixed vector from seed N with about P percent zeros
 #     same          (second only) the first class's own source buffer
 #     copy          (second only) a byte-identical copy of the first class's
 #                   source in its own allocation
@@ -16,6 +18,8 @@
 #     full          the check's timed block as written
 #     copy          only the copy of s₁ and the clearing of the response
 #     ntt           the copy, the clearing and NTT(s₁)
+#     mul           the NTT's loops with only the Montgomery multiplications
+#     addsub        the NTT's loops with only the additions and subtractions
 #     tail          slots hold NTT(s₁) already; the timed block is the
 #                   copy, the clearing, ĉ ∘ ŝ₁, the inverse transform, the
 #                   mask addition with reduction, and the scan
@@ -55,6 +59,15 @@ module ResponseStepExperiment
     when .starts_with?("seed:")
       generator = Random::PCG32.new(setting.lchop("seed:").to_u64)
       Slice(Int32).new(count) { generator.rand(range) }
+    when .starts_with?("constant:")
+      Slice(Int32).new(count, setting.lchop("constant:").to_i)
+    when .starts_with?("zeros:")
+      # zeros:PERCENT:seed:N, a fixed vector from seed N with about PERCENT
+      # of its coefficients set to zero and the rest drawn from −η..η.
+      percent_text, seed_text = setting.lchop("zeros:").split(":seed:")
+      percent = percent_text.to_i
+      generator = Random::PCG32.new(seed_text.to_u64)
+      Slice(Int32).new(count) { generator.rand(100) < percent ? 0 : generator.rand(range) }
     else
       raise ArgumentError.new("unknown secret setting #{setting}")
     end
@@ -72,6 +85,49 @@ module ResponseStepExperiment
       else
         count.times { |index| target[index] = generator.rand(range) }
       end
+    end
+  end
+
+  # The NTT's loop structure with only its multiplications: each butterfly
+  # replaces the upper coefficient by its Montgomery product with ζ.
+  @[NoInline]
+  def self.multiplications_alone(coefficients : Pointer(Int32)) : Nil
+    zeta_index = 0
+    length = 128
+    while length > 0
+      start = 0
+      while start < Ring::COEFFICIENT_COUNT
+        zeta_index += 1
+        zeta = Ring::ZETAS.unsafe_fetch(zeta_index).to_i64
+        index = start
+        while index < start + length
+          coefficients[index + length] = Ring.montgomery_reduce(zeta &* coefficients[index + length])
+          index += 1
+        end
+        start += 2 * length
+      end
+      length >>= 1
+    end
+  end
+
+  # The NTT's loop structure with only its additions and subtractions: each
+  # butterfly uses the upper coefficient itself in place of its product.
+  @[NoInline]
+  def self.additions_alone(coefficients : Pointer(Int32)) : Nil
+    length = 128
+    while length > 0
+      start = 0
+      while start < Ring::COEFFICIENT_COUNT
+        index = start
+        while index < start + length
+          upper = coefficients[index + length]
+          coefficients[index + length] = coefficients[index] &- upper
+          coefficients[index] = coefficients[index] &+ upper
+          index += 1
+        end
+        start += 2 * length
+      end
+      length >>= 1
     end
   end
 end
@@ -117,6 +173,10 @@ if RequestedSpecTag.includes?("constant_time")
           when "copy"
           when "ntt"
             parameters.column_count.times { |index| ResponseStepExperiment::Ring.ntt(secret_ntt.to_unsafe + index * n) }
+          when "mul"
+            parameters.column_count.times { |index| ResponseStepExperiment.multiplications_alone(secret_ntt.to_unsafe + index * n) }
+          when "addsub"
+            parameters.column_count.times { |index| ResponseStepExperiment.additions_alone(secret_ntt.to_unsafe + index * n) }
           when "tail"
             parameters.column_count.times do |index|
               target = response.to_unsafe + index * n

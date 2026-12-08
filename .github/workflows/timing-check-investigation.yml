@@ -37,7 +37,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner_index: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80]
+        runner_index: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40]
     steps:
       - name: State the processor and choose the plan
         id: plan
@@ -75,18 +75,17 @@ jobs:
           for round in $rounds; do
             echo "ROUND $round"
             stock CI-20k 20000
-            stock CI-200k 200000
             run ZR BERYL_FIRST_CLASS=zero BERYL_SECOND_CLASS=random
             run AA BERYL_FIRST_CLASS=random BERYL_SECOND_CLASS=random
+            run ZF BERYL_FIRST_CLASS=zero BERYL_SECOND_CLASS=seed:$seed_a
             run P BERYL_FIRST_CLASS=seed:$seed_a BERYL_SECOND_CLASS=seed:$seed_b
             if [ "$PLAN" = full ]; then
-              run AA-fixed BERYL_FIRST_CLASS=seed:$seed_a BERYL_SECOND_CLASS=same
-              run L1 BERYL_FIRST_CLASS=seed:$seed_a BERYL_SECOND_CLASS=copy
-              run ZF BERYL_FIRST_CLASS=zero BERYL_SECOND_CLASS=seed:$seed_a
-              run ZR-fixed-layout BERYL_FIRST_CLASS=zero BERYL_SECOND_CLASS=random setarch "$(uname -m)" -R
-              run P-fixed-layout BERYL_FIRST_CLASS=seed:$seed_a BERYL_SECOND_CLASS=seed:$seed_b setarch "$(uname -m)" -R
-              run ZR-copy BERYL_FIRST_CLASS=zero BERYL_SECOND_CLASS=random BERYL_STAGE=copy
-              run ZR-ntt BERYL_FIRST_CLASS=zero BERYL_SECOND_CLASS=random BERYL_STAGE=ntt
-              run ZR-tail BERYL_FIRST_CLASS=zero BERYL_SECOND_CLASS=random BERYL_STAGE=tail
+              run FR BERYL_FIRST_CLASS=seed:$seed_a BERYL_SECOND_CLASS=random
+              run K50 BERYL_FIRST_CLASS=zeros:50:seed:$seed_a BERYL_SECOND_CLASS=seed:$seed_b
+              run K90 BERYL_FIRST_CLASS=zeros:90:seed:$seed_a BERYL_SECOND_CLASS=seed:$seed_b
+              run ONES BERYL_FIRST_CLASS=constant:1 BERYL_SECOND_CLASS=random
+              run ZR-mul BERYL_FIRST_CLASS=zero BERYL_SECOND_CLASS=random BERYL_STAGE=mul
+              run ZR-addsub BERYL_FIRST_CLASS=zero BERYL_SECOND_CLASS=random BERYL_STAGE=addsub
+              run P-1M BERYL_FIRST_CLASS=seed:$seed_a BERYL_SECOND_CLASS=seed:$seed_b BERYL_SIGNATURE_CONSTANT_TIME_MEASUREMENTS=1000000
             fi
           done
