@@ -23,15 +23,22 @@ jobs:
           crystal: 1.21.0
       - name: Install dependencies
         run: shards install --frozen --skip-postinstall --skip-executables
-      - name: Build the check as CI does and list the instructions of each timed function
+      - name: Build the three binaries the measurements used and report where each timed function sits
         run: |
-          crystal build --release spec/constant_time/hmac_timing_spec.cr spec/constant_time/cipher_timing_spec.cr spec/constant_time/public_key_timing_spec.cr spec/constant_time/kem_timing_spec.cr spec/constant_time/signature_timing_spec.cr -o constant_time_specs
-          sha256sum constant_time_specs
-          objdump -d --no-show-raw-insn -C constant_time_specs > disassembly.txt
-          ruby scripts/investigation/function_instructions.rb disassembly.txt
+          specs="spec/constant_time/hmac_timing_spec.cr spec/constant_time/cipher_timing_spec.cr spec/constant_time/public_key_timing_spec.cr spec/constant_time/kem_timing_spec.cr spec/constant_time/signature_timing_spec.cr"
+          crystal build --release $specs -o stock
+          crystal build --release $specs scripts/investigation/response_step_experiment.cr -o experiment
+          crystal build --release $specs scripts/investigation/response_step_experiment_first_layout.cr -o first_layout
+          sha256sum stock experiment first_layout
+          for binary in stock first_layout experiment; do
+            objdump -d --no-show-raw-insn $binary > $binary.txt
+            ruby scripts/investigation/function_layout.rb $binary.txt $binary
+            nm $binary | grep -E "ZETAS|INVERSE_NTT_FACTOR" | sed "s/^/SYMBOL $binary: /"
+          done
 
   measure:
     name: Measure (runner ${{ matrix.runner_index }})
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     strategy:
