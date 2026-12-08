@@ -30,7 +30,7 @@ jobs:
           crystal build --release $specs scripts/investigation/response_step_experiment.cr -o experiment
           crystal build --release $specs scripts/investigation/response_step_experiment_first_layout.cr -o first_layout
           sha256sum stock experiment first_layout
-          for binary in stock first_layout experiment; do
+          for binary in experiment; do
             objdump -d --no-show-raw-insn $binary > $binary.txt
             ruby scripts/investigation/function_layout.rb $binary.txt $binary
             nm $binary | grep -E "ZETAS|INVERSE_NTT_FACTOR" | sed "s/^/SYMBOL $binary: /"
@@ -38,7 +38,6 @@ jobs:
 
   measure:
     name: Measure (runner ${{ matrix.runner_index }})
-    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     strategy:
@@ -85,20 +84,12 @@ jobs:
           for attempt in 1 2; do setarch "$(uname -m)" -R grep -m1 heap /proc/self/maps || echo "FIXED LAYOUT unavailable"; done
           stock() { label=$1; count=$2; shift 2; out=$(env BERYL_SIGNATURE_CONSTANT_TIME_MEASUREMENTS=$count "$@" taskset -c 1 ./stock --tag constant_time -e "computes the response z" | grep "^constant time" || true); echo "EXPERIMENT $label stage=stock per-class=$count ${out:-produced no result}"; }
           run() { label=$1; shift; env BERYL_EXPERIMENT_LABEL=$label BERYL_SIGNATURE_CONSTANT_TIME_MEASUREMENTS=200000 "$@" taskset -c 1 ./experiment --tag constant_time -e "measures one configuration" | grep -E "^(EXPERIMENT|DETAIL|ADDRESSES)" || echo "EXPERIMENT $label produced no result"; }
-          first() { label=$1; shift; env BERYL_EXPERIMENT_LABEL=$label BERYL_SIGNATURE_CONSTANT_TIME_MEASUREMENTS=200000 "$@" taskset -c 1 ./first_layout --tag constant_time -e "measures one configuration" | grep -E "^(EXPERIMENT|DETAIL|ADDRESSES)" || echo "EXPERIMENT $label produced no result"; }
           for round in 1 2 3; do
             echo "ROUND $round"
-            stock CI-20k 20000
-            stock CI-200k 200000
-            first ZR-first-binary BERYL_FIRST_CLASS=zero BERYL_SECOND_CLASS=random
-            first ZF-first-binary BERYL_FIRST_CLASS=zero BERYL_SECOND_CLASS=seed:$seed_a
-            first P-first-binary BERYL_FIRST_CLASS=seed:$seed_a BERYL_SECOND_CLASS=seed:$seed_b
-            first AA-first-binary BERYL_FIRST_CLASS=random BERYL_SECOND_CLASS=random
-            run ZR BERYL_FIRST_CLASS=zero BERYL_SECOND_CLASS=random
-            run ZF BERYL_FIRST_CLASS=zero BERYL_SECOND_CLASS=seed:$seed_a
-            run ZR-ntt BERYL_FIRST_CLASS=zero BERYL_SECOND_CLASS=random BERYL_STAGE=ntt
-            run ZR-mul BERYL_FIRST_CLASS=zero BERYL_SECOND_CLASS=random BERYL_STAGE=mul
-            run ZR-addsub BERYL_FIRST_CLASS=zero BERYL_SECOND_CLASS=random BERYL_STAGE=addsub
-            run K90 BERYL_FIRST_CLASS=zeros:90:seed:$seed_a BERYL_SECOND_CLASS=seed:$seed_b
-            run P-1M BERYL_FIRST_CLASS=seed:$seed_a BERYL_SECOND_CLASS=seed:$seed_b BERYL_SIGNATURE_CONSTANT_TIME_MEASUREMENTS=1000000
+            for stage in ntt ntt0 ntt16 ntt32 ntt48; do
+              run ZR-$stage BERYL_FIRST_CLASS=zero BERYL_SECOND_CLASS=random BERYL_STAGE=$stage BERYL_SIGNATURE_CONSTANT_TIME_MEASUREMENTS=400000
+            done
+            for stage in ntt0 ntt48; do
+              run AA-$stage BERYL_FIRST_CLASS=random BERYL_SECOND_CLASS=random BERYL_STAGE=$stage BERYL_SIGNATURE_CONSTANT_TIME_MEASUREMENTS=400000
+            done
           done

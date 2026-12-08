@@ -14,6 +14,7 @@ PATTERNS = [
   "signature_timing_spec.cr:88",
   "response_step_experiment.cr:1",
   "response_step_experiment_first_layout.cr:1",
+  "ResponseStepExperiment::ntt_at_offset_",
 ].freeze
 
 label = ARGV[1] || ARGV[0]
@@ -22,7 +23,7 @@ current = nil
 File.foreach(ARGV[0], encoding: "UTF-8") do |line|
   if (match = line.match(/^([0-9a-f]+) <(.+)>:$/))
     name = match[2]
-    current = PATTERNS.any? { |pattern| name.include?(pattern) } && name.start_with?("~procProc(Int32", "*Beryl") ? name : nil
+    current = PATTERNS.any? { |pattern| name.include?(pattern) } && name.start_with?("~procProc(Int32", "*Beryl", "*ResponseStepExperiment") ? name : nil
     functions[current] = { start: match[1].to_i(16), instructions: [] } if current
   elsif current && (match = line.match(/^\s+([0-9a-f]+):\s+(\S+)\s*(.*)$/))
     functions[current][:instructions] << [match[1].to_i(16), match[2], match[3]]

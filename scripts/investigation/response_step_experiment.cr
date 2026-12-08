@@ -18,6 +18,8 @@
 #     full          the check's timed block as written
 #     copy          only the copy of s₁ and the clearing of the response
 #     ntt           the copy, the clearing and NTT(s₁)
+#     nttN          a copy of the NTT whose code after its prologue starts
+#                   N bytes (0, 16, 32, 48) past a 64-byte boundary
 #     mul           the NTT's loops with only the Montgomery multiplications
 #     addsub        the NTT's loops with only the additions and subtractions
 #     tail          slots hold NTT(s₁) already; the timed block is the
@@ -87,6 +89,34 @@ module ResponseStepExperiment
       end
     end
   end
+
+  # Copies of `PolynomialRing.ntt` whose code starts at a chosen offset
+  # from a 64-byte boundary: an alignment directive, then that many bytes
+  # of no-ops, then the same loops.
+  {% for offset in [0, 16, 32, 48] %}
+    @[NoInline]
+    def self.ntt_at_offset_{{offset}}(coefficients : Pointer(Int32)) : Nil
+      asm(".p2align 6\n.fill {{offset}}, 1, 0x90" :::: "volatile")
+      zeta_index = 0
+      length = 128
+      while length > 0
+        start = 0
+        while start < Ring::COEFFICIENT_COUNT
+          zeta_index += 1
+          zeta = Ring::ZETAS.unsafe_fetch(zeta_index).to_i64
+          index = start
+          while index < start + length
+            product = Ring.montgomery_reduce(zeta &* coefficients[index + length])
+            coefficients[index + length] = coefficients[index] &- product
+            coefficients[index] = coefficients[index] &+ product
+            index += 1
+          end
+          start += 2 * length
+        end
+        length >>= 1
+      end
+    end
+  {% end %}
 
   # The NTT's loop structure with only its multiplications: each butterfly
   # replaces the upper coefficient by its Montgomery product with ζ.
@@ -173,6 +203,14 @@ if RequestedSpecTag.includes?("constant_time")
           when "copy"
           when "ntt"
             parameters.column_count.times { |index| ResponseStepExperiment::Ring.ntt(secret_ntt.to_unsafe + index * n) }
+          when "ntt0"
+            parameters.column_count.times { |index| ResponseStepExperiment.ntt_at_offset_0(secret_ntt.to_unsafe + index * n) }
+          when "ntt16"
+            parameters.column_count.times { |index| ResponseStepExperiment.ntt_at_offset_16(secret_ntt.to_unsafe + index * n) }
+          when "ntt32"
+            parameters.column_count.times { |index| ResponseStepExperiment.ntt_at_offset_32(secret_ntt.to_unsafe + index * n) }
+          when "ntt48"
+            parameters.column_count.times { |index| ResponseStepExperiment.ntt_at_offset_48(secret_ntt.to_unsafe + index * n) }
           when "mul"
             parameters.column_count.times { |index| ResponseStepExperiment.multiplications_alone(secret_ntt.to_unsafe + index * n) }
           when "addsub"
