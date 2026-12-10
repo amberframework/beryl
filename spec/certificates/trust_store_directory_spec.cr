@@ -111,6 +111,16 @@ describe "Beryl::Certificates::TrustStore.from_directory" do
       end
     end
 
+    it "skips a file whole when one of its blocks is malformed, the good roots before it included" do
+      with_directory do |directory|
+        File.write(directory / "a.pem", ROOT_PEMS[0])
+        File.write(directory / "b.pem", ROOT_PEMS[1] + ROOT_PEMS[2] + "-----BEGIN CERTIFICATE-----\nMIIB\n")
+        anchors_of(TrustStore.from_directory(directory)).should eq(anchors_of(TrustStore.from_pem(ROOT_PEMS[0])))
+        # from_pem refuses the same text whole.
+        expect_raises(Beryl::Certificates::MalformedCertificate) { TrustStore.from_pem(File.read(directory / "b.pem")) }
+      end
+    end
+
     it "skips a file whose PEM is malformed, and keeps the rest" do
       with_directory do |directory|
         File.write(directory / "a.pem", ROOT_PEMS[0])
@@ -155,6 +165,69 @@ describe "Beryl::Certificates::TrustStore.from_directory" do
         File.symlink("loop-a.pem", directory / "loop-b.pem")
         File.symlink("0a1b2c3d.0", directory / "0a1b2c3d.0")
         anchors_of(TrustStore.from_directory(directory)).should eq(anchors_of(TrustStore.from_pem(ROOT_PEMS[0])))
+      end
+    end
+  end
+
+  context "names that cannot be opened, or open to something other than a file" do
+    it "skips a FIFO, and a link to one, without waiting for a writer" do
+      with_directory do |directory|
+        File.write(directory / "root.pem", ROOT_PEMS[0])
+        Process.run("mkfifo", [(directory / "pipe.pem").to_s]).success?.should be_true
+        File.symlink("pipe.pem", directory / "0a1b2c3d.0")
+        result = Channel(Array(Bytes) | Exception).new(1)
+        spawn do
+          result.send(anchors_of(TrustStore.from_directory(directory)))
+        rescue error
+          result.send(error)
+        end
+        select
+        when anchors = result.receive
+          raise anchors if anchors.is_a?(Exception)
+          anchors.should eq(anchors_of(TrustStore.from_pem(ROOT_PEMS[0])))
+        when timeout(10.seconds)
+          fail "from_directory waited on a FIFO"
+        end
+      end
+    end
+
+    it "skips a file this process may not read, and keeps the rest" do
+      with_directory do |directory|
+        File.write(directory / "a.pem", ROOT_PEMS[0])
+        File.write(directory / "b.pem", ROOT_PEMS[1])
+        File.chmod(directory / "b.pem", 0o000)
+        # A process with root's privileges reads it all the same.
+        expected = File::Info.readable?(directory / "b.pem") ? ROOT_PEMS[0] + ROOT_PEMS[1] : ROOT_PEMS[0]
+        anchors_of(TrustStore.from_directory(directory)).should eq(anchors_of(TrustStore.from_pem(expected)))
+      end
+    end
+  end
+
+  context "the limits themselves" do
+    it "takes 1 for each limit and refuses 0 and -1, naming the limit" do
+      with_directory do |directory|
+        File.write(directory / "one.pem", "#")
+        TrustStore.from_directory(directory, largest_file_count: 1, largest_file_bytesize: 1, largest_total_bytesize: 1).size.should eq(0)
+        {0, -1}.each do |limit|
+          expect_raises(Beryl::Certificates::Error, "largest_file_count must be at least 1, not #{limit}") do
+            TrustStore.from_directory(directory, largest_file_count: limit)
+          end
+          expect_raises(Beryl::Certificates::Error, "largest_file_bytesize must be at least 1, not #{limit}") do
+            TrustStore.from_directory(directory, largest_file_bytesize: limit)
+          end
+          expect_raises(Beryl::Certificates::Error, "largest_total_bytesize must be at least 1, not #{limit}") do
+            TrustStore.from_directory(directory, largest_total_bytesize: limit)
+          end
+        end
+      end
+    end
+
+    it "takes Int32::MAX for every limit, and adds sizes past Int32::MAX without overflow" do
+      with_directory do |directory|
+        File.write(directory / "a.pem", ROOT_PEMS[0])
+        File.write(directory / "b.pem", ROOT_PEMS[1])
+        TrustStore.from_directory(directory, largest_file_count: Int32::MAX, largest_file_bytesize: Int32::MAX,
+          largest_total_bytesize: Int32::MAX).size.should eq(2)
       end
     end
   end
@@ -213,6 +286,24 @@ describe "Beryl::Certificates::TrustStore.from_directory" do
         TrustStore.from_directory(directory, largest_file_bytesize: 4_001).size.should eq(1)
       end
     end
+  end
+
+  context "a file whose size is not its length" do
+    {% if flag?(:linux) %}
+      it "is caught by the read-time cap: /proc/self/maps reports 0 bytes" do
+        with_directory do |directory|
+          File.symlink("/proc/self/maps", directory / "maps.pem")
+          File.info(directory / "maps.pem").size.should eq(0)
+          expect_raises(Beryl::Certificates::Error, /maps\.pem grew past 100 bytes while it was read/) do
+            TrustStore.from_directory(directory, largest_file_bytesize: 100)
+          end
+          # Under the limit it is read, and holds no certificate.
+          TrustStore.from_directory(directory).size.should eq(0)
+        end
+      end
+    {% else %}
+      pending "is caught by the read-time cap: /proc/self/maps reports 0 bytes (Linux only; CI runs it)"
+    {% end %}
   end
 
   context "the total-size limit" do

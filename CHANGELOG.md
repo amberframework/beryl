@@ -4,11 +4,13 @@
 
 - Certificates: `TrustStore.from_directory(path)` reads a directory of
   certificates as OpenSSL's `SSL_CERT_DIR` does: `*.pem`, `*.crt` and the
-  hashed links `c_rehash` writes (`5ad8a5d6.0`), in order of file name,
-  giving the same anchors as `from_pem` of those files joined. Links are
-  followed; entries that are not regular files and malformed PEM files are
-  skipped. At most 1,024 certificate files, 1 MiB per file and 16 MiB in
-  all; past a limit it raises `Certificates::Error`.
+  hashed links `c_rehash` writes (`5ad8a5d6.0`), in order of file name.
+  When every file is well-formed PEM it gives the same anchors as
+  `from_pem` of those files joined; a file with a malformed block is
+  skipped whole. Links are followed; names that cannot be opened or are
+  not regular files (a FIFO is never waited on) are skipped. At most
+  1,024 certificate files, 1 MiB per file and 16 MiB in all; past a limit,
+  or for a limit below 1, it raises `Certificates::Error`.
 - Certificates: refuse a critical policyConstraints extension Beryl does
   not process (RFC 5280 §4.2). Beryl does not run the certificate policy
   processing of RFC 5280 §6.1 that acts on requireExplicitPolicy and

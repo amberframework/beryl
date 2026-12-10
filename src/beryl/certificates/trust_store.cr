@@ -126,28 +126,43 @@ module Beryl::Certificates
     # `c_rehash` writes, in order of file name. Other files, such as a
     # README, are not opened.
     #
-    # Each file is read as `from_pem` reads its text, so the store equals
-    # `from_pem` of the files joined in that order; an anchor named by both
-    # a file and its hashed link is held once. A link is followed wherever
-    # it leads, as OpenSSL follows it: Debian's `/etc/ssl/certs` is links
-    # into `/usr/share/ca-certificates`, and whoever can place a link in
-    # the directory can as well place a certificate there. Logged at debug
-    # level and skipped: a name that leads to something other than a
-    # regular file (a directory, a device, a link that dangles or loops),
-    # and a file whose PEM is malformed.
+    # Each file is read as `from_pem` reads its text. When every file is
+    # well-formed PEM, the store equals `from_pem` of the files joined in
+    # that order; an anchor named by both a file and its hashed link is held
+    # once. A file whose PEM is malformed (a bad block, a block never
+    # closed) is skipped whole, the certificates before its bad block
+    # included, as `from_pem` refuses the whole text. A link is followed
+    # wherever it leads, as OpenSSL follows it: Debian's `/etc/ssl/certs`
+    # is links into `/usr/share/ca-certificates`, and whoever can place a
+    # link in the directory can as well place a certificate there.
     #
-    # Raises `Error` when *path* is not a readable directory, when it holds
-    # more than *largest_file_count* certificate files, when one of them is
-    # larger than *largest_file_bytesize*, or when together they pass
+    # Each name is opened before it is examined, without waiting (so a FIFO
+    # swapped in after the directory was listed cannot hang the reader),
+    # and the type is taken from the open file. Logged at debug level and
+    # skipped: a name that cannot be opened (a link that dangles or loops,
+    # a file this process may not read), one that leads to something other
+    # than a regular file (a directory, a device, a FIFO), and a file whose
+    # PEM is malformed.
+    #
+    # Raises `Error` when a limit is below 1, when *path* is not a readable
+    # directory, when it holds more than *largest_file_count* certificate
+    # files, when one of them is larger than *largest_file_bytesize* (by
+    # its size, or by what is read from it, for a file whose size is not
+    # its length, such as one in `/proc`), or when together they pass
     # *largest_total_bytesize*.
     def self.from_directory(path : Path | String, *,
                             largest_file_count : Int32 = LARGEST_DIRECTORY_FILE_COUNT,
                             largest_file_bytesize : Int32 = LARGEST_DIRECTORY_FILE_BYTESIZE,
                             largest_total_bytesize : Int32 = LARGEST_DIRECTORY_TOTAL_BYTESIZE) : TrustStore
+      {largest_file_count: largest_file_count, largest_file_bytesize: largest_file_bytesize,
+       largest_total_bytesize: largest_total_bytesize}.each do |limit_name, limit|
+        raise Error.new("#{limit_name} must be at least 1, not #{limit}") if limit < 1
+      end
       directory = Path.new(path)
       list_of_names = list_of_certificate_file_names(directory, largest_file_count)
       list_of_certificates = [] of Certificate
-      total_bytesize = 0
+      # Int64: the sum of many files of up to Int32::MAX bytes each.
+      total_bytesize = 0_i64
       list_of_names.each do |name|
         text = read_certificate_file(directory / name, largest_file_bytesize)
         next unless text
@@ -188,32 +203,55 @@ module Beryl::Certificates
     end
 
     # The text of the file at *path*, following links, or nil (logged) when
-    # it is not a regular file. Raises `Error` when it is larger than
-    # *largest_file_bytesize*; a file that grows while it is read is caught
-    # by reading at most one byte past the limit.
+    # it cannot be opened or is not a regular file. Raises `Error` when it
+    # is larger than *largest_file_bytesize*: by the size the open file
+    # reports, and again by reading at most one byte past the limit, for a
+    # file that grows or whose size is not its length.
     private def self.read_certificate_file(path : Path, largest_file_bytesize : Int32) : String?
-      file_status = begin
-        File.info(path, follow_symlinks: true)
-      rescue error : File::Error
-        Log.debug { "skipped #{path}: #{error.message}" }
-        return nil
+      file = open_without_waiting(path)
+      return nil unless file
+      begin
+        file_status = file.info
+        unless file_status.file?
+          Log.debug { "skipped #{path}: it is a #{file_status.type.to_s.downcase}, not a regular file" }
+          return nil
+        end
+        if file_status.size > largest_file_bytesize
+          raise Error.new("#{path} has #{file_status.size} bytes; the limit for a certificate file is #{largest_file_bytesize}")
+        end
+        text = IO::Sized.new(file, read_size: largest_file_bytesize.to_u64 + 1).gets_to_end
+        if text.bytesize > largest_file_bytesize
+          raise Error.new("#{path} grew past #{largest_file_bytesize} bytes while it was read")
+        end
+        text
+      rescue error : IO::Error
+        raise Error.new("cannot read the certificate file #{path}: #{error.message}")
+      ensure
+        file.close
       end
-      unless file_status.file?
-        Log.debug { "skipped #{path}: it is a #{file_status.type.to_s.downcase}, not a regular file" }
-        return nil
-      end
-      if file_status.size > largest_file_bytesize
-        raise Error.new("#{path} has #{file_status.size} bytes; the limit for a certificate file is #{largest_file_bytesize}")
-      end
-      text = File.open(path) do |file|
-        IO::Sized.new(file, read_size: largest_file_bytesize.to_u64 + 1).gets_to_end
-      end
-      if text.bytesize > largest_file_bytesize
-        raise Error.new("#{path} grew past #{largest_file_bytesize} bytes while it was read")
-      end
-      text
-    rescue error : File::Error | IO::Error
-      raise Error.new("cannot read the certificate file #{path}: #{error.message}")
+    end
+
+    # Opens *path* for reading, following links, or returns nil (logged)
+    # when it cannot be opened. On Unix the open does not wait
+    # (`O_NONBLOCK`), so a FIFO with no writer cannot hang it; a regular
+    # file reads the same either way.
+    private def self.open_without_waiting(path : Path) : IO::FileDescriptor?
+      {% if flag?(:unix) %}
+        descriptor = LibC.open(path.to_s.check_no_null_byte, LibC::O_RDONLY | LibC::O_NONBLOCK | LibC::O_CLOEXEC)
+        if descriptor < 0
+          error_message = Errno.value.message
+          Log.debug { "skipped #{path}: #{error_message}" }
+          return nil
+        end
+        IO::FileDescriptor.new(descriptor)
+      {% else %}
+        begin
+          File.new(path)
+        rescue error : File::Error
+          Log.debug { "skipped #{path}: #{error.message}" }
+          nil
+        end
+      {% end %}
     end
 
     # The anchors whose subject is *name*.
