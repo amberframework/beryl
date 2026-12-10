@@ -486,3 +486,213 @@ describe Beryl::TLS::RecordLayer do
     end
   end
 end
+
+# Lets a spec start a direction at any sequence number; reaching 2^64 - 2
+# by sealing would take centuries.
+class Beryl::TLS::RecordProtection
+  def sequence_number_for_spec=(@sequence_number : UInt64)
+  end
+end
+
+private def expect_alert(description : TLS::AlertDescription, message : Regex, &)
+  error = expect_raises(TLS::Error, message) { yield }
+  error.alert_description.should eq(description)
+end
+
+private def protected_record(header_length : Int32, ciphertext : Bytes) : Bytes
+  Bytes[23, 3, 3, (header_length >> 8).to_u8, (header_length & 0xFF).to_u8] + ciphertext
+end
+
+describe "RFC 8446 record layer boundaries" do
+  context "content type 20 to 23 (§5.1)" do
+    it "accepts type 20, a compatibility change_cipher_spec" do
+      message = Bytes[1, 0, 0, 1, 9]
+      bytes = plaintext_record(TLS::ContentType::ChangeCipherSpec, Bytes[1]) + plaintext_record(TLS::ContentType::Handshake, message)
+      layer_reading(bytes).read_handshake_message.should eq(message)
+    end
+
+    it "accepts type 23 under read protection" do
+      record = TLS::RecordProtection.new(SUITE, Bytes.new(32, 5)).seal(TLS::ContentType::ApplicationData, "data".to_slice)
+      record[0].should eq(23)
+      layer = layer_reading(record)
+      layer.read_protection = TLS::RecordProtection.new(SUITE, Bytes.new(32, 5))
+      layer.read_after_handshake.should eq({TLS::ContentType::ApplicationData, "data".to_slice})
+    end
+
+    it "refuses type 19 and type 24 from the header, before the body is read (unexpected_message)" do
+      # The header declares 100 bytes and none follow: reading on would end in IO::EOFError.
+      expect_alert(TLS::AlertDescription::UnexpectedMessage, /\Aa record of type 19\z/) do
+        layer_reading(Bytes[19, 3, 3, 0, 100]).read_handshake_message
+      end
+      expect_alert(TLS::AlertDescription::UnexpectedMessage, /\Aa record of type 24\z/) do
+        layer_reading(Bytes[24, 3, 3, 0, 100]).read_handshake_message
+      end
+    end
+  end
+
+  context "plaintext fragment of 1 to 2^14 bytes (§5.1)" do
+    it "accepts a 1-byte and a 16,384-byte handshake fragment" do
+      message = Bytes.new(16_384, 7)
+      message[0] = TLS::HandshakeType::Finished.value
+      message[1] = 0
+      message[2] = (16_380 >> 8).to_u8
+      message[3] = (16_380 & 0xFF).to_u8
+      bytes = plaintext_record(TLS::ContentType::Handshake, message[0, 1]) + plaintext_record(TLS::ContentType::Handshake, message[1..])
+      layer_reading(bytes).read_handshake_message.should eq(message)
+      layer_reading(plaintext_record(TLS::ContentType::Handshake, message)).read_handshake_message.should eq(message)
+    end
+
+    it "refuses a 0-byte fragment (unexpected_message) and a 16,385-byte one (record_overflow)" do
+      expect_alert(TLS::AlertDescription::UnexpectedMessage, /\Aa zero-length handshake fragment\z/) do
+        layer_reading(plaintext_record(TLS::ContentType::Handshake, Bytes.empty)).read_handshake_message
+      end
+      expect_alert(TLS::AlertDescription::RecordOverflow, /\Aa plaintext record of 16385 bytes\z/) do
+        layer_reading(plaintext_record(TLS::ContentType::Handshake, Bytes.new(16_385, 1))).read_handshake_message
+      end
+    end
+  end
+
+  context "TLSCiphertext length 17 to 2^14 + 256 (§5.2)" do
+    it "opens a 17-byte ciphertext: an empty record, its type and the tag" do
+      record = TLS::RecordProtection.new(SUITE, Bytes.new(32, 5)).seal(TLS::ContentType::ApplicationData, Bytes.empty)
+      record.size.should eq(5 + 17)
+      following = TLS::RecordProtection.new(SUITE, Bytes.new(32, 5))
+      following.sequence_number_for_spec = 1_u64
+      layer = layer_reading(record + following.seal(TLS::ContentType::ApplicationData, "next".to_slice))
+      layer.read_protection = TLS::RecordProtection.new(SUITE, Bytes.new(32, 5))
+      layer.read_after_handshake.should eq({TLS::ContentType::ApplicationData, "next".to_slice})
+    end
+
+    it "reads a 16,640-byte ciphertext in full, then refuses it by the inner plaintext limit (record_overflow)" do
+      # Were the body not read, the layer would raise IO::EOFError instead.
+      layer = layer_reading(protected_record(16_640, Bytes.new(16_640, 1)))
+      layer.read_protection = TLS::RecordProtection.new(SUITE, Bytes.new(32, 5))
+      expect_alert(TLS::AlertDescription::RecordOverflow, /\Aa protected record over the record_size_limit of 16385\z/) do
+        layer.read_after_handshake
+      end
+    end
+
+    it "refuses a 16-byte ciphertext: a forged tag (bad_record_mac), an authentic tag over nothing (unexpected_message)" do
+      layer = layer_reading(protected_record(16, Bytes.new(16, 1)))
+      layer.read_protection = TLS::RecordProtection.new(SUITE, Bytes.new(32, 5))
+      expect_alert(TLS::AlertDescription::BadRecordMac, /\Aa record failed authentication\z/) { layer.read_after_handshake }
+
+      key, iv = TLS::KeySchedule.traffic_key_and_iv(SUITE.hash_algorithm, Bytes.new(32, 5), 16)
+      header = Bytes[23, 3, 3, 0, 16]
+      layer = layer_reading(header + Beryl::Crypto::V1::AESGCM.new(key).encrypt(Bytes.empty, nonce: iv, associated_data: header))
+      layer.read_protection = TLS::RecordProtection.new(SUITE, Bytes.new(32, 5))
+      expect_alert(TLS::AlertDescription::UnexpectedMessage, /\Aa protected record with no content type\z/) { layer.read_after_handshake }
+    end
+
+    it "refuses a header declaring 16,641 bytes before the body is read (record_overflow)" do
+      layer = layer_reading(Bytes[23, 3, 3, (16_641 >> 8).to_u8, (16_641 & 0xFF).to_u8])
+      layer.read_protection = TLS::RecordProtection.new(SUITE, Bytes.new(32, 5))
+      expect_alert(TLS::AlertDescription::RecordOverflow, /\Aa record of 16641 bytes\z/) { layer.read_after_handshake }
+    end
+  end
+
+  context "sealing an inner plaintext of 1 to 2^14 + 1 bytes (§5.2, §5.4)" do
+    it "seals inner plaintexts of 1 and 16,385 bytes, padding included, that the peer opens" do
+      list_of_cases = [{0, 0}, {16_384, 0}, {16_000, 384}]
+      list_of_cases.each do |(content_bytesize, padding_bytesize)|
+        record = TLS::RecordProtection.new(SUITE, Bytes.new(32, 5))
+          .seal(TLS::ContentType::ApplicationData, Bytes.new(content_bytesize, 2), padding_bytesize)
+        record.size.should eq(5 + content_bytesize + 1 + padding_bytesize + 16)
+        TLS::RecordProtection.new(SUITE, Bytes.new(32, 5)).open(record[0, 5], record[5..])
+          .should eq({TLS::ContentType::ApplicationData, Bytes.new(content_bytesize, 2)})
+      end
+    end
+
+    it "refuses an inner plaintext of 16,386 bytes (internal_error) and keeps its sequence number" do
+      protection = TLS::RecordProtection.new(SUITE, Bytes.new(32, 5))
+      expect_alert(TLS::AlertDescription::InternalError, /\Aa record of 16386 bytes of inner plaintext\z/) do
+        protection.seal(TLS::ContentType::ApplicationData, Bytes.new(16_384, 2), 1)
+      end
+      protection.sequence_number.should eq(0)
+    end
+  end
+
+  context "sequence number 0 to 2^64 - 2 (§5.3)" do
+    it "seals and opens at sequence number 0 and at 2^64 - 2" do
+      [0_u64, UInt64::MAX - 1].each do |sequence_number|
+        sealing = TLS::RecordProtection.new(SUITE, Bytes.new(32, 5))
+        opening = TLS::RecordProtection.new(SUITE, Bytes.new(32, 5))
+        sealing.sequence_number_for_spec = sequence_number
+        opening.sequence_number_for_spec = sequence_number
+        record = sealing.seal(TLS::ContentType::ApplicationData, "at the edge".to_slice)
+        opening.open(record[0, 5], record[5..]).should eq({TLS::ContentType::ApplicationData, "at the edge".to_slice})
+        sealing.sequence_number.should eq(sequence_number + 1)
+        opening.sequence_number.should eq(sequence_number + 1)
+      end
+    end
+
+    it "refuses to seal or open at 2^64 - 1 (internal_error), and the layer writes nothing" do
+      output = IO::Memory.new
+      layer = TLS::RecordLayer.new(output)
+      sealing = TLS::RecordProtection.new(SUITE, Bytes.new(32, 5))
+      sealing.sequence_number_for_spec = UInt64::MAX
+      layer.write_protection = sealing
+      expect_alert(TLS::AlertDescription::InternalError, /\Athe sequence number would wrap\z/) do
+        layer.write_application_data("one too many".to_slice)
+      end
+      layer.gathered_bytesize.should eq(0)
+      output.size.should eq(0)
+      sealing.sequence_number.should eq(UInt64::MAX)
+
+      # A record sealed at 2^64 - 1 under the same key, as a peer that wraps would send it.
+      key, iv = TLS::KeySchedule.traffic_key_and_iv(SUITE.hash_algorithm, Bytes.new(32, 5), 16)
+      nonce = iv.dup
+      8.times { |index| nonce[-1 - index] ^= 0xFF_u8 }
+      inner = "wrapped".to_slice + Bytes[TLS::ContentType::ApplicationData.value]
+      header = Bytes[23, 3, 3, 0, (inner.size + 16).to_u8]
+      opening = TLS::RecordProtection.new(SUITE, Bytes.new(32, 5))
+      opening.sequence_number_for_spec = UInt64::MAX
+      expect_alert(TLS::AlertDescription::InternalError, /\Athe sequence number would wrap\z/) do
+        opening.open(header, Beryl::Crypto::V1::AESGCM.new(key).encrypt(inner, nonce: nonce, associated_data: header))
+      end
+    end
+  end
+
+  context "compatibility change_cipher_spec of exactly the byte 0x01 (§5, Appendix D.4)" do
+    it "skips a 1-byte change_cipher_spec of 0x01" do
+      message = Bytes[1, 0, 0, 1, 9]
+      bytes = plaintext_record(TLS::ContentType::ChangeCipherSpec, Bytes[1]) + plaintext_record(TLS::ContentType::Handshake, message)
+      layer_reading(bytes).read_handshake_message.should eq(message)
+    end
+
+    it "refuses a change_cipher_spec of 0 bytes, of 2 bytes, or of the byte 0x02 (unexpected_message)" do
+      [Bytes.empty, Bytes[1, 1], Bytes[2]].each do |body|
+        expect_alert(TLS::AlertDescription::UnexpectedMessage, /\Aan unexpected change_cipher_spec record\z/) do
+          layer_reading(plaintext_record(TLS::ContentType::ChangeCipherSpec, body)).read_handshake_message
+        end
+      end
+    end
+  end
+
+  context "alert record of exactly 2 bytes (§6)" do
+    it "reads a 2-byte alert" do
+      error = expect_raises(TLS::PeerAlert, /\Athe peer sent the alert HandshakeFailure\z/) do
+        layer_reading(plaintext_record(TLS::ContentType::Alert, Bytes[2, 40])).read_handshake_message
+      end
+      error.alert_description.should eq(TLS::AlertDescription::HandshakeFailure)
+    end
+
+    it "refuses a 1-byte and a 3-byte alert (decode_error)" do
+      expect_alert(TLS::AlertDescription::DecodeError, /\Aan alert of 1 bytes\z/) do
+        layer_reading(plaintext_record(TLS::ContentType::Alert, Bytes[2])).read_handshake_message
+      end
+      expect_alert(TLS::AlertDescription::DecodeError, /\Aan alert of 3 bytes\z/) do
+        layer_reading(plaintext_record(TLS::ContentType::Alert, Bytes[2, 40, 0])).read_handshake_message
+      end
+    end
+  end
+
+  context "outgoing record size from the peer's record_size_limit (RFC 8449 §4)" do
+    it "gives limit - 1 bytes of content up to 2^14, and 2^14 above or with no limit" do
+      {64 => 63, 16_385 => 16_384, 16_386 => 16_384, 65_535 => 16_384}.each do |peer_limit, fragment_bytesize|
+        TLS::RecordLayer.largest_fragment_bytesize_within(peer_limit).should eq(fragment_bytesize)
+      end
+      TLS::RecordLayer.largest_fragment_bytesize_within(nil).should eq(16_384)
+    end
+  end
+end
