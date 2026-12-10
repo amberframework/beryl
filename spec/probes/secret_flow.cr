@@ -61,6 +61,7 @@ module SecretFlowProbe
   alias XChaCha20Poly1305 = Beryl::Crypto::V1::XChaCha20Poly1305
   alias AESGCM = Beryl::Crypto::V1::AESGCM
   alias AESCBC = Beryl::Crypto::Compatibility::AESCBC
+  alias AESCTR = Beryl::Crypto::Compatibility::AESCTR
   alias BitslicedAES = Beryl::Crypto::V1::BitslicedAdvancedEncryptionStandard
 
   @[NoInline]
@@ -121,6 +122,47 @@ module SecretFlowProbe
   @[NoInline]
   def self.aes_cbc_decryption(cipher : AESCBC, ciphertext : Bytes, initialization_vector : Bytes) : Bytes?
     cipher.decrypt(ciphertext, initialization_vector: initialization_vector)
+  end
+
+  @[NoInline]
+  def self.aes_cbc_unpadded_encryption(cipher : AESCBC, plaintext : Bytes, initialization_vector : Bytes) : Bytes
+    cipher.encrypt(plaintext, initialization_vector: initialization_vector, padding: :none)
+  end
+
+  @[NoInline]
+  def self.aes_cbc_unpadded_decryption(cipher : AESCBC, ciphertext : Bytes, initialization_vector : Bytes) : Bytes?
+    cipher.decrypt(ciphertext, initialization_vector: initialization_vector, padding: :none)
+  end
+
+  @[NoInline]
+  def self.aes_cbc_encryption_in_parts(cipher : AESCBC, plaintext : Bytes, initialization_vector : Bytes) : Bytes
+    encryption = cipher.start_encryption(initialization_vector: initialization_vector)
+    encryption.update(plaintext[0, 5]) + encryption.update(plaintext[5, plaintext.size - 5]) + encryption.final
+  end
+
+  @[NoInline]
+  def self.aes_cbc_decryption_in_parts(cipher : AESCBC, ciphertext : Bytes, initialization_vector : Bytes) : Bytes?
+    decryption = cipher.start_decryption(initialization_vector: initialization_vector)
+    first_part = decryption.update(ciphertext[0, 21])
+    second_part = decryption.update(ciphertext[21, ciphertext.size - 21])
+    last_part = decryption.final
+    last_part && first_part + second_part + last_part
+  end
+
+  @[NoInline]
+  def self.aes_ctr_keying(key : Bytes) : AESCTR
+    AESCTR.new(key)
+  end
+
+  @[NoInline]
+  def self.aes_ctr_encryption(cipher : AESCTR, plaintext : Bytes, initial_counter_block : Bytes) : Bytes
+    cipher.encrypt(plaintext, initial_counter_block: initial_counter_block)
+  end
+
+  @[NoInline]
+  def self.aes_ctr_encryption_in_parts(cipher : AESCTR, plaintext : Bytes, initial_counter_block : Bytes) : Bytes
+    stream = cipher.start_encryption(initial_counter_block: initial_counter_block)
+    stream.update(plaintext[0, 5]) + stream.update(plaintext[5, plaintext.size - 5]) + stream.final
   end
 
   @[NoInline]
@@ -408,6 +450,16 @@ is_verified &= opened == plaintext
   aes_cbc = SecretFlowProbe.aes_cbc_keying(key[0, key_bytesize])
   ciphertext = SecretFlowProbe.aes_cbc_encryption(aes_cbc, plaintext, nonce[0, 16])
   is_verified &= SecretFlowProbe.aes_cbc_decryption(aes_cbc, ciphertext, nonce[0, 16]) == plaintext
+  whole_blocks = plaintext[0, plaintext.size - plaintext.size % 16]
+  unpadded = SecretFlowProbe.aes_cbc_unpadded_encryption(aes_cbc, whole_blocks, nonce[0, 16])
+  is_verified &= SecretFlowProbe.aes_cbc_unpadded_decryption(aes_cbc, unpadded, nonce[0, 16]) == whole_blocks
+  is_verified &= SecretFlowProbe.aes_cbc_encryption_in_parts(aes_cbc, plaintext, nonce[0, 16]) == ciphertext
+  is_verified &= SecretFlowProbe.aes_cbc_decryption_in_parts(aes_cbc, ciphertext, nonce[0, 16]) == plaintext
+
+  aes_ctr = SecretFlowProbe.aes_ctr_keying(key[0, key_bytesize])
+  counted = SecretFlowProbe.aes_ctr_encryption(aes_ctr, plaintext, nonce[0, 16])
+  is_verified &= SecretFlowProbe.aes_ctr_encryption_in_parts(aes_ctr, plaintext, nonce[0, 16]) == counted
+  is_verified &= SecretFlowProbe.aes_ctr_encryption(aes_ctr, counted, nonce[0, 16]) == plaintext
 
   round_keys = Slice(UInt64).new(SecretFlowProbe::BitslicedAES::ROUND_KEY_WORD_COUNT, 0_u64)
   SecretFlowProbe::BitslicedAES.expand_key(key[0, key_bytesize], round_keys)
