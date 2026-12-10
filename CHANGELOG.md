@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- Certificates: refuse a critical policyConstraints extension Beryl does
+  not process (RFC 5280 §4.2). Beryl does not run the certificate policy
+  processing of RFC 5280 §6.1 that acts on requireExplicitPolicy and
+  inhibitPolicyMapping, so policyConstraints leaves
+  `Certificate::LIST_OF_UNDERSTOOD_EXTENSIONS` and a certificate that
+  carries it critical now fails verification with "an unknown critical
+  extension". A non-critical policyConstraints was already refused (RFC
+  5280 §4.2.1.11 requires it critical).
+
 ## 0.2.10 (2026-12-08)
 
 TLS connections used from several threads end cleanly whichever thread
