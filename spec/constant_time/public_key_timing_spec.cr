@@ -9,7 +9,8 @@ require "./hmac_timing_spec"
 # secrets. The fixed secrets are the ones most likely to take a shortcut:
 # an all-zero X25519 scalar and Ed25519 seed, and the scalar 1 on P-256,
 # whose windows are all zero but the last, so the table lookups pick the
-# neutral point again and again.
+# neutral point again and again; the same scalar 1 on P-384, whose
+# shared-secret multiplication is the secp384r1 TLS key exchange.
 #
 # Each operation is timed with the processor's Data Independent Timing mode
 # on, as the library runs it (`DataIndependentTiming.run` around every
@@ -26,6 +27,7 @@ module PublicKeyTimingCheck
   DEFAULT_MEASUREMENTS_PER_CLASS = 1_000_000
   BATCH_SIZE                     = TimingLeakMeasurement::BATCH_SIZE
   SCALAR_BYTESIZE                = 32
+  P384_SCALAR_BYTESIZE           = 48
 
   def self.measurements_per_class : Int32
     ENV["BERYL_PUBLIC_KEY_CONSTANT_TIME_MEASUREMENTS"]?.try(&.to_i) || DEFAULT_MEASUREMENTS_PER_CLASS
@@ -54,6 +56,23 @@ module PublicKeyTimingCheck
     scalar
   end
 
+  # Lays out one P-384 scalar per slot: 1 for the first class, a random
+  # scalar below n for the second.
+  def self.fill_p384_scalars(storage : Bytes, list_of_classes : Array(Bool), generator : Random::PCG32) : Nil
+    list_of_classes.each_with_index do |is_second_class, slot|
+      scalar = HmacTimingCheck.slot_of(storage, slot, P384_SCALAR_BYTESIZE)
+      if is_second_class
+        loop do
+          generator.random_bytes(scalar)
+          break if P384::PrivateKey.in_range_bit(scalar) == 1
+        end
+      else
+        scalar.fill(0_u8)
+        scalar[P384_SCALAR_BYTESIZE - 1] = 1_u8
+      end
+    end
+  end
+
   # Lays out one P-256 scalar per slot: 1 for the first class, a random
   # scalar below n for the second.
   def self.fill_p256_scalars(storage : Bytes, list_of_classes : Array(Bool), generator : Random::PCG32) : Nil
@@ -75,6 +94,7 @@ end
 private alias X25519 = Beryl::Crypto::V1::X25519
 private alias Ed25519 = Beryl::Crypto::V1::Ed25519
 private alias P256 = Beryl::Crypto::V1::P256
+private alias P384 = Beryl::Crypto::V1::P384
 private alias SignatureNonce = Beryl::Crypto::V1::DeterministicSignatureNonce(Beryl::Crypto::V1::SHA256)
 
 if RequestedSpecTag.includes?("constant_time")
@@ -191,6 +211,43 @@ if RequestedSpecTag.includes?("constant_time")
       end
 
       HmacTimingCheck.report("P-256 shared-secret multiplication, key 1 against random keys", measurement)
+      measurement.shows_no_leak?.should be_true
+    end
+
+    it "P-384 multiplies the generator in the same time by 1 and by random scalars" do
+      measurement, generator = PublicKeyTimingCheck.new_measurement(40_u64)
+      list_of_scalars = Bytes.new(PublicKeyTimingCheck::BATCH_SIZE * PublicKeyTimingCheck::P384_SCALAR_BYTESIZE)
+
+      fill_batch = ->(list_of_classes : Array(Bool)) do
+        PublicKeyTimingCheck.fill_p384_scalars(list_of_scalars, list_of_classes, generator)
+      end
+      prepare = ->(slot : Int32) { nil }
+      Beryl::Crypto::DataIndependentTiming.run do
+        measurement.run(fill_batch, prepare) do |slot|
+          P384::Arithmetic.multiply_generator(HmacTimingCheck.slot_of(list_of_scalars, slot, PublicKeyTimingCheck::P384_SCALAR_BYTESIZE))
+        end
+      end
+
+      HmacTimingCheck.report("P-384 generator multiplication, scalar 1 against random scalars", measurement)
+      measurement.shows_no_leak?.should be_true
+    end
+
+    it "P-384 agrees on a shared secret in the same time under the key 1 and under random keys" do
+      measurement, generator = PublicKeyTimingCheck.new_measurement(41_u64)
+      list_of_scalars = Bytes.new(PublicKeyTimingCheck::BATCH_SIZE * PublicKeyTimingCheck::P384_SCALAR_BYTESIZE)
+      peer_multiples = P384::Arithmetic.multiples_of(P384::PrivateKey.generate.public_key.point)
+
+      fill_batch = ->(list_of_classes : Array(Bool)) do
+        PublicKeyTimingCheck.fill_p384_scalars(list_of_scalars, list_of_classes, generator)
+      end
+      prepare = ->(slot : Int32) { nil }
+      Beryl::Crypto::DataIndependentTiming.run do
+        measurement.run(fill_batch, prepare) do |slot|
+          P384::Arithmetic.multiply_constant_time(HmacTimingCheck.slot_of(list_of_scalars, slot, PublicKeyTimingCheck::P384_SCALAR_BYTESIZE), peer_multiples)
+        end
+      end
+
+      HmacTimingCheck.report("P-384 shared-secret multiplication, key 1 against random keys", measurement)
       measurement.shows_no_leak?.should be_true
     end
 

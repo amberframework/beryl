@@ -507,9 +507,27 @@ module Beryl::TLS
           @record_layer.largest_incoming_inner_plaintext_bytesize = @limits.record_size_limit
         end
         take_over_secrets(outcome)
+        warn_unless_post_quantum(outcome)
         outcome
       end
     end
+
+    # Logs one warning (source `beryl.tls`) for a handshake whose key
+    # exchange is not post-quantum: X25519, secp256r1 or secp384r1 alone,
+    # with no ML-KEM. A peer that offers nothing better still gets its
+    # connection; the line tells the operator that its traffic, if
+    # recorded, is open to a future quantum computer.
+    private def warn_unless_post_quantum(outcome : HandshakeOutcome) : Nil
+      group = outcome.group
+      return if group.nil? || group.post_quantum?
+      Log.warn do
+        "TLS #{connection_description(outcome)} negotiated #{group}, not the hybrid post-quantum key exchange " \
+        "X25519MLKEM768: traffic recorded now is open to a future quantum computer"
+      end
+    end
+
+    # Names the connection in log lines: its side and the server name.
+    private abstract def connection_description(outcome : HandshakeOutcome) : String
 
     # Makes the secrets of a finished handshake the connection's, under the
     # write lock every wipe holds. A connection another thread closed while
@@ -795,6 +813,10 @@ module Beryl::TLS
         handshake_outcome.list_of_peer_certificates
       end
 
+      private def connection_description(outcome : HandshakeOutcome) : String
+        "client connection to #{@hostname || "a server it did not name"}"
+      end
+
       private def run_handshake : HandshakeOutcome
         if @context.verify_mode.peer? && @hostname.nil?
           raise TLS::Error.new("a client that verifies the server needs a hostname", AlertDescription::InternalError)
@@ -873,6 +895,10 @@ module Beryl::TLS
       # The server name the client sent (SNI), or nil.
       def hostname : String?
         handshake_outcome.server_name
+      end
+
+      private def connection_description(outcome : HandshakeOutcome) : String
+        "server connection for #{outcome.server_name || "a client that sent no server name"}"
       end
 
       # The client's leaf certificate, verified by the context's

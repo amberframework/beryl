@@ -360,6 +360,10 @@ License: Apache-2.0 (C2SP/wycheproof)
   - Pinned at: commit 65ca494727a52944c204441c860b039e6786b99b (2026-11-11)
   - Download sha256: `648f16d077caf2400d02331ca51f44744c72c799830c8d0595d0b18b6dd9f886`
   - `spec/vectors/wycheproof/ecdh_secp256r1_ecpoint_test.json` sha256 `648f16d077caf2400d02331ca51f44744c72c799830c8d0595d0b18b6dd9f886`
+- Download: https://raw.githubusercontent.com/C2SP/wycheproof/65ca494727a52944c204441c860b039e6786b99b/testvectors_v1/ecdh_secp384r1_ecpoint_test.json
+  - Pinned at: commit 65ca494727a52944c204441c860b039e6786b99b (2026-11-11)
+  - Download sha256: `ffa7835fe1de359dff762c8f1272b98acebd5578e2f855d969051ff956c6dca3`
+  - `spec/vectors/wycheproof/ecdh_secp384r1_ecpoint_test.json` sha256 `ffa7835fe1de359dff762c8f1272b98acebd5578e2f855d969051ff956c6dca3`
 - Download: https://raw.githubusercontent.com/C2SP/wycheproof/65ca494727a52944c204441c860b039e6786b99b/testvectors_v1/ecdsa_secp256r1_sha256_test.json
   - Pinned at: commit 65ca494727a52944c204441c860b039e6786b99b (2026-11-11)
   - Download sha256: `182db4f3e230f6f9fa9f800d2a614dede30284b8e8438bbfe1171905402e9332`
