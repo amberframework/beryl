@@ -4,9 +4,10 @@ module Beryl::Certificates
   # The certificates a verifier trusts as the ends of paths (trust anchors).
   #
   # ```
-  # Beryl::Certificates::TrustStore.mozilla                       # the pinned Mozilla root set
-  # Beryl::Certificates::TrustStore.system                        # the operating system's bundle
-  # Beryl::Certificates::TrustStore.from_pem(File.read("ca.pem")) # an application's own CA
+  # Beryl::Certificates::TrustStore.mozilla                          # the pinned Mozilla root set
+  # Beryl::Certificates::TrustStore.system                           # the operating system's bundle
+  # Beryl::Certificates::TrustStore.from_pem(File.read("ca.pem"))    # an application's own CA
+  # Beryl::Certificates::TrustStore.from_directory("/etc/ssl/certs") # an OpenSSL-style directory
   # ```
   #
   # `mozilla` is the Mozilla root set with the Websites trust bit, from the
@@ -102,6 +103,117 @@ module Beryl::Certificates
       TrustStore.new(list_of_certificates)
     rescue error : Encoding::Error
       raise MalformedCertificate.new("the PEM text is malformed: #{error.message}")
+    end
+
+    # The most certificate files `from_directory` reads from one directory.
+    # Debian's `/etc/ssl/certs` holds about 300 (a `*.pem` and a hashed link
+    # per root) and Android's `/system/etc/security/cacerts` about 150.
+    LARGEST_DIRECTORY_FILE_COUNT = 1_024
+    # The largest certificate file `from_directory` reads, 1 MiB: a bundle
+    # of every root, such as Debian's `ca-certificates.crt`, is about 250 KB.
+    LARGEST_DIRECTORY_FILE_BYTESIZE = 1024 * 1024
+    # The most bytes `from_directory` reads from one directory, 16 MiB.
+    LARGEST_DIRECTORY_TOTAL_BYTESIZE = 16 * 1024 * 1024
+
+    # The name of a hashed link `c_rehash` and `openssl rehash` write: eight
+    # lowercase hex digits of the subject hash, a dot, a sequence number.
+    # (`*.r0` names are CRLs and are not read.)
+    HASHED_CERTIFICATE_NAME = /\A[0-9a-f]{8}\.[0-9]+\z/
+
+    # The certificates in the directory at *path*, as OpenSSL's
+    # `SSL_CERT_DIR` and `ca_certificates_path=` read one: the files named
+    # `*.pem` or `*.crt`, and the hashed links (`5ad8a5d6.0`) that
+    # `c_rehash` writes, in order of file name. Other files, such as a
+    # README, are not opened.
+    #
+    # Each file is read as `from_pem` reads its text, so the store equals
+    # `from_pem` of the files joined in that order; an anchor named by both
+    # a file and its hashed link is held once. A link is followed wherever
+    # it leads, as OpenSSL follows it: Debian's `/etc/ssl/certs` is links
+    # into `/usr/share/ca-certificates`, and whoever can place a link in
+    # the directory can as well place a certificate there. Logged at debug
+    # level and skipped: a name that leads to something other than a
+    # regular file (a directory, a device, a link that dangles or loops),
+    # and a file whose PEM is malformed.
+    #
+    # Raises `Error` when *path* is not a readable directory, when it holds
+    # more than *largest_file_count* certificate files, when one of them is
+    # larger than *largest_file_bytesize*, or when together they pass
+    # *largest_total_bytesize*.
+    def self.from_directory(path : Path | String, *,
+                            largest_file_count : Int32 = LARGEST_DIRECTORY_FILE_COUNT,
+                            largest_file_bytesize : Int32 = LARGEST_DIRECTORY_FILE_BYTESIZE,
+                            largest_total_bytesize : Int32 = LARGEST_DIRECTORY_TOTAL_BYTESIZE) : TrustStore
+      directory = Path.new(path)
+      list_of_names = list_of_certificate_file_names(directory, largest_file_count)
+      list_of_certificates = [] of Certificate
+      total_bytesize = 0
+      list_of_names.each do |name|
+        text = read_certificate_file(directory / name, largest_file_bytesize)
+        next unless text
+        total_bytesize += text.bytesize
+        if total_bytesize > largest_total_bytesize
+          raise Error.new("the certificate files in #{directory} pass #{largest_total_bytesize} bytes together")
+        end
+        begin
+          list_of_certificates.concat(from_pem(text).list_of_certificates)
+        rescue error : MalformedCertificate
+          Log.debug { "skipped #{directory / name}: #{error.message}" }
+        end
+      end
+      TrustStore.new(list_of_certificates)
+    end
+
+    # The names in *directory* that `from_directory` reads, sorted. Stops
+    # at the first name past *largest_file_count*, so a huge directory is
+    # not listed whole.
+    private def self.list_of_certificate_file_names(directory : Path, largest_file_count : Int32) : Array(String)
+      list_of_names = [] of String
+      begin
+        Dir.each_child(directory) do |name|
+          next unless certificate_file_name?(name)
+          list_of_names << name
+          if list_of_names.size > largest_file_count
+            raise Error.new("#{directory} holds more than #{largest_file_count} certificate files")
+          end
+        end
+      rescue error : File::Error
+        raise Error.new("cannot read the certificate directory #{directory}: #{error.message}")
+      end
+      list_of_names.sort!
+    end
+
+    private def self.certificate_file_name?(name : String) : Bool
+      name.ends_with?(".pem") || name.ends_with?(".crt") || HASHED_CERTIFICATE_NAME.matches?(name)
+    end
+
+    # The text of the file at *path*, following links, or nil (logged) when
+    # it is not a regular file. Raises `Error` when it is larger than
+    # *largest_file_bytesize*; a file that grows while it is read is caught
+    # by reading at most one byte past the limit.
+    private def self.read_certificate_file(path : Path, largest_file_bytesize : Int32) : String?
+      file_status = begin
+        File.info(path, follow_symlinks: true)
+      rescue error : File::Error
+        Log.debug { "skipped #{path}: #{error.message}" }
+        return nil
+      end
+      unless file_status.file?
+        Log.debug { "skipped #{path}: it is a #{file_status.type.to_s.downcase}, not a regular file" }
+        return nil
+      end
+      if file_status.size > largest_file_bytesize
+        raise Error.new("#{path} has #{file_status.size} bytes; the limit for a certificate file is #{largest_file_bytesize}")
+      end
+      text = File.open(path) do |file|
+        IO::Sized.new(file, read_size: largest_file_bytesize.to_u64 + 1).gets_to_end
+      end
+      if text.bytesize > largest_file_bytesize
+        raise Error.new("#{path} grew past #{largest_file_bytesize} bytes while it was read")
+      end
+      text
+    rescue error : File::Error | IO::Error
+      raise Error.new("cannot read the certificate file #{path}: #{error.message}")
     end
 
     # The anchors whose subject is *name*.
