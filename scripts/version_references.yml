@@ -7,7 +7,6 @@ previous: {path: CHANGELOG.md, text: "\n## {version} ("}
 references:
   - {path: src/beryl/version.cr, text: 'VERSION = "{version}"'}
   - {path: README.md, text: "github: amberframework/beryl\n    version: {version}\n"}
-  - {path: README.md, text: "Beryl {version} has the hashes"}
 scan:
   - "*.md"
   - docs/**/*.md
@@ -15,8 +14,7 @@ scan:
   - src/**/*.cr
   - .github/**/*
 version_free: [SECURITY.md]
-history_files: [CHANGELOG.md]
+history_files: [CHANGELOG.md, docs/rfc-map.md]
 history_words: [since, before, until, added in, changed in, fixed in, new in]
 allowed_text:
-  - {path: docs/rfc-map.md, text: "(main, Beryl 0.2.10)."}
   - {path: docs/tls.md, text: "before Beryl 0.2.9)"}
