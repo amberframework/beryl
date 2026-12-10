@@ -8,8 +8,9 @@
   inhibitPolicyMapping, so policyConstraints leaves
   `Certificate::LIST_OF_UNDERSTOOD_EXTENSIONS` and a certificate that
   carries it critical (leaf, intermediate or trust anchor) now fails
-  verification with "an unknown critical extension". A non-critical policyConstraints was already refused (RFC
-  5280 §4.2.1.11 requires it critical).
+  verification with "an unknown critical extension". A non-critical
+  policyConstraints was already refused (RFC 5280 §4.2.1.11 requires it
+  critical).
 
 ## 0.2.10 (2026-12-08)
 
