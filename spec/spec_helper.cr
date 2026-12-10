@@ -16,6 +16,7 @@ HASH_FUNCTION_BY_STANDARD_NAME = {
   "SHA-256"     => -> { Beryl::Crypto::V1::SHA256.new.as(Beryl::Crypto::V1::BlockHashFunction) },
   "SHA-384"     => -> { Beryl::Crypto::V1::SHA384.new.as(Beryl::Crypto::V1::BlockHashFunction) },
   "SHA-512"     => -> { Beryl::Crypto::V1::SHA512.new.as(Beryl::Crypto::V1::BlockHashFunction) },
+  "SHA-512/224" => -> { Beryl::Crypto::V1::SHA512_224.new.as(Beryl::Crypto::V1::BlockHashFunction) },
   "SHA-512/256" => -> { Beryl::Crypto::V1::SHA512_256.new.as(Beryl::Crypto::V1::BlockHashFunction) },
 }
 
