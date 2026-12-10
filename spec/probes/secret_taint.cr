@@ -127,7 +127,7 @@ end
 # Hashes of a secret message, at lengths on both sides of the padding split.
 {% for hash in %w[Beryl::Crypto::Compatibility::MD5 Beryl::Crypto::Compatibility::SHA1
                  Beryl::Crypto::V1::SHA224 Beryl::Crypto::V1::SHA256 Beryl::Crypto::V1::SHA384
-                 Beryl::Crypto::V1::SHA512 Beryl::Crypto::V1::SHA512_256] %}
+                 Beryl::Crypto::V1::SHA512 Beryl::Crypto::V1::SHA512_224 Beryl::Crypto::V1::SHA512_256] %}
   {0, 1, 55, 56, 64, 111, 112, 128, 300}.each do |bytesize|
     keep(result_storage, {{ hash.id }}.new.update(secret_bytes(bytesize)).final)
   end
@@ -290,9 +290,11 @@ keep(result_storage, p256_key.sign(public_message))
 keep(result_storage, p256_key.sign(secret_bytes(100), format: Beryl::Crypto::V1::SignatureFormat::FixedWidth))
 
 # SHA-3 and SHAKE over secret messages, at lengths on both sides of each
-# rate (72, 136 and 168 bytes).
-{0, 1, 71, 72, 135, 136, 167, 168, 300}.each do |bytesize|
+# rate (72, 104, 136, 144 and 168 bytes).
+{0, 1, 71, 72, 103, 104, 135, 136, 143, 144, 167, 168, 300}.each do |bytesize|
+  keep(result_storage, Beryl::Crypto::V1::SHA3_224.new.update(secret_bytes(bytesize)).final)
   keep(result_storage, Beryl::Crypto::V1::SHA3_256.new.update(secret_bytes(bytesize)).final)
+  keep(result_storage, Beryl::Crypto::V1::SHA3_384.new.update(secret_bytes(bytesize)).final)
   keep(result_storage, Beryl::Crypto::V1::SHA3_512.new.update(secret_bytes(bytesize)).final)
   keep(result_storage, Beryl::Crypto::V1::SHAKE128.new.update(secret_bytes(bytesize)).squeeze(200))
   keep(result_storage, Beryl::Crypto::V1::SHAKE256.new.update(secret_bytes(bytesize)).squeeze(200))
