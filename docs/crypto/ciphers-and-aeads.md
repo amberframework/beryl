@@ -59,7 +59,7 @@ Neither authenticates. Check an HMAC over the ciphertext first, as those formats
 
 `padding: :none` leaves AES-CBC's padding out, for formats that pad on their own: `encrypt` then raises `MessageNotWholeBlocks` for a message that is not whole 16-byte blocks, and `decrypt` returns nil for such a ciphertext.
 
-AES-CTR counts its 16-byte initial counter block up as one 128-bit big-endian number (SP 800-38A Appendix B.1), wrapping from 2^128 − 1 to 0 as OpenSSL does. Encryption and decryption are the same operation. Never reuse an initial counter block under one key, or let two messages' counters overlap.
+AES-CTR counts its 16-byte initial counter block up as one 128-bit big-endian number (SP 800-38A Appendix B.1), wrapping from 2^128 − 1 to 0 as OpenSSL does. Encryption and decryption are the same operation. Never reuse an initial counter block under one key, or let two messages' counters overlap, and never use one key for both AES-GCM and AES-CTR: GCM runs the same keystream, so its counters can meet CTR's.
 
 Both also take a message in parts, for callers that cannot hold it whole:
 

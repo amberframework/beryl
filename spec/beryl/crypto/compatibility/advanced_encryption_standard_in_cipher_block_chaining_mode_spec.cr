@@ -137,6 +137,32 @@ describe Beryl::Crypto::Compatibility::AdvancedEncryptionStandardInCipherBlockCh
       cipher.decrypt(Bytes.empty, initialization_vector: Bytes.new(16)).should be_nil
     end
 
+    it "write a 32-byte message into a 32-byte buffer and raise OutputSizeMismatch for 31 or 33 bytes" do
+      cipher = AESCBC.new(Bytes.new(16, 5_u8))
+      message = Bytes.new(32, 7_u8)
+      ciphertext = Bytes.new(32)
+      cipher.encrypt(message, into: ciphertext, initialization_vector: Bytes.new(16), padding: :none)
+      ciphertext.should eq(cipher.encrypt(message, initialization_vector: Bytes.new(16), padding: :none))
+      {31, 33}.each do |bytesize|
+        expect_raises(Beryl::Crypto::OutputSizeMismatch, "the ciphertext is 32 bytes, the buffer holds #{bytesize}") do
+          cipher.encrypt(message, into: Bytes.new(bytesize), initialization_vector: Bytes.new(16), padding: :none)
+        end
+      end
+    end
+
+    it "decrypt a 32-byte ciphertext into a 32-byte buffer and raise OutputSizeMismatch for 31 or 33 bytes" do
+      cipher = AESCBC.new(Bytes.new(16, 5_u8))
+      ciphertext = cipher.encrypt(Bytes.new(32, 7_u8), initialization_vector: Bytes.new(16), padding: :none)
+      plaintext = Bytes.new(32)
+      cipher.decrypt(ciphertext, into: plaintext, initialization_vector: Bytes.new(16), padding: :none).should eq(32)
+      plaintext.should eq(Bytes.new(32, 7_u8))
+      {31, 33}.each do |bytesize|
+        expect_raises(Beryl::Crypto::OutputSizeMismatch, "the buffer holds #{bytesize} bytes, the ciphertext 32") do
+          cipher.decrypt(ciphertext, into: Bytes.new(bytesize), initialization_vector: Bytes.new(16), padding: :none)
+        end
+      end
+    end
+
     it "keep every byte of the decrypted message, padding or not" do
       cipher = AESCBC.new(Bytes.new(16, 4_u8))
       message = Bytes.new(32, 16_u8) # looks like a whole block of padding

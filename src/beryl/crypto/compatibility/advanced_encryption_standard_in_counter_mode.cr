@@ -17,9 +17,13 @@ module Beryl::Crypto::Compatibility
   # whole: anyone can flip a bit of the ciphertext and flip the same bit of
   # the plaintext. Using one initial counter block twice under one key, or
   # letting two messages' counters overlap, gives away the exclusive or of
-  # the plaintexts. It is here for formats and programs that already use it
-  # (OpenSSL's `aes-128-ctr`, `aes-192-ctr` and `aes-256-ctr`). New designs
-  # use `Beryl::Crypto.encrypt`.
+  # the plaintexts. Never use one key for both AES-GCM and AES-CTR: GCM
+  # runs the same counter-mode keystream, so a GCM nonce and a CTR counter
+  # block can land on the same counters and give the keystream away.
+  #
+  # It is here for formats and programs that already use it (OpenSSL's
+  # `aes-128-ctr`, `aes-192-ctr` and `aes-256-ctr`). New designs use
+  # `Beryl::Crypto.encrypt`.
   #
   # Encryption and decryption are the same operation.
   #
@@ -39,6 +43,7 @@ module Beryl::Crypto::Compatibility
   # Either way the running time is the same for every key and every
   # message.
   class AdvancedEncryptionStandardInCounterMode
+    # The AES block size, and the size of the initial counter block, in bytes.
     BLOCK_BYTESIZE = 16
 
     # The bitsliced round keys, or the round keys as bytes for the
