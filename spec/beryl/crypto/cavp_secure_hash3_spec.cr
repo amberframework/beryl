@@ -1,10 +1,13 @@
 require "../../spec_helper"
 
 # NIST CAVP SHA-3 Validation System (SHA3VS) byte-oriented vectors for
-# SHA3-256 and SHA3-512, and the SHAKE vectors (SHAKEVS) for SHAKE128 and
-# SHAKE256: short and long messages, Monte Carlo, and variable output.
+# SHA3-224, SHA3-256, SHA3-384 and SHA3-512, and the SHAKE vectors (SHAKEVS)
+# for SHAKE128 and SHAKE256: short and long messages, Monte Carlo, and
+# variable output.
 private LIST_OF_SHA3_ALGORITHMS = [
+  {"SHA3-224", "SHA3_224", -> { Beryl::Crypto::V1::SHA3_224.new.as(Beryl::Crypto::V1::SecureHash3Function) }},
   {"SHA3-256", "SHA3_256", -> { Beryl::Crypto::V1::SHA3_256.new.as(Beryl::Crypto::V1::SecureHash3Function) }},
+  {"SHA3-384", "SHA3_384", -> { Beryl::Crypto::V1::SHA3_384.new.as(Beryl::Crypto::V1::SecureHash3Function) }},
   {"SHA3-512", "SHA3_512", -> { Beryl::Crypto::V1::SHA3_512.new.as(Beryl::Crypto::V1::SecureHash3Function) }},
 ]
 
