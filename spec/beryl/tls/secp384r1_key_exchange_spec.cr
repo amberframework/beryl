@@ -151,6 +151,19 @@ private def list_of_refused_full_size_shares : Array({String, Bytes})
   ]
 end
 
+# A name of *bytesize* bytes made of 63-character labels, as DNS writes
+# them, and a shorter last label.
+private def dns_name_of(bytesize : Int32) : String
+  String.build do |io|
+    remaining = bytesize
+    while remaining > 64
+      io << "a" * 63 << '.'
+      remaining -= 64
+    end
+    io << "b" * remaining
+  end
+end
+
 # The next *count* entries of *logs*, each a warning, sorted, and no more.
 private def warning_messages(logs : Log::EntriesChecker, count : Int32) : Array(String)
   list_of_messages = [] of String
@@ -272,6 +285,34 @@ describe "Beryl::TLS secp384r1" do
         run_handshake(server_context, TlsHarness.client_context).client_group.should eq(TLS::NamedGroup::X25519)
         warning_messages(logs, 2).all?(&.includes?("negotiated X25519, not the hybrid post-quantum")).should be_true
       end
+    end
+
+    it "repeats a server name of 253 bytes whole and cuts one of 254 bytes at 253, on both ends" do
+      {253, 254, 255}.each do |bytesize|
+        name = dns_name_of(bytesize)
+        name.bytesize.should eq(bytesize)
+        shown = bytesize <= 253 ? name : name.byte_slice(0, 253) + "..."
+        server_context = TlsHarness.server_context
+        server_context.list_of_groups = [SECP384R1]
+        client_context = TlsHarness.client_context
+        client_context.verify_mode = TLS::VerifyMode::None
+        Log.capture("beryl.tls", :warn) do |logs|
+          TlsHarness.connect(server_context, client_context, hostname: name) do |client, server|
+            raise client if client.is_a?(Exception)
+            raise server if server.is_a?(Exception)
+          end
+          warning_messages(logs, 2).should eq([
+            "TLS client connection to #{shown} negotiated Secp384r1, not the hybrid post-quantum key exchange " \
+            "X25519MLKEM768: traffic recorded now is open to a future quantum computer",
+            "TLS server connection for #{shown} negotiated Secp384r1, not the hybrid post-quantum key exchange " \
+            "X25519MLKEM768: traffic recorded now is open to a future quantum computer",
+          ])
+        end
+      end
+      TLS::Socket.server_name_for_log("a" * 253).should eq("a" * 253)
+      TLS::Socket.server_name_for_log("a" * 254).should eq("a" * 253 + "...")
+      # A client other than Beryl can send far more; the line stays at 256 bytes.
+      TLS::Socket.server_name_for_log("a" * 40_000).bytesize.should eq(256)
     end
 
     it "is not written for X25519MLKEM768 or MLKEM1024" do

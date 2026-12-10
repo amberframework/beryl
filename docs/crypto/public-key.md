@@ -41,7 +41,7 @@ Bytes that are not a key raise `Beryl::Crypto::InvalidPublicKey` or `InvalidPriv
 - **ECDSA signatures are strict DER:** short length forms only, minimal positive INTEGERs, nothing after the SEQUENCE.
 - **Hybrid points (prefix 0x06 or 0x07) are refused**, as RFC 5480 §2.2 requires; OpenSSL reads them. The differential checks that Beryl refuses each one and that OpenSSL's verdict equals Beryl's on the same point written uncompressed.
 - **P-256 signing is deterministic** (RFC 6979 with HMAC over the curve's hash), so a broken random source cannot leak the key through a repeated nonce.
-- **P-384** signs and agrees on keys with the same constant-time code as P-256 (`define_prime_order_curve_keys`); its ECDH is the `secp384r1` TLS key exchange a peer may ask for. Its timing checks (generator multiplication and shared secret, scalar 1 against random scalars) run beside P-256's in `spec/constant_time/public_key_timing_spec.cr`, and the Valgrind and LLVM IR secret-flow probes cover its key generation, signing and ECDH.
+- **P-384** signs and agrees on keys with the same constant-time code as P-256 (`define_prime_order_curve_keys`); its ECDH is the `secp384r1` TLS key exchange a peer may ask for. Its timing checks (generator multiplication and shared secret, scalar 1 against random scalars; signing, nonce 1 against random nonces) run beside P-256's in `spec/constant_time/public_key_timing_spec.cr`, and the Valgrind and LLVM IR secret-flow probes cover its key generation, signing and ECDH.
 
 ### How the code avoids leaking secrets
 

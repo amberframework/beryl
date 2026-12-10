@@ -529,6 +529,20 @@ module Beryl::TLS
     # Names the connection in log lines: its side and the server name.
     private abstract def connection_description(outcome : HandshakeOutcome) : String
 
+    # The longest server name a log line repeats whole: 253 bytes, the
+    # longest DNS name (RFC 1035 §2.3.4). A longer name, which a client
+    # may send in SNI, is cut there and marked with "...".
+    LARGEST_LOGGED_SERVER_NAME_BYTESIZE = 253
+
+    # *server_name* as a log line shows it: whole up to
+    # `LARGEST_LOGGED_SERVER_NAME_BYTESIZE` bytes, else cut there.
+    # :nodoc:
+    def self.server_name_for_log(server_name : String) : String
+      return server_name if server_name.bytesize <= LARGEST_LOGGED_SERVER_NAME_BYTESIZE
+      # SNI is printable ASCII, so a byte cut is a character cut.
+      "#{server_name.byte_slice(0, LARGEST_LOGGED_SERVER_NAME_BYTESIZE)}..."
+    end
+
     # Makes the secrets of a finished handshake the connection's, under the
     # write lock every wipe holds. A connection another thread closed while
     # the handshake ran takes none over: they are wiped, with the record
@@ -814,7 +828,8 @@ module Beryl::TLS
       end
 
       private def connection_description(outcome : HandshakeOutcome) : String
-        "client connection to #{@hostname || "a server it did not name"}"
+        hostname = @hostname
+        "client connection to #{hostname ? Socket.server_name_for_log(hostname) : "a server it did not name"}"
       end
 
       private def run_handshake : HandshakeOutcome
@@ -898,7 +913,8 @@ module Beryl::TLS
       end
 
       private def connection_description(outcome : HandshakeOutcome) : String
-        "server connection for #{outcome.server_name || "a client that sent no server name"}"
+        server_name = outcome.server_name
+        "server connection for #{server_name ? Socket.server_name_for_log(server_name) : "a client that sent no server name"}"
       end
 
       # The client's leaf certificate, verified by the context's

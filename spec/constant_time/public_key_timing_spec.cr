@@ -272,6 +272,27 @@ if RequestedSpecTag.includes?("constant_time")
       measurement.shows_no_leak?.should be_true
     end
 
+    it "P-384 signs in the same time with the nonce 1 and with random nonces" do
+      measurement, generator = PublicKeyTimingCheck.new_measurement(42_u64)
+      list_of_nonces = Bytes.new(PublicKeyTimingCheck::BATCH_SIZE * PublicKeyTimingCheck::P384_SCALAR_BYTESIZE)
+      private_key = P384::PrivateKey.generate
+      digest = Random::Secure.random_bytes(48)
+
+      fill_batch = ->(list_of_classes : Array(Bool)) do
+        PublicKeyTimingCheck.fill_p384_scalars(list_of_nonces, list_of_classes, generator)
+      end
+      prepare = ->(slot : Int32) { nil }
+      Beryl::Crypto::DataIndependentTiming.run do
+        measurement.run(fill_batch, prepare) do |slot|
+          nonce = HmacTimingCheck.slot_of(list_of_nonces, slot, PublicKeyTimingCheck::P384_SCALAR_BYTESIZE)
+          private_key.sign_with_nonce(digest, nonce, format: Beryl::Crypto::V1::SignatureFormat::FixedWidth)
+        end
+      end
+
+      HmacTimingCheck.report("P-384 signing, nonce 1 against random nonces", measurement)
+      measurement.shows_no_leak?.should be_true
+    end
+
     it "the RFC 6979 nonce takes the same time for the private key 1 and for random keys" do
       measurement, generator = PublicKeyTimingCheck.new_measurement(37_u64)
       list_of_scalars = Bytes.new(PublicKeyTimingCheck::BATCH_SIZE * PublicKeyTimingCheck::SCALAR_BYTESIZE)
