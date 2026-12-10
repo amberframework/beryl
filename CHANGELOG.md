@@ -2,6 +2,81 @@
 
 ## Unreleased
 
+- Certificates: refuse a critical policyConstraints extension Beryl does
+  not process (RFC 5280 §4.2). Beryl does not run the certificate policy
+  processing of RFC 5280 §6.1 that acts on requireExplicitPolicy and
+  inhibitPolicyMapping, so policyConstraints leaves
+  `Certificate::LIST_OF_UNDERSTOOD_EXTENSIONS` and a certificate that
+  carries it critical (leaf, intermediate or trust anchor) now fails
+  verification with "an unknown critical extension". A non-critical
+  policyConstraints was already refused (RFC 5280 §4.2.1.11 requires it
+  critical).
+
+## 0.2.10 (2026-12-08)
+
+TLS connections used from several threads end cleanly whichever thread
+closes them, and a TLS client's GREASE draw always ends. Update if your
+program opens TLS connections as a client, or uses one from more than one
+thread.
+
+- TLS: a read or write that meets keys another fiber wiped now ends as
+  the connection's end, not with `Crypto::KeyWiped`. A failed write (a
+  peer that went away) wipes the connection's keys at once. A fiber
+  blocked in `read` that then got the peer's last bytes, or a second
+  writer waiting on the write lock, raised `KeyWiped`, which is neither an
+  `IO::Error` nor a `TLS::Error`, so servers reported an unhandled
+  exception. Both now raise `ConnectionClosed` (as `ConnectionFailed`, an
+  `IO::Error`, with `is_raising_io_errors`); a read raises `IO::Error`
+  "Closed stream" when the other fiber closed the socket. `KeyWiped` on a
+  connection that neither closed nor failed still raises.
+  (amberframework/amber#1542)
+- TLS: a connection closed or failed on one thread while another uses its
+  keys ends cleanly there too. A record opened or sealed, a session ticket
+  key or exported keying material derived, or a KeyUpdate or handshake
+  finished while the secrets are being wiped is refused, and the other
+  thread sees the connection's end.
+- TLS: small writes are gathered under the write lock. A write on one
+  thread while another closed or wrote to the connection could send bytes
+  out of order or left over in the buffer. A small write now waits while
+  another fiber's write holds the lock, so a fiber that must keep reading
+  leaves writing to another.
+- TLS: `flush` from another fiber while a server handshake runs leaves the
+  handshake's records to the handshake. It could send some of them twice or
+  out of order, and the handshake failed.
+- TLS client: drawing the six GREASE values of a ClientHello always ends.
+  About 1 connection in 100,000 drew random bytes that kept it looping.
+  (#85)
+- Certificates: a wildcard is refused only when it covers a suffix from
+  the ICANN section of the Public Suffix List (`*.com`, `*.co.uk`), as
+  CA/Browser Forum baseline requirements §3.2.2.6 and Chromium read it.
+  A wildcard directly under a PRIVATE-section suffix now matches, so the
+  certificates Amazon S3 presents for virtual-hosted bucket names
+  (`*.s3.us-east-2.amazonaws.com`, `*.s3.amazonaws.com`) verify, as do
+  `*.appspot.com` and `*.github.io`. `PublicSuffixList.public_suffix?` is
+  renamed `icann_public_suffix?` to say which rules it reads. (#81)
+
+## 0.2.9 (2026-12-07)
+
+Post-quantum TLS from end to end: ML-DSA signatures (FIPS 204) in
+certificates and in the handshake, ML-KEM-1024 (FIPS 203) and its TLS
+group, and a CNSA 2.0 profile that holds every connection of a context to
+ML-KEM-1024, ML-DSA-87 and `TLS_AES_256_GCM_SHA384`. The TLS parts are
+opt-in: the `MLKEM1024` group, the ML-DSA schemes on a client, and the
+profile. Certificate chain verification accepts ML-DSA keys and signatures
+with no setting, as it accepts Ed25519. Session tickets move to format 3,
+so a ticket sealed by 0.2.8 gets a full handshake. `Socket#flush` also
+takes its write lock once instead of three times.
+
+- Specs: the write-lock specs check that the KeyUpdate a peer asked for
+  goes out before the next record (RFC 8446 §4.6.3) and only once, and a
+  broken write lock now fails them within seconds with a message instead
+  of stalling the run. `Socket#flush` reads as one block; its behavior is
+  unchanged. (#79)
+- TLS: `Socket#flush` takes the write lock once, where it took it three
+  times (sealing the gathered plaintext, the nested record write, then the
+  IO flush). Records, sequence numbers, KeyUpdates, close_notify and the
+  handling of a failed write are unchanged; a WebSocket or HTTP/2 server
+  that flushes each message saves two lock takes per message. (#78)
 - TLS: `Context#require_cnsa_2_profile` holds every connection of a
   context to the CNSA 2.0 profile for TLS 1.3
   (draft-becker-cnsa2-tls-profile-07): `TLS_AES_256_GCM_SHA384`,
@@ -9,8 +84,12 @@
   resumption only of sessions established under it, and no handshake
   while a setting breaks it. It applies the profile's negotiation
   rules and is not a validation
-  ([docs/tls.md](docs/tls.md#the-cnsa-20-profile)).
-
+  ([docs/tls.md](docs/tls.md#the-cnsa-20-profile)). (#74)
+- TLS: session tickets move to format 3, which records whether the
+  session met the CNSA 2.0 profile. A 0.2.9 server does not open a ticket
+  sealed by 0.2.8 (format 2) and gives its client a full handshake, so
+  servers that share a ticket key during a rolling upgrade refuse each
+  other's tickets until all of them run 0.2.9. (#74)
 - ML-DSA in certificates (RFC 9881) and in TLS (draft-ietf-tls-mldsa).
   Chain verification accepts ML-DSA-44, -65 and -87 keys and signatures,
   with the key usage rule of RFC 9881 §5; `Certificates.read_private_key`
@@ -23,14 +102,13 @@
   a server asks clients for. Every example of RFC 9881 Appendix C and
   x509-limbo's six ML-DSA cases pass; interop cells against OpenSSL 4.1.0
   run in both roles ([docs/tls.md](docs/tls.md#ml-dsa-signatures-opt-in),
-  [docs/certificates.md](docs/certificates.md#ml-dsa-rfc-9881)).
-
+  [docs/certificates.md](docs/certificates.md#ml-dsa-rfc-9881)). (#73)
 - Checks: the timing-leak measurement, the Valgrind and LLVM IR secret-flow
   probes and the differential against OpenSSL 4.1.0 now run on ML-KEM-1024
   as well as ML-KEM-768, and a timing-leak measurement covers the arithmetic
   of one ML-DSA-87 signing attempt. A TLS spec alters an ML-KEM-1024
   ciphertext in flight and checks the client ends with `bad_record_mac`.
-
+  (#72)
 - ML-DSA (FIPS 204), `Beryl::Crypto::V1::MLDSA44`, `MLDSA65` and `MLDSA87`:
   key generation from a seed, hedged signing with a context string, and
   verification, written in Crystal on the design of the pq-crystals
@@ -41,14 +119,13 @@
   generation, signing and verification. A context longer than 255 bytes
   raises the new `Beryl::Crypto::ContextTooLong`
   ([docs/crypto/module-lattice-signatures.md](docs/crypto/module-lattice-signatures.md)).
-
+  (#71)
 - TLS: the `MLKEM1024` group (codepoint 0x0202, draft-ietf-tls-mlkem),
   ML-KEM-1024 with no classical part, the group of the CNSA 2.0 profile for
   TLS. Supported on both ends and left out of the defaults: a context uses
   it when `list_of_groups` (and, on a client, `list_of_key_share_groups`)
   names it. Interop cells against OpenSSL 4.1.0 and curl 8.23.0 run in both
-  roles ([docs/tls.md](docs/tls.md#ml-kem-1024-on-its-own-opt-in)).
-
+  roles ([docs/tls.md](docs/tls.md#ml-kem-1024-on-its-own-opt-in)). (#70)
 - ML-KEM-1024 (FIPS 203), `Beryl::Crypto::V1::MLKEM1024`: key generation,
   encapsulation and decapsulation with the calls of `MLKEM768`, from one
   definition shared by both parameter sets. Every ML-KEM-1024 case of NIST
@@ -56,6 +133,7 @@
   its bytes; the internal modules `ModuleLatticeKeyEncapsulation768::PolynomialRing`
   and `::HashFunctions` moved to `ModuleLatticeKeyEncapsulation`
   ([docs/crypto/key-encapsulation.md](docs/crypto/key-encapsulation.md#ml-kem-1024)).
+  (#69)
 
 ## 0.2.8 (2026-12-05)
 

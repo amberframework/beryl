@@ -512,22 +512,16 @@ module Beryl::TLS
       message
     end
 
-    # Six distinct GREASE values (RFC 8701 §2): 0x?A?A with a random
-    # nibble.
+    # Six distinct GREASE values (RFC 8701 §2): 0x?A?A, where the six
+    # nibbles are the first six of a shuffle of all sixteen, so any random
+    # bytes give six values in six steps.
     private def grease_values : Array(UInt16)
-      list_of_values = [] of UInt16
       random = @randomness.random_bytes(16)
-      random.each do |byte|
-        nibble = (byte & 0x0F).to_u16
-        value = (nibble << 12) | 0x0A00_u16 | (nibble << 4) | 0x000A_u16
-        list_of_values << value unless list_of_values.includes?(value)
-        break if list_of_values.size == 6
+      list_of_nibbles = Array(UInt16).new(16, &.to_u16)
+      Array(UInt16).new(6) do |index|
+        list_of_nibbles.swap(index, index + random[index] % (16 - index))
+        list_of_nibbles[index] * 0x1010_u16 + 0x0A0A_u16
       end
-      while list_of_values.size < 6
-        candidate = ((list_of_values.size.to_u16 + 1) * 0x1010_u16) | 0x0A0A_u16
-        list_of_values << candidate unless list_of_values.includes?(candidate)
-      end
-      list_of_values
     end
 
     # Checks EncryptedExtensions against the offer (§4.3.1). Returns the

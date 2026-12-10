@@ -717,6 +717,32 @@ describe "Beryl::TLS handshakes over a socket pair" do
       expect_raises(ArgumentError) { TLS::Limits.new(record_size_limit: 63) }
       expect_raises(ArgumentError) { TLS::Limits.new(record_size_limit: 16_386) }
     end
+
+    it "accepts a peer limit of 64 to 65,535 and refuses 63 (illegal_parameter)" do
+      codec = TLS::Messages::ExtensionCodec
+      codec.decode_record_size_limit(Bytes[0, 64]).should eq(64)
+      codec.decode_record_size_limit(Bytes[0xFF, 0xFF]).should eq(65_535)
+      error = expect_raises(TLS::Error, /\Aa record_size_limit of 63\z/) { codec.decode_record_size_limit(Bytes[0, 63]) }
+      error.alert_description.should eq(TLS::AlertDescription::IllegalParameter)
+    end
+
+    it "keeps every record within a peer limit of 64, the smallest" do
+      server_context = TlsHarness.server_context
+      server_context.limits = TLS::Limits.new(record_size_limit: 64)
+      client_context = TlsHarness.client_context
+      client_context.limits = TLS::Limits.new(record_size_limit: 64)
+      TlsHarness.connect(server_context, client_context) do |client_result, server_result|
+        client, server = expect_connected(client_result, server_result)
+        # Each end refuses a record over its own limit with record_overflow.
+        payload = "y" * 1_000
+        client.print payload
+        client.flush
+        server.read_string(payload.bytesize).should eq(payload)
+        server.print payload
+        server.flush
+        client.read_string(payload.bytesize).should eq(payload)
+      end
+    end
   end
 
   context "key and secret lifetime" do
@@ -729,6 +755,54 @@ describe "Beryl::TLS handshakes over a socket pair" do
         client.sent_key_update_count.should be > 0
         server.sent_key_update_count.should eq(0)
       end
+    end
+
+    it "seals at most 4 records under one key with a limit of 4, and moves to the next key for the 5th" do
+      client_context = TlsHarness.client_context
+      client_context.limits = TLS::Limits.new(largest_record_count_per_key: 4_u64)
+      TlsHarness.connect(TlsHarness.server_context, client_context) do |client_result, server_result|
+        client, server = expect_connected(client_result, server_result)
+        4.times { exchange_data(client, server) }
+        client.sent_key_update_count.should eq(0)
+        exchange_data(client, server)
+        client.sent_key_update_count.should eq(1)
+      end
+    end
+
+    it "seals one record per key with a limit of 1" do
+      client_context = TlsHarness.client_context
+      client_context.limits = TLS::Limits.new(largest_record_count_per_key: 1_u64)
+      TlsHarness.connect(TlsHarness.server_context, client_context) do |client_result, server_result|
+        client, server = expect_connected(client_result, server_result)
+        exchange_data(client, server)
+        client.sent_key_update_count.should eq(0)
+        5.times do |index|
+          exchange_data(client, server)
+          client.sent_key_update_count.should eq(index + 1)
+        end
+      end
+    end
+
+    it "splits one long write across keys so no key seals more than its limit" do
+      client_context = TlsHarness.client_context
+      client_context.limits = TLS::Limits.new(largest_record_count_per_key: 4_u64)
+      TlsHarness.connect(TlsHarness.server_context, client_context) do |client_result, server_result|
+        client, server = expect_connected(client_result, server_result)
+        # 10 records of 2^14 bytes: 4 under the first key, 4 under the second, 2 under the third.
+        payload = Bytes.new(10 * 16_384) { |index| (index % 251).to_u8 }
+        spawn do
+          client.write(payload)
+          client.flush
+        end
+        received = Bytes.new(payload.size)
+        server.read_fully(received)
+        received.should eq(payload)
+        client.sent_key_update_count.should eq(2)
+      end
+    end
+
+    it "refuses a per-key limit of 0" do
+      expect_raises(ArgumentError, /\Aa key must seal at least one record\z/) { TLS::Limits.new(largest_record_count_per_key: 0_u64) }
     end
 
     it "wipes the exporter secret at close, so nothing more is exported" do

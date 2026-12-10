@@ -39,7 +39,7 @@ verification.verify(leaf, intermediates,
 
 - Name constraints follow RFC 5280 and the CA/Browser Forum: a wildcard name in a leaf is checked as the whole set of names it covers, so `*.example.com` falls inside an excluded `bad.example.com` (the case of CVE-2025-61727); directory names and the emailAddress attribute of the subject are checked as well as the SAN entries; constraints with a minimum or maximum, empty constraints and malformed bases are refused.
 - A server leaf needs a subject alternative name, and only its SAN entries are matched against the host name (RFC 9525 §6.1). Common names must still be well formed (CA/Browser Forum §7.1.4.3): one written as an IP address must be canonical, a non-ASCII one is refused, and one that holds an A-label or equals a dNSName entry apart from letter case must be an exact copy of that entry. A common name absent from the SAN is accepted, as every other verifier on x509-limbo.com accepts it.
-- Wildcards (RFC 9525): one `*` as the whole leftmost label, never over a public suffix (the Public Suffix List, pinned) or a single label.
+- Wildcards (RFC 9525 §6.3): one `*` as the whole leftmost label, matching one label. A wildcard directly over a single label or over a suffix from the ICANN section of the Public Suffix List (pinned) is refused: `*.com`, `*.co.uk`. A wildcard under a suffix from the PRIVATE section is accepted: `*.s3.amazonaws.com`, the name Amazon S3 serves for virtual-hosted buckets from a publicly trusted CA. CA/Browser Forum baseline requirements §3.2.2.6 tell CAs to "consult the ICANN DOMAINS section only, not the PRIVATE DOMAINS section", and Chromium verifies the same way.
 - Serial numbers (positive, at most 20 bytes) are checked below the anchor only, and an anchor needs no subject key identifier: some Mozilla roots have a serial number of 0 (Starfield Services Root CA G2) or no subject key identifier (TWCA Global Root CA).
 - A CA certificate may be a leaf when its cA bit and keyCertSign agree.
 - A leaf or intermediate needs no authority key identifier (RFC 5280 §4.2.1.1 says a conforming CA includes one). Without it, Beryl finds the issuer by name and tries each certificate of that name by signature, as Go's crypto/x509 and OpenSSL do, so private CAs for PostgreSQL and MySQL that omit the extension verify. The limits below bound that search like any other.
@@ -89,7 +89,7 @@ The presented-certificate default is 64 because x509-limbo's BetterTLS path-buil
 
 `spec/certificates/x509_limbo_spec.cr` runs every case of x509-limbo (pinned at commit b12423782a88abead01141fa6582254e3eb49e74, `limbo.json` sha256 `56799cefd65fc9e0bdb9cb0f97fce6734533b45df3de4fc17fdc7b7b79654fca`), which includes BetterTLS's path-building and name-constraint suites, the RFC 5280 and web PKI cases and the CVE regressions. `limbo.json` holds private keys that match the commit secret scan, so it stays out of git and `scripts/fetch_vectors.rb --missing` installs it, checked by sha256.
 
-Of 9,807 cases, 9,799 run and every one matches its expected result (935 that must verify, 8,864 that must fail), the six ML-DSA cases of RFC 9881 included. Eight are skipped and the spec prints each: they expect a result that a stronger source contradicts or that Beryl departs from to follow Go and OpenSSL:
+Of 9,807 cases, 9,798 run and every one matches its expected result (935 that must verify, 8,863 that must fail), the six ML-DSA cases of RFC 9881 included. Nine are skipped and the spec prints each: they expect a result that a stronger source contradicts or that Beryl departs from to follow Go and OpenSSL:
 
 | Case | Why Beryl differs |
 |---|---|
@@ -101,6 +101,7 @@ Of 9,807 cases, 9,799 run and every one matches its expected result (935 that mu
 | `rfc5280::aki::cross-signed-root-missing-aki` | marked pedantic, and contradicted by `cve::cve-2024-0567`, whose cross-signed trust anchor has no authority key identifier yet must verify. |
 | `rfc5280::aki::leaf-missing-aki` | Beryl follows Go crypto/x509 and OpenSSL: a leaf without an authority key identifier is matched to its issuer by name and signature. Private CAs for PostgreSQL and MySQL often omit the extension. |
 | `rfc5280::aki::intermediate-missing-aki` | the same, for an intermediate. |
+| `webpki::san::public-suffix-private-namespace-wildcard-san` | expects `*.s3.amazonaws.com` to fail because `s3.amazonaws.com` is in the PRIVATE section of the Public Suffix List; CA/Browser Forum baseline requirements §3.2.2.6 tell CAs to consult the ICANN section only, Chromium accepts it, and Amazon S3 serves that name from a publicly trusted CA (#81). The `*.com` and `*.co.uk` cases still run and fail. |
 
 ### Wycheproof keys from DER
 

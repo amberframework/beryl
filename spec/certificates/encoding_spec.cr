@@ -105,7 +105,7 @@ describe Beryl::Certificates::ServiceIdentity do
       {"foo.*.example.com", "foo.bar.example.com"}   => false,
       {"*.com", "example.com"}                       => false,
       {"*.co.uk", "example.co.uk"}                   => false,
-      {"*.s3.amazonaws.com", "x.s3.amazonaws.com"}   => false,
+      {"*.s3.amazonaws.com", "x.s3.amazonaws.com"}   => true,
       {"foo_bar.example.com", "foo_bar.example.com"} => false,
     }.each do |(presented, reference), expected|
       identity = Beryl::Certificates::ServiceIdentity.new(reference)
