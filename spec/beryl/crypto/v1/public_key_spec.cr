@@ -316,15 +316,67 @@ describe "SEC 1 elliptic curve key and point limits (#201)" do
     end
   {% end %}
 
-  it "accepts the largest field coordinate x = p - 1 on P-384 (SEC 1 §2.3.4, #168)" do
-    p_minus_one = P384::Arithmetic::FIELD_PRIME.dup
-    p_minus_one[47] &-= 1_u8
-    encoded = Bytes.new(49)
-    encoded[0] = 0x02_u8
-    p_minus_one.copy_to(encoded[1, 48])
-    key = P384::PublicKey.new(encoded)
-    key.to_uncompressed[1, 48].should eq(p_minus_one)
-    P384::PublicKey.new(key.to_uncompressed).should eq(key)
+  it "accepts the largest reachable field coordinates (P-256 x = p - 3, y = p - 1; P-384 x = p - 1, y = p - 1) and smallest y = 1 (SEC 1 §2.3.4, #168)" do
+    # P-256: x = p - 1 and x = p - 2 are quadratic nonresidues mod p, so x = p - 3
+    # is the largest reachable x coordinate; y = p - 1 is the largest y coordinate
+    # (and its negation y = 1 is the smallest reachable y since prime-order curves
+    # have no order-2 points with y = 0).
+    p256_p_minus_3 = P256::Arithmetic::FIELD_PRIME.dup
+    p256_p_minus_3[31] &-= 3_u8
+    p256_y_for_max_x = "19719bebf6aea13f25c96dfd7c71f5225d4c8fc09eb5a0ab9f39e9178e55c121".hexbytes
+    p256_max_x_uncompressed = Bytes.new(65)
+    p256_max_x_uncompressed[0] = 0x04_u8
+    p256_p_minus_3.copy_to(p256_max_x_uncompressed[1, 32])
+    p256_y_for_max_x.copy_to(p256_max_x_uncompressed[33, 32])
+    p256_max_x_key = P256::PublicKey.new(p256_max_x_uncompressed)
+    p256_max_x_key.to_uncompressed.should eq(p256_max_x_uncompressed)
+    P256::PublicKey.new(p256_max_x_key.to_compressed).should eq(p256_max_x_key)
+
+    p256_p_minus_1 = P256::Arithmetic::FIELD_PRIME.dup
+    p256_p_minus_1[31] &-= 1_u8
+    p256_x_for_max_y = "09e78d4ef60d05f750f6636209092bc43cbdd6b47e11a9de20a9feb2a50bb96c".hexbytes
+    p256_max_y_uncompressed = Bytes.new(65)
+    p256_max_y_uncompressed[0] = 0x04_u8
+    p256_x_for_max_y.copy_to(p256_max_y_uncompressed[1, 32])
+    p256_p_minus_1.copy_to(p256_max_y_uncompressed[33, 32])
+    p256_max_y_key = P256::PublicKey.new(p256_max_y_uncompressed)
+    p256_max_y_key.to_uncompressed.should eq(p256_max_y_uncompressed)
+    P256::PublicKey.new(p256_max_y_key.to_compressed).should eq(p256_max_y_key)
+
+    p256_min_y_uncompressed = Bytes.new(65)
+    p256_min_y_uncompressed[0] = 0x04_u8
+    p256_x_for_max_y.copy_to(p256_min_y_uncompressed[1, 32])
+    p256_min_y_uncompressed[64] = 0x01_u8
+    p256_min_y_key = P256::PublicKey.new(p256_min_y_uncompressed)
+    p256_min_y_key.to_uncompressed.should eq(p256_min_y_uncompressed)
+    P256::PublicKey.new(p256_min_y_key.to_compressed).should eq(p256_min_y_key)
+
+    # P-384: x = p - 1 and y = p - 1 are both reachable on the curve (and y = 1).
+    p384_p_minus_1 = P384::Arithmetic::FIELD_PRIME.dup
+    p384_p_minus_1[47] &-= 1_u8
+    p384_max_x_compressed = Bytes.new(49)
+    p384_max_x_compressed[0] = 0x02_u8
+    p384_p_minus_1.copy_to(p384_max_x_compressed[1, 48])
+    p384_max_x_key = P384::PublicKey.new(p384_max_x_compressed)
+    p384_max_x_key.to_uncompressed[1, 48].should eq(p384_p_minus_1)
+    P384::PublicKey.new(p384_max_x_key.to_uncompressed).should eq(p384_max_x_key)
+
+    p384_x_for_max_y = "2261b2bf605c22f2f3aef6338719b2c486388ad5240719a5257315969ef01ba27f0a104c89704773a81fdabee6ab5c78".hexbytes
+    p384_max_y_uncompressed = Bytes.new(97)
+    p384_max_y_uncompressed[0] = 0x04_u8
+    p384_x_for_max_y.copy_to(p384_max_y_uncompressed[1, 48])
+    p384_p_minus_1.copy_to(p384_max_y_uncompressed[49, 48])
+    p384_max_y_key = P384::PublicKey.new(p384_max_y_uncompressed)
+    p384_max_y_key.to_uncompressed.should eq(p384_max_y_uncompressed)
+    P384::PublicKey.new(p384_max_y_key.to_compressed).should eq(p384_max_y_key)
+
+    p384_min_y_uncompressed = Bytes.new(97)
+    p384_min_y_uncompressed[0] = 0x04_u8
+    p384_x_for_max_y.copy_to(p384_min_y_uncompressed[1, 48])
+    p384_min_y_uncompressed[96] = 0x01_u8
+    p384_min_y_key = P384::PublicKey.new(p384_min_y_uncompressed)
+    p384_min_y_key.to_uncompressed.should eq(p384_min_y_uncompressed)
+    P384::PublicKey.new(p384_min_y_key.to_compressed).should eq(p384_min_y_key)
   end
 end
 
