@@ -5,7 +5,7 @@ require "./libcrypto_differential_spec"
 #     crystal-alpha spec --release --tag differential -e "curve X25519 "
 #
 # The names are `curve X25519`, `curve Ed25519`, `curve P-256 ECDH`,
-# `curve P-256 ECDSA` and `curve P-384 ECDSA`. Each case draws its inputs
+# `curve P-384 ECDH`, `curve P-256 ECDSA` and `curve P-384 ECDSA`. Each case draws its inputs
 # from a generator seeded by the run seed and the case number, so a failing
 # case replays alone (see `LibcryptoDifferential`). Without
 # BERYL_DIFFERENTIAL_CASE_COUNT, X25519 runs 1,000,000 cases and the others

@@ -60,7 +60,7 @@ Bytes that are not a key raise `Beryl::Crypto::InvalidPublicKey` or `InvalidPriv
 
 ### How it is tested
 
-#### Published vectors: 2,957 cases
+#### Published vectors: 3,747 cases
 
 | Algorithm | NIST CAVP | RFC | Wycheproof | Total |
 |---|---|---|---|---|
@@ -68,9 +68,10 @@ Bytes that are not a key raise `Beryl::Crypto::InvalidPublicKey` or `InvalidPriv
 | Ed25519 | | 5 | 210 | 215 |
 | P-256 ECDH | | | 355 | 355 |
 | P-256 ECDSA | 157 | 10 | 746 | 913 |
+| P-384 ECDH | | | 790 | 790 |
 | P-384 ECDSA | 157 | 10 | 784 | 951 |
 
-The slow suite (`--tag slow`) also runs the RFC 7748 iteration to 1,000,000 steps. Every Wycheproof `valid` case is accepted and every `invalid` case refused; `acceptable` cases are printed with the decision taken. Two Wycheproof files (`x25519_test.json`, `ecdh_secp256r1_ecpoint_test.json`) carry private-key fields that match the commit secret scan, so they are not committed; `scripts/fetch_vectors.rb --missing` installs them and checks their sha256.
+The slow suite (`--tag slow`) also runs the RFC 7748 iteration to 1,000,000 steps. Every Wycheproof `valid` case is accepted and every `invalid` case refused; `acceptable` cases are printed with the decision taken. Three Wycheproof files (`x25519_test.json`, `ecdh_secp256r1_ecpoint_test.json`, `ecdh_secp384r1_ecpoint_test.json`) carry private-key fields that match the commit secret scan, so they are not committed; `scripts/fetch_vectors.rb --missing` installs them and checks their sha256.
 
 #### Differential against OpenSSL
 
@@ -82,12 +83,13 @@ The slow suite (`--tag slow`) also runs the RFC 7748 iteration to 1,000,000 step
 | Ed25519 | 200,000 (key, signature, verdict) | 200,000 | 0 |
 | P-256 ECDH | 200,000 | altered points | 0 |
 | P-256 ECDSA | 200,000 (each side verifies the other) | 200,000 | 0 |
-| P-384 ECDSA | 200,000 | 200,000 | 0 |
+| P-384 ECDH | 200,000 | altered points | 0 |
+| P-384 ECDSA | 200,000 (each side verifies the other) | 200,000 | 0 |
 | Wycheproof, X25519 and Ed25519 | every case | | same verdict as OpenSSL |
 
 #### Constant time, three methods
 
-- **Timing** (`spec/constant_time/public_key_timing_spec.cr`, dudect method, |t| below 4.5): X25519 multiplication and public key, Ed25519 key derivation and signing, P-256 generator and shared-secret multiplication, signing and the RFC 6979 nonce, each under a fixed secret (all zero, or 1) against random secrets. 1,000,000 measurements per class on the build Mac; CI runs 100,000, pinned to one core, and logs the processor. Each check is decided by two runs out of three, each a fresh measurement: two runs under 4.5 pass, two at 4.5 or more are a leak.
+- **Timing** (`spec/constant_time/public_key_timing_spec.cr`, dudect method, |t| below 4.5): X25519 multiplication and public key, Ed25519 key derivation and signing, P-256 and P-384 generator and shared-secret multiplication and signing, and the RFC 6979 nonce, each under a fixed secret (all zero, or 1) against random secrets. 1,000,000 measurements per class on the build Mac; CI runs 100,000, pinned to one core, and logs the processor. Each check is decided by two runs out of three, each a fresh measurement: two runs under 4.5 pass, two at 4.5 or more are a leak.
 - **Memory checker** (`spec/probes/secret_taint.cr` under Valgrind): the keys, seeds and scalars are undefined memory; Memcheck reports any branch or address computed from them. The points where a verdict or a signature is meant to become public tell Memcheck so.
 - **Compiled code** (`scripts/check_secret_flow.rb` on the optimized LLVM IR): secrets passed by value (limbs, points) are followed as well as those in buffers; a planted table lookup indexed by a limb must be reported.
 

@@ -339,10 +339,14 @@ module Beryl::TLS
       super(NamedGroup::Secp384r1)
     end
 
+    # Returns the 97-byte uncompressed P-384 public key for a key_share entry.
     def public_key_bytes : Bytes
       @private_key.public_key.to_uncompressed
     end
 
+    # Computes the 48-byte secp384r1 shared secret for *peer_key_exchange*, or
+    # raises `Error` with `illegal_parameter` when the peer share is not a
+    # 97-byte uncompressed point on P-384.
     def shared_secret(peer_key_exchange : Bytes) : Bytes
       peer = KeyExchange.decode_uncompressed_point(peer_key_exchange, "secp384r1", SHARE_BYTESIZE) do |encoded|
         Crypto::V1::P384::PublicKey.new(encoded)
@@ -350,6 +354,7 @@ module Beryl::TLS
       @private_key.shared_secret(peer)
     end
 
+    # Overwrites the P-384 private scalar with zeros.
     def wipe : Nil
       @private_key.wipe
     end
