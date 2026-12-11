@@ -351,10 +351,10 @@ The reference identity a TLS client checks the leaf against, and the CA/Browser 
 
 | Feature | RFC section | Source | Specs | Limits | Boundary-tested | Gap issue |
 |---|---|---|---|---|---|---|
-| Reference DNS name: LDH labels in A-label form | RFC 9525 6.1; RFC 1123 2.1; RFC 1035 2.3.4 | `src/beryl/certificates/service_identity.cr:35-47`, `src/beryl/certificates/service_identity.cr:101-121` | `spec/certificates/encoding_spec.cr`: "refuses a reference that is neither a name nor an address" | name 1 to 253 bytes (literal `253`); label 1 to 63 bytes (literal `63`); letters, digits, `-` (and `_` in a reference only); no leading or trailing hyphen; not all-numeric; one trailing dot dropped | no: neither the 253-byte name nor the 63-byte label edge is asserted | [CERT-34](#cert-34) in [#190](https://github.com/amberframework/beryl/issues/190), [CERT-35](#cert-35) in [#190](https://github.com/amberframework/beryl/issues/190) |
+| Reference DNS name: LDH labels in A-label form | RFC 9525 6.1; RFC 1123 2.1; RFC 1035 2.3.4 | `src/beryl/certificates/service_identity.cr:35-47`, `src/beryl/certificates/service_identity.cr:101-121` | `spec/certificates/encoding_spec.cr`: "refuses a reference that is neither a name nor an address"; `spec/certificates/service_identity_and_private_key_limits_spec.cr`: "accepts 1-byte and 253-byte names and refuses empty and 254-byte names", "accepts 1-byte and 63-byte labels and refuses 64-byte, empty, leading-hyphen, and trailing-hyphen labels" | name 1 to 253 bytes (literal `253`); label 1 to 63 bytes (literal `63`); letters, digits, `-` (and `_` in a reference only); no leading or trailing hyphen; not all-numeric; one trailing dot dropped | yes: 1/253/254-byte names, 1/63/64-byte labels, empty name/label, and leading/trailing hyphen asserted |  |
 | DNS-ID matching and wildcards | RFC 9525 6.3, 7.2; CA/Browser Forum BR 3.2.2.6 | `src/beryl/certificates/service_identity.cr:72-95`, `src/beryl/certificates/public_suffix_list.cr:62-71` | `spec/certificates/encoding_spec.cr`: "matches DNS names as RFC 9525 §6.3 says"; `spec/certificates/wildcard_public_suffix_spec.cr`: "keeps the wildcard to the whole left-most label, matching one label", "refuses a wildcard over an ICANN-section suffix", "refuses a wildcard over a multi-label ICANN suffix with a name mismatch", "accepts a wildcard directly under a PRIVATE-section suffix", "accepts a wildcard over a registrable name whose parent is an ICANN suffix", "matches a public suffix named exactly, with no wildcard", "reads only the ICANN section of the list" | wildcard is the whole left-most label and matches exactly 1 label; base at least 2 labels, not an ICANN-section public suffix; case-insensitive; one trailing dot dropped | yes: one label matched, zero and two labels refused; `*.example.com` allowed and `*.com`, `*.co.uk` refused | none |
-| IP-ID: reference IP addresses and their match | RFC 9525 6.4, 7.1; RFC 4291 2.2; RFC 5952 4 | `src/beryl/certificates/service_identity.cr:126-203`, `src/beryl/certificates/service_identity.cr:205-232` | `spec/certificates/encoding_spec.cr`: "reads IP addresses and writes them in canonical form"; `spec/beryl/tls/handshake_spec.cr`: "accepts the server's IP address when the client connects by address" | IPv4: 4 decimal parts, each 1 to 3 digits, no leading zero, 0 to 255; IPv6 text at most 45 characters (literal `45`), groups of 1 to 4 hex digits, at most one `::` | partial: a leading zero refused; the 255 / 256 octet and 45 / 46-character edges not asserted | [CERT-36](#cert-36) in [#190](https://github.com/amberframework/beryl/issues/190), [CERT-37](#cert-37) in [#190](https://github.com/amberframework/beryl/issues/190) |
-| Verification failures to TLS alerts | RFC 8446 6.2 (RFC 9846 6.2) | `src/beryl/tls/certificate_verifier.cr:37-44`, `src/beryl/tls/certificate_verifier.cr:122-138` | `spec/beryl/tls/handshake_spec.cr`: "refuses a certificate for another name (bad_certificate)", "refuses a chain to a root the client does not trust (unknown_ca)", "refuses an expired certificate (certificate_expired)" | mapping, no numeric limit (Revoked to certificate_revoked has no TLS spec) | partial: expired, untrusted and wrong-name alerts asserted; Revoked to certificate_revoked not asserted | [CERT-45](#cert-45) in [#190](https://github.com/amberframework/beryl/issues/190) |
+| IP-ID: reference IP addresses and their match | RFC 9525 6.4, 7.1; RFC 4291 2.2; RFC 5952 4 | `src/beryl/certificates/service_identity.cr:126-203`, `src/beryl/certificates/service_identity.cr:205-232` | `spec/certificates/encoding_spec.cr`: "reads IP addresses and writes them in canonical form"; `spec/beryl/tls/handshake_spec.cr`: "accepts the server's IP address when the client connects by address"; `spec/certificates/service_identity_and_private_key_limits_spec.cr`: "accepts 0.0.0.0 and 255.255.255.255 and refuses octet 256, wrong part counts, 4-digit octets, and leading zeros", "accepts :: (2 chars) and the 45-char embedded-IPv4 form, and refuses 46 chars, 5-hex-digit groups, and double ::" | IPv4: 4 decimal parts, each 1 to 3 digits, no leading zero, 0 to 255; IPv6 text at most 45 characters (literal `45`), groups of 1 to 4 hex digits, at most one `::` | yes: 0/255/256 IPv4 octets, 2/45/46-char IPv6, 5-hex-digit group and double `::` asserted |  |
+| Verification failures to TLS alerts | RFC 8446 6.2 (RFC 9846 6.2) | `src/beryl/tls/certificate_verifier.cr:37-44`, `src/beryl/tls/certificate_verifier.cr:122-138` | `spec/beryl/tls/handshake_spec.cr`: "refuses a certificate for another name (bad_certificate)", "refuses a chain to a root the client does not trust (unknown_ca)", "refuses an expired certificate (certificate_expired)"; `spec/certificates/service_identity_and_private_key_limits_spec.cr`: "maps every FailureReason to its RFC 8446 §6.2 alert description", "completes a handshake with a CRL revoking another serial and ends with certificate_revoked when the leaf serial is listed" | mapping, no numeric limit | yes: Revoked to `certificate_revoked` asserted in handshake and every `FailureReason` mapped |  |
 
 ## RFC 5208 / RFC 5958, RFC 5915, RFC 8410, RFC 8017: Private key files
 
@@ -362,10 +362,10 @@ The reference identity a TLS client checks the leaf against, and the CA/Browser 
 
 | Feature | RFC section | Source | Specs | Limits | Boundary-tested | Gap issue |
 |---|---|---|---|---|---|---|
-| PKCS #8 PrivateKeyInfo / OneAsymmetricKey | RFC 5208 5; RFC 5958 2 | `src/beryl/certificates/private_key_file.cr:48-92` | `spec/certificates/encoding_spec.cr`: "reads a P-256 key from SEC 1 and from PKCS #8", "reads an Ed25519 key from PKCS #8 (RFC 8410 §7)" | version 0 or 1; raises `UnsupportedKey` "PKCS #8 version N" otherwise | no: version 1 accepted and 2 or -1 refused not asserted | [CERT-38](#cert-38) in [#190](https://github.com/amberframework/beryl/issues/190) |
-| SEC 1 ECPrivateKey | RFC 5915 3 | `src/beryl/certificates/private_key_file.cr:128-151` | `spec/certificates/encoding_spec.cr`: "reads a P-256 key from SEC 1 and from PKCS #8", "refuses a key on a curve Beryl does not sign with" | version 1 only; named curve P-256 only; curves in PKCS #8 and ECPrivateKey agree | partial: curve rule asserted; version 1 accepted / 0 and 2 refused not asserted | [CERT-39](#cert-39) in [#190](https://github.com/amberframework/beryl/issues/190) |
-| Ed25519 private key in PKCS #8 | RFC 8410 7 | `src/beryl/certificates/private_key_file.cr:68-72` | `spec/certificates/encoding_spec.cr`: "reads an Ed25519 key from PKCS #8 (RFC 8410 §7)" | seed exactly 32 bytes (`Crypto::V1::Ed25519::SEED_BYTESIZE`); no algorithm parameters | partial: 32 accepted; 31 and 33 refused not asserted | [CERT-40](#cert-40) in [#190](https://github.com/amberframework/beryl/issues/190) |
-| RSA PKCS #1 RSAPrivateKey | RFC 8017 A.1.2 | `src/beryl/certificates/private_key_file.cr:154-176` | `spec/certificates/encoding_spec.cr`: "reads an RSA key from PKCS #1" | version 0 (two-prime) only; raises `UnsupportedKey` "an RSA key with more than two primes" | partial: version 0 accepted; version 1 refused not asserted | [CERT-41](#cert-41) in [#190](https://github.com/amberframework/beryl/issues/190) |
+| PKCS #8 PrivateKeyInfo / OneAsymmetricKey | RFC 5208 5; RFC 5958 2 | `src/beryl/certificates/private_key_file.cr:48-92` | `spec/certificates/encoding_spec.cr`: "reads a P-256 key from SEC 1 and from PKCS #8", "reads an Ed25519 key from PKCS #8 (RFC 8410 §7)"; `spec/certificates/service_identity_and_private_key_limits_spec.cr`: "accepts version 0 and version 1 (with public key [1]) and refuses version -1 and version 2" | version 0 or 1; raises `UnsupportedKey` "PKCS #8 version N" otherwise | yes: versions 0 and 1 accepted; -1 and 2 refused with exact `UnsupportedKey` |  |
+| SEC 1 ECPrivateKey | RFC 5915 3 | `src/beryl/certificates/private_key_file.cr:128-151` | `spec/certificates/encoding_spec.cr`: "reads a P-256 key from SEC 1 and from PKCS #8", "refuses a key on a curve Beryl does not sign with"; `spec/certificates/service_identity_and_private_key_limits_spec.cr`: "accepts version 1 and refuses version 0 and version 2" | version 1 only; named curve P-256 only; curves in PKCS #8 and ECPrivateKey agree | yes: version 1 accepted; versions 0 and 2 refused with exact `UnsupportedKey` |  |
+| Ed25519 private key in PKCS #8 | RFC 8410 7 | `src/beryl/certificates/private_key_file.cr:68-72` | `spec/certificates/encoding_spec.cr`: "reads an Ed25519 key from PKCS #8 (RFC 8410 §7)"; `spec/certificates/service_identity_and_private_key_limits_spec.cr`: "accepts a 32-byte seed without parameters and refuses 31-byte, 33-byte, and parameterized keys" | seed exactly 32 bytes (`Crypto::V1::Ed25519::SEED_BYTESIZE`); no algorithm parameters | yes: 32 accepted; 31, 33, and parameters present refused with exact `UnsupportedKey` |  |
+| RSA PKCS #1 RSAPrivateKey | RFC 8017 A.1.2 | `src/beryl/certificates/private_key_file.cr:154-176` | `spec/certificates/encoding_spec.cr`: "reads an RSA key from PKCS #1"; `spec/certificates/service_identity_and_private_key_limits_spec.cr`: "accepts version 0, refuses version 1 (UnsupportedKey), and refuses trailing bytes (MalformedCertificate)" | version 0 (two-prime) only; raises `UnsupportedKey` "an RSA key with more than two primes" | yes: version 0 accepted; version 1 (`UnsupportedKey`) and trailing bytes (`MalformedCertificate`) refused |  |
 
 ## Boundary gaps tracked in one issue
 
@@ -712,94 +712,6 @@ a CRL at a custom `limits: DER::Limits.new(largest_input_bytesize: S)` equal to 
 
 time = thisUpdate usable; thisUpdate - 1 s returns "the CRL is not yet in effect (thisUpdate is after the validation time)"; time = nextUpdate usable; nextUpdate + 1 s returns "the CRL is out of date (nextUpdate is before the validation time)"; through `verify` each outside case raises `VerificationFailed` with `Revoked`.
 
-### CERT-34
-
-**reference DNS name of at most 253 bytes (RFC 1035 2.3.4, RFC 9525 6.1)**
-
-- Feature and source: `ServiceIdentity.valid_host_name?`. `src/beryl/certificates/service_identity.cr:101-108`.
-- Standard: RFC 1035 2.3.4: 255 octets on the wire, 253 characters in text.
-- Code today: 253 (literal).
-- Spec goes in: spec/certificates/encoding_spec.cr (ServiceIdentity block)
-
-a 1-character name (`a`) accepted; a 253-byte name of 63-byte labels accepted by `ServiceIdentity.new`; 254 bytes raises `ArgumentError` "... is neither an IP address nor a DNS name in A-label form"; empty raises the same. `domain_name_matches?` returns false for a 254-byte presented name.
-
-### CERT-35
-
-**DNS label of 1 to 63 bytes (RFC 1035 2.3.4, RFC 9525 6.1)**
-
-- Feature and source: same. `src/beryl/certificates/service_identity.cr:101-108`.
-- Standard: RFC 1035 2.3.4: labels 63 octets or less.
-- Code today: 1..63 (literal), no leading or trailing hyphen.
-- Spec goes in: spec/certificates/encoding_spec.cr
-
-a 63-byte label accepted; 64 bytes raises `ArgumentError` as above; an empty label (`a..b`) raises the same; `-a.example` and `a-.example` raise the same.
-
-### CERT-36
-
-**IPv4 reference octet range 0 to 255 (RFC 9525 6.4)**
-
-- Feature and source: `ServiceIdentity.parse_ipv4`. `src/beryl/certificates/service_identity.cr:134-147`.
-- Standard: RFC 9525 6.4 (dotted decimal, RFC 3986 3.2.2).
-- Code today: 4 parts, 1..3 digits, no leading zero, value <= 255.
-- Spec goes in: spec/certificates/encoding_spec.cr
-
-`0.0.0.0` and `255.255.255.255` parse; `256.0.0.1` returns nil (and `ServiceIdentity.new` then raises `ArgumentError` since an all-numeric name is refused); `1.2.3` and `1.2.3.4.5` return nil; `1234.0.0.1` returns nil.
-
-### CERT-37
-
-**IPv6 reference text of at most 45 characters (RFC 4291 2.2)**
-
-- Feature and source: `ServiceIdentity.parse_ipv6`. `src/beryl/certificates/service_identity.cr:149-203`.
-- Standard: RFC 4291 2.2 (longest form with embedded IPv4 is 45 characters).
-- Code today: 45 (literal), groups 1..4 hex digits.
-- Spec goes in: spec/certificates/encoding_spec.cr
-
-`::` (2 characters) parses to 16 zero bytes; `0000:0000:0000:0000:0000:ffff:255.255.255.255` (45) parses; 46 characters (add a leading zero group digit, e.g. a 5-digit group or `00000:...`) returns nil; a 5-hex-digit group returns nil.
-
-### CERT-38
-
-**PKCS #8 version 0 or 1 (RFC 5958 2)**
-
-- Feature and source: `PrivateKeyFile.read_der`. `src/beryl/certificates/private_key_file.cr:48-92`.
-- Standard: RFC 5208 5 (v1 = 0), RFC 5958 2 (v2 = 1).
-- Code today: 0 or 1.
-- Spec goes in: spec/certificates/encoding_spec.cr (PrivateKeyFile block)
-
-version 0 and version 1 (with the public key `[1]`) read; version 2 raises `UnsupportedKey` "PKCS #8 version 2"; version -1 raises `UnsupportedKey` "PKCS #8 version -1".
-
-### CERT-39
-
-**ECPrivateKey version 1 (RFC 5915 3)**
-
-- Feature and source: `PrivateKeyFile.read_elliptic_curve_der`. `src/beryl/certificates/private_key_file.cr:128-151`.
-- Standard: RFC 5915 3: `version INTEGER { ecPrivkeyVer1(1) }`.
-- Code today: 1 only.
-- Spec goes in: spec/certificates/encoding_spec.cr
-
-version 1 reads; 0 raises `UnsupportedKey` "ECPrivateKey version 0"; 2 raises `UnsupportedKey` "ECPrivateKey version 2".
-
-### CERT-40
-
-**Ed25519 private key seed of 32 bytes (RFC 8410 7)**
-
-- Feature and source: `PrivateKeyFile.read_der` Ed25519 branch. `src/beryl/certificates/private_key_file.cr:68-72`.
-- Standard: RFC 8410 7: CurvePrivateKey is the 32-byte seed.
-- Code today: `Crypto::V1::Ed25519::SEED_BYTESIZE` (32).
-- Spec goes in: spec/certificates/encoding_spec.cr
-
-32 bytes reads (asserted); 31 raises `UnsupportedKey` "an Ed25519 key of 31 bytes"; 33 raises `UnsupportedKey` "an Ed25519 key of 33 bytes"; parameters present raise "an Ed25519 key with algorithm parameters".
-
-### CERT-41
-
-**RSAPrivateKey version 0, two primes (RFC 8017 A.1.2)**
-
-- Feature and source: `PrivateKeyFile.read_rsa_der`. `src/beryl/certificates/private_key_file.cr:154-176`.
-- Standard: RFC 8017 A.1.2: version 0 two-prime, 1 multi-prime.
-- Code today: 0 only.
-- Spec goes in: spec/certificates/encoding_spec.cr
-
-version 0 reads (asserted); version 1 raises `UnsupportedKey` "an RSA key with more than two primes"; trailing bytes after the SEQUENCE raise `MalformedCertificate` "the RSA key is malformed: N bytes follow the last element".
-
 ### CERT-42
 
 **inner and outer signature algorithm must match (RFC 5280 4.1.1.2)**
@@ -845,21 +757,6 @@ version 0 reads (asserted); version 1 raises `UnsupportedKey` "an RSA key with m
 | refused | the same intermediate with basicConstraints non-critical | VerificationFailed naming the basic constraints reason |
 | refused | cA FALSE | VerificationFailed naming the cA reason |
 | refused | key usage present without keyCertSign | VerificationFailed "a key usage without keyCertSign" |
-
-### CERT-45
-
-**a revoked chain ends the handshake with certificate_revoked (RFC 8446 6.2)**
-
-- Feature and source: CertificateVerifier.alert_for maps a VerificationFailed reason to the TLS alert. Source: src/beryl/tls/certificate_verifier.cr:37-44.
-- Standard: RFC 8446 6.2: certificate_revoked, certificate_expired, unknown_ca and bad_certificate are the alerts for those failures.
-- Code today: Revoked maps to certificate_revoked; expired, untrusted and name mismatch are asserted in handshake_spec, Revoked is not.
-- Spec goes in: spec/beryl/tls/client_certificate_spec.cr or spec/beryl/tls/handshake_spec.cr
-
-| Case | Value | Expected |
-|---|---|---|
-| valid | a chain with a CRL that lists another serial | handshake completes |
-| refused | a CRL that lists the leaf's serial | Beryl::TLS::Error, certificate_revoked |
-| refused | every other FailureReason value | bad_certificate |
 
 ## RFC requirements the code does not implement
 
