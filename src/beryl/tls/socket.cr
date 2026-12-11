@@ -534,13 +534,19 @@ module Beryl::TLS
     # may send in SNI, is cut there and marked with "...".
     LARGEST_LOGGED_SERVER_NAME_BYTESIZE = 253
 
-    # *server_name* as a log line shows it: whole up to
-    # `LARGEST_LOGGED_SERVER_NAME_BYTESIZE` bytes, else cut there.
     # :nodoc:
+    # *server_name* as a log line shows it: whole up to
+    # `LARGEST_LOGGED_SERVER_NAME_BYTESIZE` bytes, else cut there on a
+    # UTF-8 character boundary.
     def self.server_name_for_log(server_name : String) : String
       return server_name if server_name.bytesize <= LARGEST_LOGGED_SERVER_NAME_BYTESIZE
-      # SNI is printable ASCII, so a byte cut is a character cut.
-      "#{server_name.byte_slice(0, LARGEST_LOGGED_SERVER_NAME_BYTESIZE)}..."
+      cut = LARGEST_LOGGED_SERVER_NAME_BYTESIZE
+      unless server_name.ascii_only?
+        while cut > 0 && (server_name.byte_at(cut) & 0xC0) == 0x80
+          cut -= 1
+        end
+      end
+      "#{server_name.byte_slice(0, cut)}..."
     end
 
     # Makes the secrets of a finished handshake the connection's, under the

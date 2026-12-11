@@ -91,6 +91,7 @@ module Beryl::TLS
       end
     end
 
+    # :nodoc:
     # Decodes an ECDHE share on *group_name*, which §4.2.8.2 requires to
     # be an uncompressed point of *bytesize* bytes, with the block, which
     # raises `Crypto::Error` for a point off the curve. Raises
@@ -98,7 +99,7 @@ module Beryl::TLS
     # one the block refuses: off the curve, a coordinate not below p, or
     # the point at infinity.
     def self.decode_uncompressed_point(peer_key_exchange : Bytes, group_name : String, bytesize : Int32, & : Bytes -> K) : K forall K
-      unless peer_key_exchange.size == bytesize && peer_key_exchange[0] == 4
+      unless peer_key_exchange.size == bytesize && peer_key_exchange.first? == 4
         raise Error.new("a #{group_name} share that is not an uncompressed point of #{bytesize} bytes", AlertDescription::IllegalParameter)
       end
       begin
@@ -333,6 +334,7 @@ module Beryl::TLS
     # The size of an uncompressed P-384 point.
     SHARE_BYTESIZE = 1 + 2 * Crypto::V1::P384::Arithmetic::BYTESIZE
 
+    # Creates a secp384r1 exchange holding *private_key*.
     def initialize(@private_key : Crypto::V1::P384::PrivateKey)
       super(NamedGroup::Secp384r1)
     end

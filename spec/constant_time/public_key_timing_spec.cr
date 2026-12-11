@@ -59,6 +59,17 @@ module PublicKeyTimingCheck
     P256::PrivateKey.new(scalar)
   end
 
+  # A P-384 private key drawn from *generator*, recorded under *name*.
+  def self.p384_private_key(name : String, measurement : TimingLeakMeasurement, generator : Random::PCG32) : P384::PrivateKey
+    scalar = Bytes.new(P384_SCALAR_BYTESIZE)
+    loop do
+      generator.random_bytes(scalar)
+      break if P384::PrivateKey.in_range_bit(scalar) == 1
+    end
+    measurement.replay.note(name, scalar)
+    P384::PrivateKey.new(scalar)
+  end
+
   # The big-endian P-256 scalar 1.
   def self.scalar_one : Bytes
     scalar = Bytes.new(SCALAR_BYTESIZE)
@@ -227,7 +238,7 @@ if RequestedSpecTag.includes?("constant_time")
     end
 
     it "P-384 multiplies the generator in the same time by 1 and by random scalars" do
-      measurement, generator = PublicKeyTimingCheck.new_measurement(40_u64)
+      measurement, generator = PublicKeyTimingCheck.new_measurement(139_u64)
       list_of_scalars = Bytes.new(PublicKeyTimingCheck::BATCH_SIZE * PublicKeyTimingCheck::P384_SCALAR_BYTESIZE)
 
       fill_batch = ->(list_of_classes : Array(Bool)) do
@@ -241,13 +252,14 @@ if RequestedSpecTag.includes?("constant_time")
       end
 
       HmacTimingCheck.report("P-384 generator multiplication, scalar 1 against random scalars", measurement)
-      measurement.shows_no_leak?.should be_true
+      measurement.shows_no_leak?.should be_true, measurement.replay.message
     end
 
     it "P-384 agrees on a shared secret in the same time under the key 1 and under random keys" do
-      measurement, generator = PublicKeyTimingCheck.new_measurement(41_u64)
+      measurement, generator = PublicKeyTimingCheck.new_measurement(140_u64)
       list_of_scalars = Bytes.new(PublicKeyTimingCheck::BATCH_SIZE * PublicKeyTimingCheck::P384_SCALAR_BYTESIZE)
-      peer_multiples = P384::Arithmetic.multiples_of(P384::PrivateKey.generate.public_key.point)
+      peer_key = PublicKeyTimingCheck.p384_private_key("peer private key", measurement, generator)
+      peer_multiples = P384::Arithmetic.multiples_of(peer_key.public_key.point)
 
       fill_batch = ->(list_of_classes : Array(Bool)) do
         PublicKeyTimingCheck.fill_p384_scalars(list_of_scalars, list_of_classes, generator)
@@ -260,7 +272,7 @@ if RequestedSpecTag.includes?("constant_time")
       end
 
       HmacTimingCheck.report("P-384 shared-secret multiplication, key 1 against random keys", measurement)
-      measurement.shows_no_leak?.should be_true
+      measurement.shows_no_leak?.should be_true, measurement.replay.message
     end
 
     it "P-256 signs in the same time with the nonce 1 and with random nonces" do
@@ -285,10 +297,10 @@ if RequestedSpecTag.includes?("constant_time")
     end
 
     it "P-384 signs in the same time with the nonce 1 and with random nonces" do
-      measurement, generator = PublicKeyTimingCheck.new_measurement(42_u64)
+      measurement, generator = PublicKeyTimingCheck.new_measurement(141_u64)
       list_of_nonces = Bytes.new(PublicKeyTimingCheck::BATCH_SIZE * PublicKeyTimingCheck::P384_SCALAR_BYTESIZE)
-      private_key = P384::PrivateKey.generate
-      digest = Random::Secure.random_bytes(48)
+      private_key = PublicKeyTimingCheck.p384_private_key("private key", measurement, generator)
+      digest = measurement.replay.draw("digest", 48, generator)
 
       fill_batch = ->(list_of_classes : Array(Bool)) do
         PublicKeyTimingCheck.fill_p384_scalars(list_of_nonces, list_of_classes, generator)
@@ -302,7 +314,7 @@ if RequestedSpecTag.includes?("constant_time")
       end
 
       HmacTimingCheck.report("P-384 signing, nonce 1 against random nonces", measurement)
-      measurement.shows_no_leak?.should be_true
+      measurement.shows_no_leak?.should be_true, measurement.replay.message
     end
 
     it "the RFC 6979 nonce takes the same time for the private key 1 and for random keys" do

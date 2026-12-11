@@ -183,7 +183,7 @@ describe Beryl::Crypto::V1::P384 do
     shared_secret.should eq(peer.shared_secret(private_key.public_key))
   end
 
-  it "takes a private key of 48 bytes from 1 to n - 1, and refuses 0, n, 47 and 49 bytes" do
+  it "takes a private key of 48 bytes from 1 to n - 1, and refuses 0, n, empty, 47 and 49 bytes" do
     one = Bytes.new(48)
     one[47] = 1_u8
     P384::PrivateKey.new(one).public_key.to_uncompressed.should eq(P384::Arithmetic.encode_uncompressed(P384::Arithmetic.generator))
@@ -191,10 +191,11 @@ describe Beryl::Crypto::V1::P384 do
     order_minus_one[47] &-= 1
     P384::PrivateKey.new(order_minus_one).public_key.to_uncompressed.should eq(
       P384::Arithmetic.encode_uncompressed(P384::Arithmetic.generator.negate))
-    expect_raises(Beryl::Crypto::InvalidPrivateKey) { P384::PrivateKey.new(Bytes.new(48)) }
-    expect_raises(Beryl::Crypto::InvalidPrivateKey) { P384::PrivateKey.new(P384::Arithmetic::GROUP_ORDER.dup) }
-    expect_raises(Beryl::Crypto::KeySizeMismatch) { P384::PrivateKey.new(Bytes.new(47, 1_u8)) }
-    expect_raises(Beryl::Crypto::KeySizeMismatch) { P384::PrivateKey.new(Bytes.new(49, 1_u8)) }
+    expect_raises(Beryl::Crypto::InvalidPrivateKey, "a P-384 private key must be between 1 and the group order minus 1") { P384::PrivateKey.new(Bytes.new(48)) }
+    expect_raises(Beryl::Crypto::InvalidPrivateKey, "a P-384 private key must be between 1 and the group order minus 1") { P384::PrivateKey.new(P384::Arithmetic::GROUP_ORDER.dup) }
+    expect_raises(Beryl::Crypto::KeySizeMismatch, "a P-384 private key is 48 bytes, not 0") { P384::PrivateKey.new(Bytes.empty) }
+    expect_raises(Beryl::Crypto::KeySizeMismatch, "a P-384 private key is 48 bytes, not 47") { P384::PrivateKey.new(Bytes.new(47, 1_u8)) }
+    expect_raises(Beryl::Crypto::KeySizeMismatch, "a P-384 private key is 48 bytes, not 49") { P384::PrivateKey.new(Bytes.new(49, 1_u8)) }
   end
 
   it "wipes its scalar" do

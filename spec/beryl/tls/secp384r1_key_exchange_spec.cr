@@ -315,6 +315,52 @@ describe "Beryl::TLS secp384r1" do
       TLS::Socket.server_name_for_log("a" * 40_000).bytesize.should eq(256)
     end
 
+    it "keeps empty and 1-byte server names whole and cuts multi-byte UTF-8 names at a character boundary" do
+      TLS::Socket.server_name_for_log("").should eq("")
+      TLS::Socket.server_name_for_log("a").should eq("a")
+
+      # A 2-byte UTF-8 character straddling byte 253 steps back to byte 252.
+      two_byte = TLS::Socket.server_name_for_log("é" * 127)
+      two_byte.valid_encoding?.should be_true
+      two_byte.should eq("é" * 126 + "...")
+
+      # A 3-byte UTF-8 character straddling byte 253 steps back to byte 251.
+      three_byte = TLS::Socket.server_name_for_log("a" * 251 + "€")
+      three_byte.valid_encoding?.should be_true
+      three_byte.should eq("a" * 251 + "...")
+
+      # A 4-byte UTF-8 character straddling byte 253 steps back to byte 250.
+      four_byte = TLS::Socket.server_name_for_log("a" * 250 + "😀")
+      four_byte.valid_encoding?.should be_true
+      four_byte.should eq("a" * 250 + "...")
+
+      # A multi-byte UTF-8 character ending at byte 253 stays whole.
+      exact_boundary = TLS::Socket.server_name_for_log("a" * 251 + "é" + "b")
+      exact_boundary.valid_encoding?.should be_true
+      exact_boundary.should eq("a" * 251 + "é" + "...")
+    end
+
+    it "names a missing server name on both ends when the client sends no SNI" do
+      server_context = TlsHarness.server_context
+      server_context.list_of_groups = [SECP384R1]
+      client_context = TlsHarness.client_context
+      client_context.verify_mode = TLS::VerifyMode::None
+      Log.capture("beryl.tls", :warn) do |logs|
+        TlsHarness.connect(server_context, client_context, hostname: nil) do |client, server|
+          raise client if client.is_a?(Exception)
+          raise server if server.is_a?(Exception)
+          client.group.should eq(SECP384R1)
+          server.group.should eq(SECP384R1)
+        end
+        warning_messages(logs, 2).should eq([
+          "TLS client connection to a server it did not name negotiated Secp384r1, not the hybrid post-quantum key exchange " \
+          "X25519MLKEM768: traffic recorded now is open to a future quantum computer",
+          "TLS server connection for a client that sent no server name negotiated Secp384r1, not the hybrid post-quantum key exchange " \
+          "X25519MLKEM768: traffic recorded now is open to a future quantum computer",
+        ])
+      end
+    end
+
     it "is not written for X25519MLKEM768 or MLKEM1024" do
       Log.capture("beryl.tls", :debug) do |logs|
         run_handshake(TlsHarness.server_context, TlsHarness.client_context).client_group.should eq(HYBRID)
@@ -371,8 +417,8 @@ describe "Beryl::TLS secp384r1" do
     end
   end
 
-  context "Wycheproof ecdh_secp384r1_ecpoint_test.json through the TLS exchange" do
-    it "takes every valid uncompressed point with the published secret and refuses every other case with illegal_parameter" do
+  describe "#shared_secret" do
+    it "takes every valid uncompressed point in Wycheproof ecdh_secp384r1_ecpoint_test.json with the published secret and refuses every other case with illegal_parameter" do
       test_file = Wycheproof::TestFile(Wycheproof::KeyAgreementTestGroup).from_json(VectorFile.read("wycheproof/ecdh_secp384r1_ecpoint_test.json"))
       taken = 0
       refused = 0
