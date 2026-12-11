@@ -314,6 +314,33 @@ if RequestedSpecTag.includes?("constant_time")
       measurement.shows_no_leak?.should be_true
     end
 
+    it "AES-256-CTR encrypts 1 KiB in the same time under one fixed key and under random keys" do
+      measurement, generator = CipherTimingCheck.new_measurement(39_u64)
+      list_of_keys = Bytes.new(CipherTimingCheck::BATCH_SIZE * CipherTimingCheck::AES_KEY_BYTESIZE)
+      random_source = Bytes.new(list_of_keys.size)
+      fixed_key = Random::Secure.random_bytes(CipherTimingCheck::AES_KEY_BYTESIZE)
+      cipher = Beryl::Crypto::Compatibility::AESCTR.new(fixed_key)
+      list_of_initial_counter_blocks = Bytes.new(CipherTimingCheck::BATCH_SIZE * 16)
+      message = Random::Secure.random_bytes(CipherTimingCheck::LONG_MESSAGE_BYTESIZE)
+      ciphertext = Bytes.new(CipherTimingCheck::LONG_MESSAGE_BYTESIZE)
+
+      fill_batch = ->(list_of_classes : Array(Bool)) do
+        generator.random_bytes(list_of_initial_counter_blocks)
+        CipherTimingCheck.fill_fixed_value_against_random(list_of_keys, fixed_key, random_source, list_of_classes, generator)
+      end
+      prepare = ->(slot : Int32) do
+        cipher = Beryl::Crypto::Compatibility::AESCTR.new(HmacTimingCheck.slot_of(list_of_keys, slot, CipherTimingCheck::AES_KEY_BYTESIZE))
+        nil
+      end
+      measurement.run(fill_batch, prepare) do |slot|
+        initial_counter_block = HmacTimingCheck.slot_of(list_of_initial_counter_blocks, slot, 16)
+        cipher.encrypt(message, into: ciphertext, initial_counter_block: initial_counter_block)
+      end
+
+      HmacTimingCheck.report("AES-256-CTR encrypt of 1 KiB, one fixed key against random keys", measurement)
+      measurement.shows_no_leak?.should be_true
+    end
+
     it "the CBC padding check takes the same time for well-formed padding and for random bytes" do
       measurement, generator = CipherTimingCheck.new_measurement(31_u64)
       list_of_blocks = Bytes.new(CipherTimingCheck::BATCH_SIZE * 16)

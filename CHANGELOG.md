@@ -8,6 +8,18 @@
   and Monte Carlo files, which are pinned by sha256 like the others, and
   OpenSSL's digests at the lengths where their padding changes shape.
   SHA-512/224 runs on the same SHA-512 instructions as SHA-512.
+- Ciphers: AES-CTR (`Compatibility::AESCTR`, SP 800-38A §6.5) under
+  16, 24 and 32-byte keys, counting a 16-byte initial counter block up
+  as one 128-bit number that wraps at 2^128 as OpenSSL does. It runs on
+  the counter-mode code AES-GCM already uses, cut where the counter's
+  last four bytes wrap.
+- Ciphers: AES-CBC takes `padding: :none` (a message of whole blocks,
+  `MessageNotWholeBlocks` otherwise), and AES-CBC and AES-CTR take a
+  message in parts with `start_encryption` and `start_decryption`
+  (`update`, then `final`). New errors `MessageNotWholeBlocks` and
+  `StreamEnded`. Both modes pass the SP 800-38A Appendix F examples,
+  whole and split at every byte, and the cipher differential against
+  libcrypto, which now covers them.
 - Certificates: refuse a critical policyConstraints extension Beryl does
   not process (RFC 5280 §4.2). Beryl does not run the certificate policy
   processing of RFC 5280 §6.1 that acts on requireExplicitPolicy and

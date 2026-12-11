@@ -55,7 +55,8 @@ The calls on `Beryl::Crypto` always use the algorithm Beryl recommends today. `B
 | Area | Algorithms | Standards | Guide |
 |---|---|---|---|
 | Hashes and MACs | SHA-224, SHA-256, SHA-384, SHA-512, SHA-512/224, SHA-512/256, SHA3-224, SHA3-256, SHA3-384, SHA3-512, SHAKE128, SHAKE256, HMAC, HKDF; for existing formats MD5, SHA-1 and PBKDF2 | FIPS 180-4, FIPS 202, RFC 2104, RFC 5869, RFC 8018 | [hashes-and-macs.md](docs/crypto/hashes-and-macs.md) |
-| Authenticated encryption | XChaCha20-Poly1305, ChaCha20-Poly1305, AES-GCM; for existing formats AES-CBC | draft-irtf-cfrg-xchacha-03, RFC 8439, FIPS 197, SP 800-38D, SP 800-38A | [ciphers-and-aeads.md](docs/crypto/ciphers-and-aeads.md) |
+| Authenticated encryption | XChaCha20-Poly1305, ChaCha20-Poly1305, AES-GCM | draft-irtf-cfrg-xchacha-03, RFC 8439, FIPS 197, SP 800-38D | [ciphers-and-aeads.md](docs/crypto/ciphers-and-aeads.md) |
+| Encryption without authentication, for existing formats | AES-CBC (PKCS#7 padding or none) and AES-CTR, whole or in parts | FIPS 197, SP 800-38A | [ciphers-and-aeads.md](docs/crypto/ciphers-and-aeads.md) |
 | Curves | X25519 key agreement, Ed25519 signatures, P-256 ECDSA (RFC 6979 nonces) and ECDH, P-384 ECDSA verification | RFC 7748, RFC 8032, FIPS 186-5, SP 800-186, SEC 1 | [public-key.md](docs/crypto/public-key.md) |
 | Key encapsulation | ML-KEM-768 and ML-KEM-1024 (post-quantum) | FIPS 203 | [key-encapsulation.md](docs/crypto/key-encapsulation.md) |
 | Post-quantum signatures | ML-DSA-44, ML-DSA-65 and ML-DSA-87; in certificates and, when a context lists them, in TLS | FIPS 204, RFC 9881, draft-ietf-tls-mldsa | [module-lattice-signatures.md](docs/crypto/module-lattice-signatures.md) |

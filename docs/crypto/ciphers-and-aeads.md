@@ -52,15 +52,37 @@ The building blocks are public for protocols that need them: `ChaCha20StreamCiph
 
 | Short name | Full class name | Standard | Use |
 |---|---|---|---|
-| `AESCBC` | `AdvancedEncryptionStandardInCipherBlockChainingMode` | FIPS 197, SP 800-38A, PKCS#7 padding | Reading values written as AES-CBC, such as Amber's version 1 cookies and Grant's version 1 encrypted attributes |
+| `AESCBC` | `AdvancedEncryptionStandardInCipherBlockChainingMode` | FIPS 197, SP 800-38A, PKCS#7 padding or none | Reading values written as AES-CBC, such as Amber's version 1 cookies and Grant's version 1 encrypted attributes |
+| `AESCTR` | `AdvancedEncryptionStandardInCounterMode` | FIPS 197, SP 800-38A §6.5, a 128-bit counter | Formats and programs that already use AES-CTR, such as OpenSSL's `aes-128-ctr`, `aes-192-ctr` and `aes-256-ctr` |
 
-AES-CBC does not authenticate. Check an HMAC over the ciphertext first, as those formats do, and only then decrypt. `decrypt` returns nil for invalid padding, and it checks the padding without a branch on any padding byte.
+Neither authenticates. Check an HMAC over the ciphertext first, as those formats do, and only then decrypt. `decrypt` returns nil for invalid padding, and it checks the padding without a branch on any padding byte.
+
+`padding: :none` leaves AES-CBC's padding out, for formats that pad on their own: `encrypt` then raises `MessageNotWholeBlocks` for a message that is not whole 16-byte blocks, and `decrypt` returns nil for such a ciphertext.
+
+AES-CTR counts its 16-byte initial counter block up as one 128-bit big-endian number (SP 800-38A Appendix B.1), wrapping from 2^128 − 1 to 0 as OpenSSL does. Encryption and decryption are the same operation. Never reuse an initial counter block under one key, or let two messages' counters overlap, and never use one key for both AES-GCM and AES-CTR: GCM runs the same keystream, so its counters can meet CTR's.
+
+Both also take a message in parts, for callers that cannot hold it whole:
+
+```crystal
+cipher = Beryl::Crypto::Compatibility::AESCBC.new(key)
+encryption = cipher.start_encryption(initialization_vector: initialization_vector) # padding: :none to leave it out
+ciphertext = encryption.update(first_part) + encryption.update(second_part) + encryption.final
+
+decryption = cipher.start_decryption(initialization_vector: initialization_vector)
+plaintext = decryption.update(ciphertext)
+last_part = decryption.final # nil for malformed padding, as decrypt
+
+stream = Beryl::Crypto::Compatibility::AESCTR.new(key).start_encryption(initial_counter_block: initial_counter_block)
+stream.update(first_part) + stream.update(second_part) + stream.final
+```
+
+The parts together always equal what `encrypt` or `decrypt` gives for the whole message, however it is split. CBC returns whole blocks from `update` and keeps the rest, and while decrypting with padding it keeps the last whole block back for `final`, which removes the padding. CTR returns as many bytes as it is given. After `final`, `update` and `final` raise `StreamEnded`.
 
 ## How the code avoids leaking secrets
 
 Each algorithm has two implementations behind the same interface. The processor's own instructions run where it has them; the portable code runs everywhere else, and under `-Dberyl_portable_ciphers`, which the test suite uses to run every vector through it on any machine.
 
-| Processor | AES-GCM and AES-CBC | ChaCha20 | Poly1305 |
+| Processor | AES-GCM, AES-CBC and AES-CTR | ChaCha20 | Poly1305 |
 |---|---|---|---|
 | Apple Silicon (known at compile time) | `aese`/`aesd` and `pmull`, with `eor3` | Advanced SIMD and general registers | 64-bit multiplies (`mul`, `umulh`) |
 | Linux on AArch64 (read from the auxiliary vector) | the same when `HWCAP_AES` and `HWCAP_PMULL` are set; `eor3` when `HWCAP_SHA3` is | Advanced SIMD and general registers | 64-bit multiplies |
@@ -72,7 +94,7 @@ Each algorithm has two implementations behind the same interface. The processor'
 - **GHASH** with `pmull` or `pclmulqdq` works on byte-reversed blocks and a hash key multiplied by x once, reduces with two carry-less multiplies (Gueron and Kounavis), and hashes sixteen blocks against precomputed powers H to H^16 with one reduction per group. With VAES and VPCLMULQDQ (x86-64), a run of at least sixteen blocks goes through 32-block passes on 512-bit or 256-bit registers, four or two blocks a register, against powers H to H^32, each lane reduced with two carry-less multiplies and the lanes then summed; with AVX-512, sealing encrypts each pass of 32 blocks while it hashes the ciphertext of the pass before, and opening decrypts each pass while it hashes it, in one loop (the stitched arrangement of OpenSSL and Linux); for AES-128 with a 12-byte nonce, from 32 KiB, the loop starts 30 blocks in, where its counter word is a multiple of 32, so each block's counter is one XOR away from the first (AES-192 and AES-256 are bound by their AES instructions alone and gain nothing from it). The portable GHASH builds carry-less multiplication from integer multiplies with holes (after BearSSL's `ghash_ctmul64`), again with no table.
 - **Poly1305** on 64-bit processors keeps the accumulator in two words and a few bits, with r folded into the product as OpenSSL's `poly1305-armv8` does; a long message is absorbed as four runs side by side and joined with powers of r. The portable code uses three limbs of 44, 44 and 42 bits. Both end in a reduction made of masks.
 - **ChaCha20** is additions, XORs and fixed rotations. On AArch64 a pass makes nine blocks: four across the lanes of sixteen vector registers, three more in rows of four registers, and two on the general registers. For sealing and opening long messages, a pass of seven vector blocks absorbs Poly1305 on the general registers at the same time. Short messages run block by block on the general registers.
-- **Data Independent Timing.** `encrypt`, `decrypt` and `authentic?` of every AEAD, AES-CBC's `encrypt` and `decrypt`, and the key setup of AES-GCM and AES-CBC run inside `DataIndependentTiming.run`, which turns on the processor's DIT mode (PSTATE.DIT) where it exists and leaves it on for the thread (see [hashes-and-macs.md](hashes-and-macs.md) for why). Without it Arm lets an instruction take a time that depends on its operands.
+- **Data Independent Timing.** `encrypt`, `decrypt` and `authentic?` of every AEAD, AES-CBC's and AES-CTR's `encrypt`, `decrypt`, `update` and `final`, and the key setup of AES-GCM, AES-CBC and AES-CTR run inside `DataIndependentTiming.run`, which turns on the processor's DIT mode (PSTATE.DIT) where it exists and leaves it on for the thread (see [hashes-and-macs.md](hashes-and-macs.md) for why). Without it Arm lets an instruction take a time that depends on its operands.
 - **The verdict.** `decrypt` computes the tag, compares it in constant time, and passes the one-bit result through `Declassification.reveal`. That is the only place a secret-derived value decides a branch, and the compiled-code checker lists every such place so a review can see them all.
 
 ## How it is tested
@@ -82,8 +104,8 @@ Each algorithm has two implementations behind the same interface. The processor'
 | Gate | Command | What it covers |
 |---|---|---|
 | Published vectors | `crystal spec` | The table below |
-| Differential against libcrypto | `crystal spec --release --tag differential -e "cipher "` | 1,000,000 random cases per cipher: random key, nonce, associated data (0 to 64 bytes) and message (0 to 2,048 bytes, and one in a thousand up to 65,536); Beryl's output must equal libcrypto's, each must open the other's, and a changed copy must be refused by both. AES-GCM includes nonces of 1 to 64 bytes and tags of 12 to 15 bytes; AES-CBC includes altered ciphertexts, where both must agree on whether the padding is valid |
-| Timing statistics | `crystal spec --release --tag constant_time` | AES key schedule, AES block encryption and decryption, GHASH, Poly1305, ChaCha20, a forgery against each AEAD (first tag byte wrong against last tag byte wrong), the CBC padding check, and the processor-instruction paths of ChaCha20-Poly1305, XChaCha20-Poly1305, AES-256-GCM and AES-256-CBC on 1 KiB under one fixed key against random keys, each with 10,000,000 measurements per class locally (1,000,000 in CI) |
+| Differential against libcrypto | `crystal spec --release --tag differential -e "cipher "` | 1,000,000 random cases per cipher: random key, nonce, associated data (0 to 64 bytes) and message (0 to 2,048 bytes, and one in a thousand up to 65,536); Beryl's output must equal libcrypto's, each must open the other's, and a changed copy must be refused by both. AES-GCM includes nonces of 1 to 64 bytes and tags of 12 to 15 bytes; AES-CBC includes altered ciphertexts, where both must agree on whether the padding is valid. AES-CTR (128, 192, 256) and AES-CBC in parts (`cipher AES-128-CBC in parts`), with and without padding, take messages of 0 to 4,096 bytes cut into one to four random parts, and must equal libcrypto whole and in parts; one CTR case in eight starts within 64 blocks of a carry out of the counter's last 4, 8 or 16 bytes |
+| Timing statistics | `crystal spec --release --tag constant_time` | AES key schedule, AES block encryption and decryption, GHASH, Poly1305, ChaCha20, a forgery against each AEAD (first tag byte wrong against last tag byte wrong), the CBC padding check, and the processor-instruction paths of ChaCha20-Poly1305, XChaCha20-Poly1305, AES-256-GCM, AES-256-CBC and AES-256-CTR on 1 KiB under one fixed key against random keys, each with 10,000,000 measurements per class locally (1,000,000 in CI) |
 | Memory checker | CI, Linux | Valgrind with every key, message and intermediate value marked undefined; any branch or index that depends on one is an error. A deliberately leaky probe must be reported |
 | Compiled code | `scripts/check_secret_flow.rb` | The LLVM IR of the release build: no branch, memory index or variable-time instruction may depend on a secret, outside the listed declassifications |
 
@@ -103,6 +125,8 @@ The timing check on the processor-instruction paths makes the key the secret cla
 | ChaCha20-Poly1305 | | 2 (RFC 8439) | 325 |
 | HChaCha20 | | 1 (draft-irtf-cfrg-xchacha-03) | |
 | XChaCha20-Poly1305 | | 1 (draft-irtf-cfrg-xchacha-03) | 315 |
+
+NIST SP 800-38A prints its CBC and CTR examples (Appendix F.2.1 to F.2.6 and F.5.1 to F.5.6) in a PDF, not a vector file. Both the PDF and a transcription of those twelve examples are pinned, and the spec finds every transcribed value in the PDF's text; each example runs through `encrypt` and `decrypt` and through the incremental calls split at every byte.
 
 Every Wycheproof case marked `valid` is accepted and every case marked `invalid` is rejected; the pinned files hold no case marked `acceptable`. Vector files are pinned by sha256 in `spec/vectors/manifest.json`, and the full list is in [`spec/vectors/SOURCES.md`](../../spec/vectors/SOURCES.md).
 
@@ -162,7 +186,7 @@ Every log is kept with the pull request that added the processor paths.
 - **Decrypt checks first.** No plaintext is returned unless the tag matches, and on a failure a caller's `into:` buffer is overwritten with zeros, at every length and on every path (a change after 0.2.3, which left it untouched). AES-GCM on x86-64 with AVX-512 decrypts while it hashes, in one pass, and so writes the buffer before the verdict; every other path checks first and zeroes as well, so callers see one contract. Go's `crypto/cipher` GCM `Open` does the same. On AArch64, ChaCha20-Poly1305 decrypts into a scratch buffer while it absorbs the ciphertext, and copies the plaintext out only once the tag is right; the scratch buffer is wiped.
 - **XChaCha20-Poly1305** derives a subkey with HChaCha20 for every message, then runs ChaCha20-Poly1305 with the last 8 nonce bytes.
 - **AES-GCM** accepts a nonce of any length as SP 800-38D defines it (a 12-byte nonce is used directly; any other is hashed with GHASH). A Crystal `Bytes` holds under 2^31 bytes, which is inside GCM's limit of 2^36 − 32 bytes for one message.
-- **Errors.** A key, nonce or tag size that the algorithm does not accept raises `KeySizeMismatch`, `NonceSizeMismatch` or `TagSizeNotSupported`, each a `Beryl::Error`. A tag that does not match is never an exception: `decrypt` returns nil or false.
+- **Errors.** A key, nonce or tag size that the algorithm does not accept raises `KeySizeMismatch`, `NonceSizeMismatch` or `TagSizeNotSupported`, each a `Beryl::Error`. AES-CBC without padding raises `MessageNotWholeBlocks` for a message that is not whole blocks, and a message in parts raises `StreamEnded` when used after `final`. A tag that does not match is never an exception: `decrypt` returns nil or false.
 - **Wiping.** The Poly1305 one-time key, the GHASH working state, computed tags, keystream blocks and padded plaintext are wiped with a volatile write when the call is done with them. A cipher object keeps its key (and for AES its round keys) for as long as it lives.
 
 ## Carrying a pinned copy in another library

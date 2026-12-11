@@ -90,6 +90,212 @@ describe Beryl::Crypto::Compatibility::AdvancedEncryptionStandardInCipherBlockCh
       expect_raises(Beryl::Crypto::KeySizeMismatch) { AESCBC.new(Bytes.new(17)) }
     end
   end
+
+  describe ".new at the key size boundaries" do
+    it "accepts a key of 16, 24 and 32 bytes and raises KeySizeMismatch for 15 or 33" do
+      {16, 24, 32}.each do |key_bytesize|
+        AESCBC.new(Bytes.new(key_bytesize)).encrypt("message", initialization_vector: Bytes.new(16)).size.should eq(16)
+      end
+      {15, 33}.each do |key_bytesize|
+        expect_raises(Beryl::Crypto::KeySizeMismatch, "an AES key is 16, 24 or 32 bytes, not #{key_bytesize}") do
+          AESCBC.new(Bytes.new(key_bytesize))
+        end
+      end
+    end
+  end
+
+  describe "#encrypt and #decrypt with padding: :none" do
+    it "accept a message of 16 bytes and raise MessageNotWholeBlocks for 15 or 17" do
+      cipher = AESCBC.new(Random::Secure.random_bytes(16))
+      initialization_vector = Random::Secure.random_bytes(16)
+      message = Random::Secure.random_bytes(16)
+      ciphertext = cipher.encrypt(message, initialization_vector: initialization_vector, padding: :none)
+      ciphertext.size.should eq(16)
+      # The same block that leads the padded ciphertext, which pads with a
+      # whole second block.
+      ciphertext.should eq(cipher.encrypt(message, initialization_vector: initialization_vector)[0, 16])
+      cipher.decrypt(ciphertext, initialization_vector: initialization_vector, padding: :none).should eq(message)
+
+      {15, 17}.each do |bytesize|
+        expect_raises(Beryl::Crypto::MessageNotWholeBlocks, "a whole number of 16-byte blocks, not #{bytesize} bytes") do
+          cipher.encrypt(Bytes.new(bytesize), initialization_vector: initialization_vector, padding: :none)
+        end
+        expect_raises(Beryl::Crypto::MessageNotWholeBlocks, "a whole number of 16-byte blocks, not #{bytesize} bytes") do
+          cipher.encrypt(Bytes.new(bytesize), into: Bytes.new(bytesize), initialization_vector: initialization_vector, padding: :none)
+        end
+        cipher.decrypt(Bytes.new(bytesize), initialization_vector: initialization_vector, padding: :none).should be_nil
+      end
+    end
+
+    it "return an empty ciphertext for an empty message, and an empty plaintext for it" do
+      cipher = AESCBC.new(Bytes.new(16))
+      cipher.encrypt(Bytes.empty, initialization_vector: Bytes.new(16), padding: :none).should be_empty
+      cipher.decrypt(Bytes.empty, initialization_vector: Bytes.new(16), padding: :none).should eq(Bytes.empty)
+      # With padding the empty message is one block, and no ciphertext is
+      # not a ciphertext.
+      cipher.encrypt(Bytes.empty, initialization_vector: Bytes.new(16)).size.should eq(16)
+      cipher.decrypt(Bytes.empty, initialization_vector: Bytes.new(16)).should be_nil
+    end
+
+    it "write a 32-byte message into a 32-byte buffer and raise OutputSizeMismatch for 31 or 33 bytes" do
+      cipher = AESCBC.new(Bytes.new(16, 5_u8))
+      message = Bytes.new(32, 7_u8)
+      ciphertext = Bytes.new(32)
+      cipher.encrypt(message, into: ciphertext, initialization_vector: Bytes.new(16), padding: :none)
+      ciphertext.should eq(cipher.encrypt(message, initialization_vector: Bytes.new(16), padding: :none))
+      {31, 33}.each do |bytesize|
+        expect_raises(Beryl::Crypto::OutputSizeMismatch, "the ciphertext is 32 bytes, the buffer holds #{bytesize}") do
+          cipher.encrypt(message, into: Bytes.new(bytesize), initialization_vector: Bytes.new(16), padding: :none)
+        end
+      end
+    end
+
+    it "decrypt a 32-byte ciphertext into a 32-byte buffer and raise OutputSizeMismatch for 31 or 33 bytes" do
+      cipher = AESCBC.new(Bytes.new(16, 5_u8))
+      ciphertext = cipher.encrypt(Bytes.new(32, 7_u8), initialization_vector: Bytes.new(16), padding: :none)
+      plaintext = Bytes.new(32)
+      cipher.decrypt(ciphertext, into: plaintext, initialization_vector: Bytes.new(16), padding: :none).should eq(32)
+      plaintext.should eq(Bytes.new(32, 7_u8))
+      {31, 33}.each do |bytesize|
+        expect_raises(Beryl::Crypto::OutputSizeMismatch, "the buffer holds #{bytesize} bytes, the ciphertext 32") do
+          cipher.decrypt(ciphertext, into: Bytes.new(bytesize), initialization_vector: Bytes.new(16), padding: :none)
+        end
+      end
+    end
+
+    it "keep every byte of the decrypted message, padding or not" do
+      cipher = AESCBC.new(Bytes.new(16, 4_u8))
+      message = Bytes.new(32, 16_u8) # looks like a whole block of padding
+      ciphertext = cipher.encrypt(message, initialization_vector: Bytes.new(16), padding: :none)
+      cipher.decrypt(ciphertext, initialization_vector: Bytes.new(16), padding: :none).should eq(message)
+      padded_plaintext = Bytes.new(32)
+      cipher.decrypt(ciphertext, into: padded_plaintext, initialization_vector: Bytes.new(16), padding: :none).should eq(32)
+      padded_plaintext.should eq(message)
+    end
+  end
+
+  describe "#start_encryption and #start_decryption" do
+    it "give what #encrypt and #decrypt give for every split of a 64-byte message into two parts" do
+      {16, 24, 32}.each do |key_bytesize|
+        cipher = AESCBC.new(Random::Secure.random_bytes(key_bytesize))
+        initialization_vector = Random::Secure.random_bytes(16)
+        message = Bytes.new(64) { |index| (index * 7 + 1).to_u8! }
+        {AESCBC::Padding::PKCS7, AESCBC::Padding::None}.each do |padding|
+          ciphertext = cipher.encrypt(message, initialization_vector: initialization_vector, padding: padding)
+          (0..64).each do |split|
+            encryption = cipher.start_encryption(initialization_vector: initialization_vector, padding: padding)
+            (encryption.update(message[0, split]) + encryption.update(message[split, 64 - split]) + encryption.final).should eq(ciphertext)
+
+            decryption = cipher.start_decryption(initialization_vector: initialization_vector, padding: padding)
+            split_in_ciphertext = split * ciphertext.size // 64
+            parts = decryption.update(ciphertext[0, split_in_ciphertext]) +
+                    decryption.update(ciphertext[split_in_ciphertext, ciphertext.size - split_in_ciphertext])
+            final_part = decryption.final || fail "decryption.final refused the ciphertext split at #{split_in_ciphertext}"
+            (parts + final_part).should eq(message)
+          end
+        end
+      end
+    end
+
+    it "give what #encrypt gives fed one byte at a time, for every length from 0 to 48 bytes" do
+      cipher = AESCBC.new(Random::Secure.random_bytes(16))
+      initialization_vector = Random::Secure.random_bytes(16)
+      (0..48).each do |bytesize|
+        message = Random::Secure.random_bytes(bytesize)
+        encryption = cipher.start_encryption(initialization_vector: initialization_vector)
+        ciphertext = message.each.map { |byte| encryption.update(Bytes[byte]) }.reduce(Bytes.empty) { |sum, part| sum + part } + encryption.final
+        ciphertext.should eq(cipher.encrypt(message, initialization_vector: initialization_vector))
+
+        decryption = cipher.start_decryption(initialization_vector: initialization_vector)
+        plaintext = ciphertext.each.map { |byte| decryption.update(Bytes[byte]) }.reduce(Bytes.empty) { |sum, part| sum + part }
+        (plaintext + (decryption.final || Bytes.empty)).should eq(message)
+      end
+    end
+
+    it "hold the last whole block back while decrypting with padding, and none without" do
+      cipher = AESCBC.new(Bytes.new(16, 9_u8))
+      padded_ciphertext = cipher.encrypt(Bytes.new(32, 1_u8), initialization_vector: Bytes.new(16))
+      decryption = cipher.start_decryption(initialization_vector: Bytes.new(16))
+      # 48 bytes of ciphertext: 32 of message, then a block of padding.
+      decryption.update(padded_ciphertext[0, 32]).should eq(Bytes.new(16, 1_u8))
+      decryption.update(padded_ciphertext[32, 16]).should eq(Bytes.new(16, 1_u8))
+      decryption.final.should eq(Bytes.empty)
+
+      unpadded_ciphertext = cipher.encrypt(Bytes.new(32, 1_u8), initialization_vector: Bytes.new(16), padding: :none)
+      unpadded = cipher.start_decryption(initialization_vector: Bytes.new(16), padding: :none)
+      unpadded.update(unpadded_ciphertext).should eq(Bytes.new(32, 1_u8))
+      unpadded.final.should eq(Bytes.empty)
+    end
+
+    it "end a message without padding at 16 bytes, and raise MessageNotWholeBlocks at 15 or 17" do
+      cipher = AESCBC.new(Bytes.new(16))
+      whole = cipher.start_encryption(initialization_vector: Bytes.new(16), padding: :none)
+      whole.update(Bytes.new(16)).size.should eq(16)
+      whole.final.should be_empty
+
+      {15, 17}.each do |bytesize|
+        encryption = cipher.start_encryption(initialization_vector: Bytes.new(16), padding: :none)
+        encryption.update(Bytes.new(bytesize))
+        expect_raises(Beryl::Crypto::MessageNotWholeBlocks, "the last block holds #{bytesize % 16} of 16 bytes") { encryption.final }
+      end
+    end
+
+    it "pad an empty message to one block, and end it with no bytes without padding" do
+      cipher = AESCBC.new(Bytes.new(16))
+      encryption = cipher.start_encryption(initialization_vector: Bytes.new(16))
+      encryption.update(Bytes.empty).should be_empty
+      encryption.final.should eq(cipher.encrypt(Bytes.empty, initialization_vector: Bytes.new(16)))
+
+      unpadded = cipher.start_encryption(initialization_vector: Bytes.new(16), padding: :none)
+      unpadded.final.should be_empty
+    end
+
+    it "decrypt to nil at final for no ciphertext, a part block, or malformed padding" do
+      cipher = AESCBC.new(Bytes.new(16, 3_u8))
+      cipher.start_decryption(initialization_vector: Bytes.new(16)).final.should be_nil
+
+      {15, 17}.each do |bytesize|
+        decryption = cipher.start_decryption(initialization_vector: Bytes.new(16))
+        decryption.update(Bytes.new(bytesize))
+        decryption.final.should be_nil
+
+        unpadded = cipher.start_decryption(initialization_vector: Bytes.new(16), padding: :none)
+        unpadded.update(Bytes.new(bytesize))
+        unpadded.final.should be_nil
+      end
+
+      # A last block whose padding byte decrypts to 0 is malformed.
+      malformed = cipher.encrypt(Bytes.new(16, 0_u8), initialization_vector: Bytes.new(16), padding: :none)
+      decryption = cipher.start_decryption(initialization_vector: Bytes.new(16))
+      decryption.update(malformed).should be_empty
+      decryption.final.should be_nil
+    end
+
+    it "raise NonceSizeMismatch for an initialization vector of 15 or 17 bytes" do
+      cipher = AESCBC.new(Bytes.new(16))
+      {15, 17}.each do |bytesize|
+        expect_raises(Beryl::Crypto::NonceSizeMismatch, "16 bytes, not #{bytesize}") do
+          cipher.start_encryption(initialization_vector: Bytes.new(bytesize))
+        end
+        expect_raises(Beryl::Crypto::NonceSizeMismatch, "16 bytes, not #{bytesize}") do
+          cipher.start_decryption(initialization_vector: Bytes.new(bytesize))
+        end
+      end
+    end
+
+    it "raise StreamEnded for update or final after final" do
+      cipher = AESCBC.new(Bytes.new(16))
+      encryption = cipher.start_encryption(initialization_vector: Bytes.new(16))
+      encryption.final
+      expect_raises(Beryl::Crypto::StreamEnded, "this CBC encryption has ended") { encryption.update("more") }
+      expect_raises(Beryl::Crypto::StreamEnded, "this CBC encryption has ended") { encryption.final }
+
+      decryption = cipher.start_decryption(initialization_vector: Bytes.new(16))
+      decryption.final
+      expect_raises(Beryl::Crypto::StreamEnded, "this CBC decryption has ended") { decryption.update(Bytes.new(16)) }
+      expect_raises(Beryl::Crypto::StreamEnded, "this CBC decryption has ended") { decryption.final }
+    end
+  end
 end
 
 describe Beryl::Crypto::Compatibility::CipherBlockChaining do
