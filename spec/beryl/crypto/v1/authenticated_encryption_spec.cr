@@ -72,6 +72,26 @@ describe Beryl::Crypto::V1::AuthenticatedEncryption do
       end
     end
 
+    it "accepts a sealed empty message of tag_bytesize bytes and refuses tag_bytesize - 1 bytes (RFC 5116 section 2.2)" do
+      each_cipher do |_, cipher, nonce|
+        # Smallest valid: exactly tag_bytesize bytes (empty plaintext).
+        sealed_empty = cipher.encrypt(Bytes.empty, nonce: nonce, associated_data: "header")
+        sealed_empty.size.should eq(cipher.tag_bytesize)
+        cipher.decrypt(sealed_empty, nonce: nonce, associated_data: "header").should eq(Bytes.empty)
+        cipher.decrypt(sealed_empty, into: Bytes.empty, nonce: nonce, associated_data: "header").should be_true
+        cipher.authentic?(sealed_empty, nonce: nonce, associated_data: "header").should be_true
+
+        # One step below: tag_bytesize - 1 bytes returns nil / false and wipes into: buffer.
+        one_byte_short = sealed_empty[0, cipher.tag_bytesize - 1]
+        cipher.decrypt(one_byte_short, nonce: nonce, associated_data: "header").should be_nil
+        cipher.decrypt(one_byte_short, into: Bytes.empty, nonce: nonce, associated_data: "header").should be_false
+        buffer = Bytes.new(8, MARKER_BYTE)
+        cipher.decrypt(one_byte_short, into: buffer, nonce: nonce, associated_data: "header").should be_false
+        buffer.all?(0_u8).should be_true
+        cipher.authentic?(one_byte_short, nonce: nonce, associated_data: "header").should be_false
+      end
+    end
+
     it "overwrites the caller's buffer with zeros when the tag is wrong" do
       each_cipher do |name, cipher, nonce|
         {1, 15, 16, 17, 64, 65, 1000}.each do |bytesize|
@@ -128,15 +148,36 @@ describe Beryl::Crypto::V1::AuthenticatedEncryption do
 
   describe "key and nonce sizes" do
     it "ChaCha20-Poly1305 takes a 32-byte key and a 12-byte nonce" do
-      expect_raises(Beryl::Crypto::KeySizeMismatch, "32 bytes, not 16") do
-        Beryl::Crypto::V1::ChaCha20Poly1305.new(Bytes.new(16))
+      {16, 31, 33}.each do |key_bytesize|
+        expect_raises(Beryl::Crypto::KeySizeMismatch, /\Aa ChaCha20-Poly1305 key is 32 bytes, not #{key_bytesize}\z/) do
+          Beryl::Crypto::V1::ChaCha20Poly1305.new(Bytes.new(key_bytesize))
+        end
       end
-      cipher = Beryl::Crypto::V1::ChaCha20Poly1305.new(Bytes.new(32))
-      expect_raises(Beryl::Crypto::NonceSizeMismatch, "12 bytes, not 24") do
-        cipher.encrypt("message", nonce: Bytes.new(24))
-      end
-      expect_raises(Beryl::Crypto::NonceSizeMismatch) do
-        cipher.decrypt(Bytes.new(40), nonce: Bytes.new(8))
+
+      cipher = Beryl::Crypto::V1::ChaCha20Poly1305.new(Bytes.new(32, 1_u8))
+      valid_nonce = Bytes.new(12, 2_u8)
+      sealed = cipher.encrypt("message", nonce: valid_nonce)
+      cipher.decrypt(sealed, nonce: valid_nonce).should eq("message".to_slice)
+      cipher.authentic?(sealed, nonce: valid_nonce).should be_true
+
+      {8, 11, 13, 24}.each do |nonce_bytesize|
+        bad_nonce = Bytes.new(nonce_bytesize)
+        exact_message = /\Aa ChaCha20-Poly1305 nonce is 12 bytes, not #{nonce_bytesize}\z/
+        expect_raises(Beryl::Crypto::NonceSizeMismatch, exact_message) do
+          cipher.encrypt("message", nonce: bad_nonce)
+        end
+        expect_raises(Beryl::Crypto::NonceSizeMismatch, exact_message) do
+          cipher.encrypt("message", into: Bytes.new(7 + cipher.tag_bytesize), nonce: bad_nonce)
+        end
+        expect_raises(Beryl::Crypto::NonceSizeMismatch, exact_message) do
+          cipher.decrypt(sealed, nonce: bad_nonce)
+        end
+        expect_raises(Beryl::Crypto::NonceSizeMismatch, exact_message) do
+          cipher.decrypt(sealed, into: Bytes.new(7), nonce: bad_nonce)
+        end
+        expect_raises(Beryl::Crypto::NonceSizeMismatch, exact_message) do
+          cipher.authentic?(sealed, nonce: bad_nonce)
+        end
       end
     end
 
