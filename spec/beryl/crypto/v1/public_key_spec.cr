@@ -205,6 +205,129 @@ describe Beryl::Crypto::V1::P384 do
   end
 end
 
+describe "SEC 1 elliptic curve key and point limits (#201)" do
+  {% for curve in [{P256, "P-256", 32, 65, 33}, {P384, "P-384", 48, 97, 49}] %}
+    describe {{ curve[1] }} do
+      it "accepts a {{ curve[2] }}-byte private key and refuses 0, {{ curve[2] - 1 }}, and {{ curve[2] + 1 }} bytes (SEC 1 §2.3.7, #165)" do
+        valid_scalar = Bytes.new({{ curve[2] }})
+        valid_scalar[{{ curve[2] - 1 }}] = 1_u8
+        {{ curve[0] }}::PrivateKey.new(valid_scalar).to_slice.should eq(valid_scalar)
+
+        expect_raises(Beryl::Crypto::KeySizeMismatch, /\Aa {{ curve[1].id }} private key is {{ curve[2] }} bytes, not 0\z/) do
+          {{ curve[0] }}::PrivateKey.new(Bytes.empty)
+        end
+        expect_raises(Beryl::Crypto::KeySizeMismatch, /\Aa {{ curve[1].id }} private key is {{ curve[2] }} bytes, not {{ curve[2] - 1 }}\z/) do
+          {{ curve[0] }}::PrivateKey.new(Bytes.new({{ curve[2] - 1 }}, 1_u8))
+        end
+        expect_raises(Beryl::Crypto::KeySizeMismatch, /\Aa {{ curve[1].id }} private key is {{ curve[2] }} bytes, not {{ curve[2] + 1 }}\z/) do
+          {{ curve[0] }}::PrivateKey.new(Bytes.new({{ curve[2] + 1 }}, 1_u8))
+        end
+      end
+
+      it "accepts {{ curve[3] }}-byte uncompressed and {{ curve[4] }}-byte compressed points and refuses one step outside (SEC 1 §2.3.4, #167)" do
+        generator = {{ curve[0] }}::Arithmetic.generator
+        uncompressed = {{ curve[0] }}::Arithmetic.encode_uncompressed(generator)
+        compressed = {{ curve[0] }}::Arithmetic.encode_compressed(generator)
+        negated_compressed = {{ curve[0] }}::Arithmetic.encode_compressed(generator.negate)
+
+        uncompressed.size.should eq({{ curve[3] }})
+        compressed.size.should eq({{ curve[4] }})
+        negated_compressed.size.should eq({{ curve[4] }})
+        (compressed[0] ^ negated_compressed[0]).should eq(1_u8)
+
+        decoded_uncompressed = {{ curve[0] }}::PublicKey.new(uncompressed)
+        {{ curve[0] }}::PublicKey.new(compressed).should eq(decoded_uncompressed)
+        {{ curve[0] }}::PublicKey.new(negated_compressed).to_compressed.should eq(negated_compressed)
+
+        # Uncompressed one step below and above: trimmed by 1 and appended by 1.
+        trimmed_uncompressed = uncompressed[0, {{ curve[3] - 1 }}]
+        appended_uncompressed = uncompressed + Bytes[0x00_u8]
+        # Compressed one step below and above: trimmed by 1 and appended by 1.
+        trimmed_compressed = compressed[0, {{ curve[4] - 1 }}]
+        appended_compressed = compressed + Bytes[0x00_u8]
+        # Hybrid prefix 0x06/0x07 at uncompressed length, empty, and 1-byte point at infinity.
+        hybrid_even = uncompressed.dup
+        hybrid_even[0] = 0x06_u8
+        hybrid_odd = uncompressed.dup
+        hybrid_odd[0] = 0x07_u8
+
+        [
+          Bytes.empty,
+          Bytes[0x00_u8],
+          trimmed_uncompressed,
+          appended_uncompressed,
+          trimmed_compressed,
+          appended_compressed,
+          hybrid_even,
+          hybrid_odd,
+        ].each do |bad_encoding|
+          expect_raises(Beryl::Crypto::InvalidPublicKey, /\Athe bytes do not encode a {{ curve[1].id }} public key\z/) do
+            {{ curve[0] }}::PublicKey.new(bad_encoding)
+          end
+        end
+      end
+
+      it "accepts valid coordinates including x = 0 and refuses x = p, y = p, compressed x = p, off-curve, and (0, 0) (SEC 1 §2.3.4, #168)" do
+        bytesize = {{ curve[2] }}
+        field_prime = {{ curve[0] }}::Arithmetic::FIELD_PRIME
+        generator_uncompressed = {{ curve[0] }}::Arithmetic.encode_uncompressed({{ curve[0] }}::Arithmetic.generator)
+        {{ curve[0] }}::PublicKey.new(generator_uncompressed).to_uncompressed.should eq(generator_uncompressed)
+
+        # Smallest valid x coordinate: x = 0 is on both P-256 and P-384 (b is a quadratic residue mod p).
+        x_zero_even = Bytes.new(1 + bytesize)
+        x_zero_even[0] = 0x02_u8
+        x_zero_key = {{ curve[0] }}::PublicKey.new(x_zero_even)
+        x_zero_key.to_uncompressed[1, bytesize].should eq(Bytes.new(bytesize))
+        {{ curve[0] }}::PublicKey.new(x_zero_key.to_uncompressed).should eq(x_zero_key)
+
+        x_zero_odd = Bytes.new(1 + bytesize)
+        x_zero_odd[0] = 0x03_u8
+        {{ curve[0] }}::PublicKey.new(x_zero_odd).to_uncompressed[1, bytesize].should eq(Bytes.new(bytesize))
+
+        # Uncompressed with x = p (and valid y = Gy).
+        x_eq_p = generator_uncompressed.dup
+        field_prime.copy_to(x_eq_p[1, bytesize])
+
+        # Uncompressed with y = p (and valid x = Gx).
+        y_eq_p = generator_uncompressed.dup
+        field_prime.copy_to(y_eq_p[1 + bytesize, bytesize])
+
+        # Compressed with x = p (both parity prefixes 0x02 and 0x03).
+        compressed_even_p = Bytes.new(1 + bytesize)
+        compressed_even_p[0] = 0x02_u8
+        field_prime.copy_to(compressed_even_p[1, bytesize])
+
+        compressed_odd_p = Bytes.new(1 + bytesize)
+        compressed_odd_p[0] = 0x03_u8
+        field_prime.copy_to(compressed_odd_p[1, bytesize])
+
+        # Off-curve (y altered by 1) and (0, 0).
+        off_curve = generator_uncompressed.dup
+        off_curve[2 * bytesize] ^= 1_u8
+        origin_point = Bytes.new(1 + 2 * bytesize)
+        origin_point[0] = 0x04_u8
+
+        [x_eq_p, y_eq_p, compressed_even_p, compressed_odd_p, off_curve, origin_point].each do |bad_point|
+          expect_raises(Beryl::Crypto::InvalidPublicKey, /\Athe bytes do not encode a {{ curve[1].id }} public key\z/) do
+            {{ curve[0] }}::PublicKey.new(bad_point)
+          end
+        end
+      end
+    end
+  {% end %}
+
+  it "accepts the largest field coordinate x = p - 1 on P-384 (SEC 1 §2.3.4, #168)" do
+    p_minus_one = P384::Arithmetic::FIELD_PRIME.dup
+    p_minus_one[47] &-= 1_u8
+    encoded = Bytes.new(49)
+    encoded[0] = 0x02_u8
+    p_minus_one.copy_to(encoded[1, 48])
+    key = P384::PublicKey.new(encoded)
+    key.to_uncompressed[1, 48].should eq(p_minus_one)
+    P384::PublicKey.new(key.to_uncompressed).should eq(key)
+  end
+end
+
 # The generator multiplication writes its scalar in odd digits, and the
 # variable-point one keeps a stand-in point while its sum is still infinity
 # and reads a real multiple for each digit 0, so scalars with
