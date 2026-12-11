@@ -59,12 +59,19 @@ module AssemblyTemplates
   end
 end
 
-describe "the assembly macros" do
-  AssemblyTemplates::RECORDED_ASSEMBLY_BY_TARGET.each do |target, recorded|
-    it "expand to the recorded assembly for #{target}" do
-      list_of_assembly = AssemblyTemplates.list_of_assembly_for(target)
-      digest = Beryl::Crypto::V1::SHA256.digest(list_of_assembly.join("\n")).hexstring
-      {list_of_assembly.size, digest}.should eq(recorded)
+# The probe is built without the `-D` flags of this run, so a run that selects
+# other code with a flag (CI runs the suite again under each) would repeat the
+# same comparison; only the plain suite makes it.
+{% unless flag?(:beryl_portable_hashes) || flag?(:beryl_portable_ciphers) || flag?(:beryl_portable_curves) ||
+            flag?(:beryl_portable_rsa) || flag?(:beryl_without_avx512) || flag?(:beryl_without_avx2) ||
+            flag?(:beryl_without_mulx) || flag?(:beryl_without_eor3) || flag?(:beryl_without_data_independent_timing) %}
+  describe "the assembly macros" do
+    AssemblyTemplates::RECORDED_ASSEMBLY_BY_TARGET.each do |target, recorded|
+      it "expand to the recorded assembly for #{target}" do
+        list_of_assembly = AssemblyTemplates.list_of_assembly_for(target)
+        digest = Beryl::Crypto::V1::SHA256.digest(list_of_assembly.join("\n")).hexstring
+        {list_of_assembly.size, digest}.should eq(recorded)
+      end
     end
   end
-end
+{% end %}
