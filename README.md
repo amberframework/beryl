@@ -48,14 +48,15 @@ Beryl::Certificates.verify_server_chain(chain, hostname: "example.com") # => the
 The calls on `Beryl::Crypto` always use the algorithm Beryl recommends today. `Beryl::Crypto::V1` names each algorithm exactly, and `Beryl::Crypto::Compatibility` holds the old ones that existing formats still need.
 
 > [!NOTE]
-> Beryl is opt-in today. It becomes a default in Amber once its own gates pass, and every pull request must pass them to merge. 0.2.0 has the hashes, MACs, AEADs, public-key algorithms and certificate validation below, and TLS 1.3 as a client and a server ([docs/tls.md](docs/tls.md), [CHANGELOG.md](CHANGELOG.md)).
+> Beryl is opt-in today. It becomes a default in Amber once its own gates pass, and every pull request must pass them to merge. Beryl has the hashes, MACs, AEADs, public-key algorithms and certificate validation below, and TLS 1.3 as a client and a server ([docs/tls.md](docs/tls.md), [CHANGELOG.md](CHANGELOG.md)).
 
 ## What's inside
 
 | Area | Algorithms | Standards | Guide |
 |---|---|---|---|
 | Hashes and MACs | SHA-224, SHA-256, SHA-384, SHA-512, SHA-512/224, SHA-512/256, SHA3-224, SHA3-256, SHA3-384, SHA3-512, SHAKE128, SHAKE256, HMAC, HKDF; for existing formats MD5, SHA-1 and PBKDF2 | FIPS 180-4, FIPS 202, RFC 2104, RFC 5869, RFC 8018 | [hashes-and-macs.md](docs/crypto/hashes-and-macs.md) |
-| Authenticated encryption | XChaCha20-Poly1305, ChaCha20-Poly1305, AES-GCM; for existing formats AES-CBC | draft-irtf-cfrg-xchacha-03, RFC 8439, FIPS 197, SP 800-38D, SP 800-38A | [ciphers-and-aeads.md](docs/crypto/ciphers-and-aeads.md) |
+| Authenticated encryption | XChaCha20-Poly1305, ChaCha20-Poly1305, AES-GCM | draft-irtf-cfrg-xchacha-03, RFC 8439, FIPS 197, SP 800-38D | [ciphers-and-aeads.md](docs/crypto/ciphers-and-aeads.md) |
+| Encryption without authentication, for existing formats | AES-CBC (PKCS#7 padding or none) and AES-CTR, whole or in parts | FIPS 197, SP 800-38A | [ciphers-and-aeads.md](docs/crypto/ciphers-and-aeads.md) |
 | Curves | X25519 key agreement, Ed25519 signatures, P-256 ECDSA (RFC 6979 nonces) and ECDH, P-384 ECDSA verification | RFC 7748, RFC 8032, FIPS 186-5, SP 800-186, SEC 1 | [public-key.md](docs/crypto/public-key.md) |
 | Key encapsulation | ML-KEM-768 and ML-KEM-1024 (post-quantum) | FIPS 203 | [key-encapsulation.md](docs/crypto/key-encapsulation.md) |
 | Post-quantum signatures | ML-DSA-44, ML-DSA-65 and ML-DSA-87; in certificates and, when a context lists them, in TLS | FIPS 204, RFC 9881, draft-ietf-tls-mldsa | [module-lattice-signatures.md](docs/crypto/module-lattice-signatures.md) |
@@ -245,6 +246,8 @@ crystal-alpha spec --release --tag constant_time   # timing checks of the hashes
 /usr/bin/ruby scripts/fetch_certificate_corpus.rb  # the CT corpus for the certificate differential (checked by sha256)
 /usr/bin/ruby scripts/update_certificate_data.rb PSL_COMMIT # refresh the Mozilla roots and the Public Suffix List
 ```
+
+The version is typed once, as `version:` in `shard.yml`. At a release, change it there and run `ruby scripts/version_references.rb write`, which updates `Beryl::VERSION` and the version in this README. CI runs `ruby scripts/version_references.rb check` on every pull request and fails when any of them differs from `shard.yml`.
 
 Something off? [Open an issue](../../issues/new/choose). Questions go to [SUPPORT.md](SUPPORT.md), and security problems privately to [SECURITY.md](SECURITY.md).
 

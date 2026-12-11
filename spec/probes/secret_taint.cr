@@ -254,6 +254,36 @@ keep(result_storage, Beryl::Crypto.encrypt(secret_bytes(77), key: secret_bytes(3
   LIST_OF_MESSAGE_BYTESIZES.each do |bytesize|
     keep(result_storage, cipher.encrypt(secret_bytes(bytesize), initialization_vector: public_nonce[0, 16]))
   end
+
+  # CBC without padding, and in parts: the parts split a secret message
+  # inside a block and at its edge; the decryption's last step is the
+  # padding check, whose verdict `final` returns.
+  {0, 16, 64, 80}.each do |bytesize|
+    keep(result_storage, cipher.encrypt(secret_bytes(bytesize), initialization_vector: public_nonce[0, 16], padding: :none))
+    keep(result_storage, cipher.decrypt(secret_bytes(bytesize), initialization_vector: public_nonce[0, 16], padding: :none) || Bytes.empty)
+  end
+  encryption = cipher.start_encryption(initialization_vector: public_nonce[0, 16])
+  keep(result_storage, encryption.update(secret_bytes(23)))
+  keep(result_storage, encryption.update(secret_bytes(41)))
+  keep(result_storage, encryption.final)
+  decryption = cipher.start_decryption(initialization_vector: public_nonce[0, 16])
+  keep(result_storage, decryption.update(secret_bytes(40)))
+  keep(result_storage, decryption.update(secret_bytes(24)))
+  keep(result_storage, decryption.final || Bytes.empty)
+
+  # CTR from a public initial counter block, two of them about to carry out
+  # of the low 32 bits and out of all 128, whole and in parts.
+  counter_cipher = Beryl::Crypto::Compatibility::AESCTR.new(secret_bytes(key_bytesize))
+  list_of_initial_counter_blocks = {public_nonce[0, 16], Bytes.new(16) { |index| index < 12 ? 0_u8 : 0xff_u8 }, Bytes.new(16, 0xff_u8)}
+  list_of_initial_counter_blocks.each do |initial_counter_block|
+    LIST_OF_MESSAGE_BYTESIZES.each do |bytesize|
+      keep(result_storage, counter_cipher.encrypt(secret_bytes(bytesize), initial_counter_block: initial_counter_block))
+    end
+    stream = counter_cipher.start_encryption(initial_counter_block: initial_counter_block)
+    keep(result_storage, stream.update(secret_bytes(7)))
+    keep(result_storage, stream.update(secret_bytes(70)))
+    keep(result_storage, stream.final)
+  end
 end
 
 # Poly1305 and GHASH on their own, under secret keys.

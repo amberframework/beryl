@@ -1661,6 +1661,34 @@
       ]
     },
     {
+      "source": "nist-sp",
+      "license": "Public domain (United States Government work, NIST)",
+      "url": "https://nvlpubs.nist.gov/nistpubs/Legacy/SP/nistspecialpublication800-38a.pdf",
+      "pinned_at": "retrieved 2026-12-10; server Last-Modified 2015-11-18",
+      "kind": "file",
+      "sha256": "66821162de1e7130c5fb5eedb22140d8d6d013ec51af4550bb095c2a9481a00e",
+      "list_of_files": [
+        {
+          "stored_path": "nist-sp/sp800-38a.pdf",
+          "sha256": "66821162de1e7130c5fb5eedb22140d8d6d013ec51af4550bb095c2a9481a00e"
+        }
+      ]
+    },
+    {
+      "source": "nist-sp",
+      "license": "Public domain (United States Government work, NIST)",
+      "url": "spec/vectors/nist-sp/sp800-38a.pdf, Appendix F.2.1 to F.2.6 (CBC) and F.5.1 to F.5.6 (CTR)",
+      "pinned_at": "transcribed 2026-12-10; spec/beryl/crypto/sp800_38a_cipher_spec.cr finds every value in the PDF",
+      "kind": "transcribed",
+      "sha256": "7f03b0c41f1bc99948fdaa529e4f1a2c14a7e00007414c5856e32055c2f1be41",
+      "list_of_files": [
+        {
+          "stored_path": "nist-sp/sp800-38a-appendix-f.rsp",
+          "sha256": "7f03b0c41f1bc99948fdaa529e4f1a2c14a7e00007414c5856e32055c2f1be41"
+        }
+      ]
+    },
+    {
       "source": "nist-acvp",
       "license": "NIST software license (usnistgov/ACVP-Server README: use, copy and distribute with the notice intact; NIST acknowledged as the source)",
       "url": "https://raw.githubusercontent.com/usnistgov/ACVP-Server/c719d09ba78c58c8a2083f0967c23fafb2e088bc/gen-val/json-files/ML-KEM-keyGen-FIPS203/prompt.json",

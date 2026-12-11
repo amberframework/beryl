@@ -516,6 +516,19 @@ License: Apache-2.0 (C2SP/x509-limbo)
   - Download sha256: `56799cefd65fc9e0bdb9cb0f97fce6734533b45df3de4fc17fdc7b7b79654fca`
   - `spec/vectors/x509-limbo/limbo.json` sha256 `56799cefd65fc9e0bdb9cb0f97fce6734533b45df3de4fc17fdc7b7b79654fca`
 
+## nist-sp
+
+License: Public domain (United States Government work, NIST)
+
+- Download: https://nvlpubs.nist.gov/nistpubs/Legacy/SP/nistspecialpublication800-38a.pdf
+  - Pinned at: retrieved 2026-12-10; server Last-Modified 2015-11-18
+  - Download sha256: `66821162de1e7130c5fb5eedb22140d8d6d013ec51af4550bb095c2a9481a00e`
+  - `spec/vectors/nist-sp/sp800-38a.pdf` sha256 `66821162de1e7130c5fb5eedb22140d8d6d013ec51af4550bb095c2a9481a00e`
+- Transcribed from: spec/vectors/nist-sp/sp800-38a.pdf, Appendix F.2.1 to F.2.6 (CBC) and F.5.1 to F.5.6 (CTR)
+  - Pinned at: transcribed 2026-12-10; spec/beryl/crypto/sp800_38a_cipher_spec.cr finds every value in the PDF
+  - Transcribed file sha256: `7f03b0c41f1bc99948fdaa529e4f1a2c14a7e00007414c5856e32055c2f1be41`
+  - `spec/vectors/nist-sp/sp800-38a-appendix-f.rsp` sha256 `7f03b0c41f1bc99948fdaa529e4f1a2c14a7e00007414c5856e32055c2f1be41`
+
 ## nist-acvp
 
 License: NIST software license (usnistgov/ACVP-Server README: use, copy and distribute with the notice intact; NIST acknowledged as the source)
