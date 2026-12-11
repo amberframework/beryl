@@ -56,7 +56,15 @@ class TimingCheckReplay
     end
   end
 
-  # The generator of the check numbered *stream*.
+  # Claims *stream* (`claim`) and returns its generator: what every check
+  # and every shared input uses, so no two draw the same values.
+  def self.claimed_generator(stream : UInt64) : Random::PCG32
+    claim(stream)
+    generator(stream)
+  end
+
+  # The generator of the check numbered *stream*, without claiming it (for
+  # specs of the replay itself).
   def self.generator(stream : UInt64) : Random::PCG32
     Random::PCG32.new(SEED, stream)
   end

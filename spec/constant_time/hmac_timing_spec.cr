@@ -45,7 +45,7 @@ private alias HMACSHA256 = Beryl::Crypto::V1::HMAC(Beryl::Crypto::V1::SHA256)
 if RequestedSpecTag.includes?("constant_time")
   describe "HMAC timing", tags: "constant_time" do
     # Shared by the checks below, drawn from the seed's stream 0.
-    shared_generator = TimingCheckReplay.generator(0_u64)
+    shared_generator = TimingCheckReplay.claimed_generator(0_u64)
     key = Bytes.new(HmacTimingCheck::KEY_BYTESIZE)
     shared_generator.random_bytes(key)
     message = Bytes.new(48)
