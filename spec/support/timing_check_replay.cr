@@ -56,6 +56,15 @@ class TimingCheckReplay
     @list_of_inputs << {name, printed}
   end
 
+  # Draws *bytesize* bytes for the input named *name* from *generator*, the
+  # check's own, and records them.
+  def draw(name : String, bytesize : Int32, generator : Random::PCG32) : Bytes
+    bytes = Bytes.new(bytesize)
+    generator.random_bytes(bytes)
+    note(name, bytes)
+    bytes
+  end
+
   # Records an input that is described rather than printed.
   def note(name : String, description : String) : Nil
     @list_of_inputs << {name, description}

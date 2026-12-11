@@ -73,6 +73,13 @@ class TimingLeakMeasurement
     @list_of_crop_thresholds = [] of Float64
   end
 
+  # A measurement for the check numbered *stream*, with the generator it
+  # draws every input from (`TimingCheckReplay`).
+  def self.for_stream(measurements_per_class : Int32, stream : UInt64) : {TimingLeakMeasurement, Random::PCG32}
+    generator = TimingCheckReplay.generator(stream)
+    {new(measurements_per_class, generator, TimingCheckReplay.new(stream)), generator}
+  end
+
   # The largest |t| over every run.
   def largest_absolute_t : Float64
     @list_of_absolute_t.max? || 0.0

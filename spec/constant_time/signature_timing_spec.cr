@@ -36,8 +36,7 @@ module SignatureTimingCheck
   end
 
   def self.new_measurement(stream : UInt64) : {TimingLeakMeasurement, Random::PCG32}
-    generator = Random::PCG32.new(Random::Secure.rand(UInt64), stream)
-    {TimingLeakMeasurement.new(measurements_per_class, generator), generator}
+    TimingLeakMeasurement.for_stream(measurements_per_class, stream)
   end
 
   # The coefficients of slot *slot* in *storage*, *count* to a slot.
@@ -71,9 +70,10 @@ if RequestedSpecTag.includes?("constant_time")
       count = parameters.column_count * n
       list_of_secrets = Slice(Int32).new(SignatureTimingCheck::BATCH_SIZE * count)
       challenge = Slice(Int32).new(n, 0)
-      SignatureRing.sample_challenge(challenge.to_unsafe, Random::Secure.random_bytes(64), parameters.challenge_weight)
+      SignatureRing.sample_challenge(challenge.to_unsafe, measurement.replay.draw("challenge seed", 64, generator), parameters.challenge_weight)
       SignatureRing.ntt(challenge.to_unsafe)
-      mask = Slice(Int32).new(count) { Random::Secure.rand(-parameters.mask_range + 1..parameters.mask_range) }
+      mask = Slice(Int32).new(count) { generator.rand(-parameters.mask_range + 1..parameters.mask_range) }
+      measurement.replay.note("mask y", "drawn from the seed after the challenge seed")
       secret_ntt = Slice(Int32).new(count, 0)
       response = Slice(Int32).new(count, 0)
       # The verdict of each scan is joined in with an OR: a branch on it
@@ -100,7 +100,7 @@ if RequestedSpecTag.includes?("constant_time")
       end
 
       HmacTimingCheck.report("ML-DSA-87 response step, all-zero s₁ against random s₁", measurement)
-      measurement.shows_no_leak?.should be_true
+      measurement.shows_no_leak?.should be_true, measurement.replay.message
     end
 
     it "decomposes w in the same time for an all-zero w as for random ones" do
@@ -127,7 +127,7 @@ if RequestedSpecTag.includes?("constant_time")
       end
 
       HmacTimingCheck.report("ML-DSA-87 Decompose, all-zero w against random w", measurement)
-      measurement.shows_no_leak?.should be_true
+      measurement.shows_no_leak?.should be_true, measurement.replay.message
     end
 
     it "scans low parts for one at or past γ₂ − β in the same time for all-zero values as for random ones" do
@@ -151,7 +151,7 @@ if RequestedSpecTag.includes?("constant_time")
       end
 
       HmacTimingCheck.report("ML-DSA-87 norm scan, all-zero low parts against random low parts", measurement)
-      measurement.shows_no_leak?.should be_true
+      measurement.shows_no_leak?.should be_true, measurement.replay.message
     end
 
     it "packs s₁ and unpacks a mask in the same time for all-zero values as for random ones" do
@@ -178,14 +178,14 @@ if RequestedSpecTag.includes?("constant_time")
       end
 
       HmacTimingCheck.report("ML-DSA-87 packing of s₁ and unpacking of a mask, all-zero against random", measurement)
-      measurement.shows_no_leak?.should be_true
+      measurement.shows_no_leak?.should be_true, measurement.replay.message
     end
 
     it "samples the challenge in the same time for one fixed c̃ as for random ones" do
       measurement, generator = SignatureTimingCheck.new_measurement(74_u64)
       parameters = SignatureTimingCheck::PARAMETERS
       hash_size = parameters.challenge_hash_size
-      fixed_hash = Random::Secure.random_bytes(hash_size)
+      fixed_hash = measurement.replay.draw("fixed hash", hash_size, generator)
       list_of_hashes = Bytes.new(SignatureTimingCheck::BATCH_SIZE * hash_size)
       challenge = Slice(Int32).new(SignatureTimingCheck::N, 0)
 
@@ -205,7 +205,7 @@ if RequestedSpecTag.includes?("constant_time")
       end
 
       HmacTimingCheck.report("ML-DSA-87 challenge sampler in fixed work, one c̃ against random c̃", measurement)
-      measurement.shows_no_leak?.should be_true
+      measurement.shows_no_leak?.should be_true, measurement.replay.message
     end
 
     it "makes the hint in the same time for all-zero inputs as for random ones" do
@@ -230,7 +230,7 @@ if RequestedSpecTag.includes?("constant_time")
       end
 
       HmacTimingCheck.report("ML-DSA-87 hint bits and their count, all-zero inputs against random inputs", measurement)
-      measurement.shows_no_leak?.should be_true
+      measurement.shows_no_leak?.should be_true, measurement.replay.message
     end
   end
 end

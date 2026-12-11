@@ -27,8 +27,7 @@ module CipherTimingCheck
   LONG_MESSAGE_BYTESIZE = 1024
 
   def self.new_measurement(stream : UInt64) : {TimingLeakMeasurement, Random::PCG32}
-    generator = Random::PCG32.new(Random::Secure.rand(UInt64), stream)
-    {TimingLeakMeasurement.new(HmacTimingCheck.measurements_per_class, generator), generator}
+    TimingLeakMeasurement.for_stream(HmacTimingCheck.measurements_per_class, stream)
   end
 
   # Fills *storage* with random bytes, then overwrites the slots of the
@@ -84,7 +83,7 @@ if RequestedSpecTag.includes?("constant_time")
       end
 
       HmacTimingCheck.report("AES-256 key schedule, all-zero key against random keys", measurement)
-      measurement.shows_no_leak?.should be_true
+      measurement.shows_no_leak?.should be_true, measurement.replay.message
     end
 
     it "AES encrypts and decrypts a block in the same time under an all-zero key and under random keys" do
@@ -92,7 +91,7 @@ if RequestedSpecTag.includes?("constant_time")
         measurement, generator = CipherTimingCheck.new_measurement({{ direction == "encrypt" ? 12_u64 : 13_u64 }})
         list_of_keys = Bytes.new(CipherTimingCheck::BATCH_SIZE * CipherTimingCheck::AES_KEY_BYTESIZE)
         list_of_round_keys = Slice(UInt64).new(CipherTimingCheck::BATCH_SIZE * CipherTimingCheck::ROUND_KEY_WORDS, 0_u64)
-        block = Random::Secure.random_bytes(16)
+        block = measurement.replay.draw("block", 16, generator)
         output = Bytes.new(16)
 
         fill_batch = ->(list_of_classes : Array(Bool)) do
@@ -113,7 +112,7 @@ if RequestedSpecTag.includes?("constant_time")
         end
 
         HmacTimingCheck.report("AES-256 block {{ direction.id }}ion, all-zero key against random keys", measurement)
-        measurement.shows_no_leak?.should be_true
+        measurement.shows_no_leak?.should be_true, measurement.replay.message
       {% end %}
     end
 
@@ -121,7 +120,7 @@ if RequestedSpecTag.includes?("constant_time")
       measurement, generator = CipherTimingCheck.new_measurement(14_u64)
       list_of_blocks = Bytes.new(CipherTimingCheck::BATCH_SIZE * 16)
       round_keys = Slice(UInt64).new(CipherTimingCheck::ROUND_KEY_WORDS, 0_u64)
-      BitslicedAES.expand_key(Random::Secure.random_bytes(32), round_keys)
+      BitslicedAES.expand_key(measurement.replay.draw("key", 32, generator), round_keys)
       output = Bytes.new(16)
 
       fill_batch = ->(list_of_classes : Array(Bool)) do
@@ -133,14 +132,14 @@ if RequestedSpecTag.includes?("constant_time")
       end
 
       HmacTimingCheck.report("AES-256 block encryption, all-zero block against random blocks", measurement)
-      measurement.shows_no_leak?.should be_true
+      measurement.shows_no_leak?.should be_true, measurement.replay.message
     end
 
     it "GHASH takes the same time under an all-zero hash key and under random hash keys" do
       measurement, generator = CipherTimingCheck.new_measurement(15_u64)
       list_of_hash_keys = Bytes.new(CipherTimingCheck::BATCH_SIZE * 16)
       list_of_hash_states = Slice(UInt64).new(CipherTimingCheck::BATCH_SIZE * CipherTimingCheck::HASH_STATE_WORDS, 0_u64)
-      message = Random::Secure.random_bytes(CipherTimingCheck::MESSAGE_BYTESIZE)
+      message = measurement.replay.draw("message", CipherTimingCheck::MESSAGE_BYTESIZE, generator)
 
       fill_batch = ->(list_of_classes : Array(Bool)) do
         CipherTimingCheck.fill_fixed_against_random(list_of_hash_keys, 16, list_of_classes, generator, 0_u8)
@@ -159,7 +158,7 @@ if RequestedSpecTag.includes?("constant_time")
       end
 
       HmacTimingCheck.report("GHASH of 64 bytes, all-zero hash key against random hash keys", measurement)
-      measurement.shows_no_leak?.should be_true
+      measurement.shows_no_leak?.should be_true, measurement.replay.message
     end
 
     it "Poly1305 takes the same time under an all-ones key and under random keys" do
@@ -181,7 +180,7 @@ if RequestedSpecTag.includes?("constant_time")
       end
 
       HmacTimingCheck.report("Poly1305 of 64 bytes, all-ones key against random keys", measurement)
-      measurement.shows_no_leak?.should be_true
+      measurement.shows_no_leak?.should be_true, measurement.replay.message
     end
 
     # Each slot takes its own random nonce, alike for both classes, so the
@@ -198,7 +197,7 @@ if RequestedSpecTag.includes?("constant_time")
       measurement, generator = CipherTimingCheck.new_measurement(17_u64)
       list_of_keys = Bytes.new(CipherTimingCheck::BATCH_SIZE * CipherTimingCheck::CHACHA20_KEY_BYTESIZE)
       list_of_nonces = Bytes.new(CipherTimingCheck::BATCH_SIZE * CipherTimingCheck::CHACHA20_NONCE_BYTESIZE)
-      message = Random::Secure.random_bytes(CipherTimingCheck::MESSAGE_BYTESIZE)
+      message = measurement.replay.draw("message", CipherTimingCheck::MESSAGE_BYTESIZE, generator)
       output = Bytes.new(CipherTimingCheck::MESSAGE_BYTESIZE)
 
       fill_batch = ->(list_of_classes : Array(Bool)) do
@@ -215,17 +214,17 @@ if RequestedSpecTag.includes?("constant_time")
       end
 
       HmacTimingCheck.report("ChaCha20 of 64 bytes, all-zero key against random keys", measurement)
-      measurement.shows_no_leak?.should be_true
+      measurement.shows_no_leak?.should be_true, measurement.replay.message
     end
 
-    {% for cipher in [{"ChaCha20-Poly1305", "Beryl::Crypto::V1::ChaCha20Poly1305.new(Random::Secure.random_bytes(32))", 21},
-                      {"XChaCha20-Poly1305", "Beryl::Crypto::V1::XChaCha20Poly1305.new(Random::Secure.random_bytes(32))", 22},
-                      {"AES-256-GCM", "Beryl::Crypto::V1::AESGCM.new(Random::Secure.random_bytes(32))", 23}] %}
+    {% for cipher in [{"ChaCha20-Poly1305", "Beryl::Crypto::V1::ChaCha20Poly1305", 21},
+                      {"XChaCha20-Poly1305", "Beryl::Crypto::V1::XChaCha20Poly1305", 22},
+                      {"AES-256-GCM", "Beryl::Crypto::V1::AESGCM", 23}] %}
       it "{{ cipher[0].id }} refuses a forgery in the same time whether its first tag byte or its last is wrong" do
         measurement, generator = CipherTimingCheck.new_measurement({{ cipher[2] }}_u64)
-        cipher = {{ cipher[1].id }}
-        nonce = Random::Secure.random_bytes(cipher.nonce_bytesize)
-        sealed = cipher.encrypt(Random::Secure.random_bytes(CipherTimingCheck::MESSAGE_BYTESIZE), nonce: nonce, associated_data: "header")
+        cipher = {{ cipher[1].id }}.new(measurement.replay.draw("key", 32, generator))
+        nonce = measurement.replay.draw("nonce", cipher.nonce_bytesize, generator)
+        sealed = cipher.encrypt(measurement.replay.draw("message", CipherTimingCheck::MESSAGE_BYTESIZE, generator), nonce: nonce, associated_data: "header")
         list_of_forgeries = Bytes.new(CipherTimingCheck::BATCH_SIZE * sealed.size)
         plaintext = Bytes.new(CipherTimingCheck::MESSAGE_BYTESIZE)
         accepted_count = 0
@@ -241,7 +240,7 @@ if RequestedSpecTag.includes?("constant_time")
 
         accepted_count.should eq(0)
         HmacTimingCheck.report("{{ cipher[0].id }} decrypt of a forgery, first tag byte wrong against last tag byte wrong", measurement)
-        measurement.shows_no_leak?.should be_true
+        measurement.shows_no_leak?.should be_true, measurement.replay.message
       end
     {% end %}
 
@@ -261,10 +260,10 @@ if RequestedSpecTag.includes?("constant_time")
     measurement, generator = CipherTimingCheck.new_measurement({{ cipher[2] }}_u64)
     list_of_keys = Bytes.new(CipherTimingCheck::BATCH_SIZE * CipherTimingCheck::AES_KEY_BYTESIZE)
     random_source = Bytes.new(list_of_keys.size)
-    fixed_key = Random::Secure.random_bytes(CipherTimingCheck::AES_KEY_BYTESIZE)
+    fixed_key = measurement.replay.draw("fixed key", CipherTimingCheck::AES_KEY_BYTESIZE, generator)
     cipher = {{ cipher[1].id }}.new(fixed_key)
     list_of_nonces = Bytes.new(CipherTimingCheck::BATCH_SIZE * cipher.nonce_bytesize)
-    message = Random::Secure.random_bytes(CipherTimingCheck::LONG_MESSAGE_BYTESIZE)
+    message = measurement.replay.draw("message", CipherTimingCheck::LONG_MESSAGE_BYTESIZE, generator)
     sealed = Bytes.new(CipherTimingCheck::LONG_MESSAGE_BYTESIZE + cipher.tag_bytesize)
 
     fill_batch = ->(list_of_classes : Array(Bool)) do
@@ -281,7 +280,7 @@ if RequestedSpecTag.includes?("constant_time")
     end
 
     HmacTimingCheck.report("{{ cipher[0].id }} seal of 1 KiB, one fixed key against random keys", measurement)
-    measurement.shows_no_leak?.should be_true
+    measurement.shows_no_leak?.should be_true, measurement.replay.message
   end
 {% end %}
 
@@ -289,10 +288,10 @@ if RequestedSpecTag.includes?("constant_time")
       measurement, generator = CipherTimingCheck.new_measurement(34_u64)
       list_of_keys = Bytes.new(CipherTimingCheck::BATCH_SIZE * CipherTimingCheck::AES_KEY_BYTESIZE)
       random_source = Bytes.new(list_of_keys.size)
-      fixed_key = Random::Secure.random_bytes(CipherTimingCheck::AES_KEY_BYTESIZE)
+      fixed_key = measurement.replay.draw("fixed key", CipherTimingCheck::AES_KEY_BYTESIZE, generator)
       cipher = Beryl::Crypto::Compatibility::AESCBC.new(fixed_key)
       list_of_initialization_vectors = Bytes.new(CipherTimingCheck::BATCH_SIZE * 16)
-      message = Random::Secure.random_bytes(CipherTimingCheck::LONG_MESSAGE_BYTESIZE)
+      message = measurement.replay.draw("message", CipherTimingCheck::LONG_MESSAGE_BYTESIZE, generator)
       ciphertext = Bytes.new(cipher.padded_bytesize(CipherTimingCheck::LONG_MESSAGE_BYTESIZE))
       padded_plaintext = Bytes.new(ciphertext.size)
 
@@ -311,17 +310,17 @@ if RequestedSpecTag.includes?("constant_time")
       end
 
       HmacTimingCheck.report("AES-256-CBC encrypt and decrypt of 1 KiB, one fixed key against random keys", measurement)
-      measurement.shows_no_leak?.should be_true
+      measurement.shows_no_leak?.should be_true, measurement.replay.message
     end
 
     it "AES-256-CTR encrypts 1 KiB in the same time under one fixed key and under random keys" do
       measurement, generator = CipherTimingCheck.new_measurement(39_u64)
       list_of_keys = Bytes.new(CipherTimingCheck::BATCH_SIZE * CipherTimingCheck::AES_KEY_BYTESIZE)
       random_source = Bytes.new(list_of_keys.size)
-      fixed_key = Random::Secure.random_bytes(CipherTimingCheck::AES_KEY_BYTESIZE)
+      fixed_key = measurement.replay.draw("fixed key", CipherTimingCheck::AES_KEY_BYTESIZE, generator)
       cipher = Beryl::Crypto::Compatibility::AESCTR.new(fixed_key)
       list_of_initial_counter_blocks = Bytes.new(CipherTimingCheck::BATCH_SIZE * 16)
-      message = Random::Secure.random_bytes(CipherTimingCheck::LONG_MESSAGE_BYTESIZE)
+      message = measurement.replay.draw("message", CipherTimingCheck::LONG_MESSAGE_BYTESIZE, generator)
       ciphertext = Bytes.new(CipherTimingCheck::LONG_MESSAGE_BYTESIZE)
 
       fill_batch = ->(list_of_classes : Array(Bool)) do
@@ -338,7 +337,7 @@ if RequestedSpecTag.includes?("constant_time")
       end
 
       HmacTimingCheck.report("AES-256-CTR encrypt of 1 KiB, one fixed key against random keys", measurement)
-      measurement.shows_no_leak?.should be_true
+      measurement.shows_no_leak?.should be_true, measurement.replay.message
     end
 
     it "the CBC padding check takes the same time for well-formed padding and for random bytes" do
@@ -358,7 +357,7 @@ if RequestedSpecTag.includes?("constant_time")
 
       padding_bytesize_sum.should be > 0_u32
       HmacTimingCheck.report("CBC padding check, a block of padding against random bytes", measurement)
-      measurement.shows_no_leak?.should be_true
+      measurement.shows_no_leak?.should be_true, measurement.replay.message
     end
 
     # The ChaCha20 layout above (a nonce per slot) must still show a key
@@ -366,11 +365,10 @@ if RequestedSpecTag.includes?("constant_time")
     # nonzero key byte runs to the end only for the all-zero key. The count
     # of all-zero keys only keeps the scan from being optimized away.
     it "the harness reports ChaCha20 followed by a key scan that stops at the first nonzero byte" do
-      generator = Random::PCG32.new(Random::Secure.rand(UInt64), 42_u64)
-      measurement = TimingLeakMeasurement.new(Math.min(HmacTimingCheck.measurements_per_class, 500_000), generator)
+      measurement, generator = TimingLeakMeasurement.for_stream(Math.min(HmacTimingCheck.measurements_per_class, 500_000), 42_u64)
       list_of_keys = Bytes.new(CipherTimingCheck::BATCH_SIZE * CipherTimingCheck::CHACHA20_KEY_BYTESIZE)
       list_of_nonces = Bytes.new(CipherTimingCheck::BATCH_SIZE * CipherTimingCheck::CHACHA20_NONCE_BYTESIZE)
-      message = Random::Secure.random_bytes(CipherTimingCheck::MESSAGE_BYTESIZE)
+      message = measurement.replay.draw("message", CipherTimingCheck::MESSAGE_BYTESIZE, generator)
       output = Bytes.new(CipherTimingCheck::MESSAGE_BYTESIZE)
       all_zero_key_count = 0
 
@@ -393,9 +391,8 @@ if RequestedSpecTag.includes?("constant_time")
     end
 
     it "the harness reports a comparison that stops at the first wrong byte" do
-      generator = Random::PCG32.new(Random::Secure.rand(UInt64), 41_u64)
-      measurement = TimingLeakMeasurement.new(Math.min(HmacTimingCheck.measurements_per_class, 500_000), generator)
-      sealed = Random::Secure.random_bytes(80)
+      measurement, generator = TimingLeakMeasurement.for_stream(Math.min(HmacTimingCheck.measurements_per_class, 500_000), 41_u64)
+      sealed = measurement.replay.draw("sealed", 80, generator)
       list_of_forgeries = Bytes.new(CipherTimingCheck::BATCH_SIZE * sealed.size)
       mismatch_count = 0
 
