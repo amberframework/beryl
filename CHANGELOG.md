@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Compile time: the ARMv8 and x86-64 assembly macros collect their text as
+  an array of pieces and join it once, where they added each piece to a
+  growing string (which copied the whole string on every addition).
+  Type inference of a program that uses Beryl's hashes and ciphers
+  allocates a third to two thirds less: 1,021 MB to 369 MB for a probe of
+  every hash and cipher built for arm64, 993 MB to 401 MB for x86-64, and
+  1,836 MB to 1,202 MB for a reference web application on arm64. The
+  assembly is byte for byte what it was: a new spec
+  (`spec/beryl/crypto/assembly_templates_spec.cr`) builds every expansion
+  for both processors and compares it with the recorded text.
 - Hashes: SHA3-224 and SHA3-384 (FIPS 202, `V1::SHA3_224` and
   `V1::SHA3_384`) and SHA-512/224 (FIPS 180-4 §6.6, `V1::SHA512_224`),
   each a `::Digest`. They pass the NIST CAVP short-message, long-message
