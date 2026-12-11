@@ -698,9 +698,16 @@ Dir.mktmpdir("beryl-interop") do |work|
       ensure
         stop_server(pid)
         # A helper that left the process group (one that called setsid)
-        # would outlive the kill; any process still naming the profile
-        # fails the cell and is killed before the profile is removed.
-        survivors, = Open3.capture2("pgrep", "-f", "--", "--user-data-dir=#{profile}")
+        # would outlive the kill; poll for up to 2 s after SIGKILL before
+        # counting any process still naming the profile as a survivor.
+        deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 2.0
+        survivors = ""
+        loop do
+          survivors, = Open3.capture2("pgrep", "-f", "--", "--user-data-dir=#{profile}")
+          break if survivors.strip.empty?
+          break if Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
+          sleep 0.05
+        end
         unless survivors.strip.empty?
           system("pkill", "-KILL", "-f", "--", "--user-data-dir=#{profile}")
           output = "#{output}Chrome processes outlived the cell: #{survivors.split.join(", ")}\n"

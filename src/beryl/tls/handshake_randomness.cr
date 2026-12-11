@@ -49,6 +49,7 @@ module Beryl::TLS
     record Response, server_key_exchange : Bytes, shared_secret : Bytes
 
     getter group : NamedGroup
+    getter? is_wiped : Bool = false
 
     def initialize(@group : NamedGroup)
     end
@@ -94,9 +95,13 @@ module Beryl::TLS
     abstract def shared_secret(peer_key_exchange : Bytes) : Bytes
 
     # Overwrites the private keys with zeros. Calling it again does
-    # nothing more; the exchange then holds only values anyone can compute,
-    # so it is dropped after wiping.
+    # nothing more; `public_key_bytes` and `shared_secret` raise
+    # `Beryl::Crypto::KeyWiped` afterward.
     abstract def wipe : Nil
+
+    protected def refuse_if_wiped : Nil
+      raise Crypto::KeyWiped.new("this #{@group} key exchange was wiped") if @is_wiped
+    end
   end
 
   # X25519 (RFC 7748).
@@ -106,10 +111,12 @@ module Beryl::TLS
     end
 
     def public_key_bytes : Bytes
+      refuse_if_wiped
       @private_key.public_key.to_slice
     end
 
     def shared_secret(peer_key_exchange : Bytes) : Bytes
+      refuse_if_wiped
       unless peer_key_exchange.size == Crypto::V1::X25519::KEY_BYTESIZE
         raise Error.new("an X25519 share of #{peer_key_exchange.size} bytes", AlertDescription::IllegalParameter)
       end
@@ -118,6 +125,7 @@ module Beryl::TLS
     end
 
     def wipe : Nil
+      @is_wiped = true
       @private_key.wipe
     end
   end
@@ -144,10 +152,12 @@ module Beryl::TLS
     end
 
     def public_key_bytes : Bytes
+      refuse_if_wiped
       Parts.join(@decapsulation_key.encapsulation_key.to_slice, @x25519_key.public_key.to_slice)
     end
 
     def shared_secret(peer_key_exchange : Bytes) : Bytes
+      refuse_if_wiped
       unless peer_key_exchange.size == SERVER_KEY_EXCHANGE_BYTESIZE
         raise Error.new("an X25519MLKEM768 server share of #{peer_key_exchange.size} bytes", AlertDescription::IllegalParameter)
       end
@@ -158,6 +168,7 @@ module Beryl::TLS
     end
 
     def wipe : Nil
+      @is_wiped = true
       @decapsulation_key.wipe
       @x25519_key.wipe
     end
@@ -242,6 +253,7 @@ module Beryl::TLS
     end
 
     def public_key_bytes : Bytes
+      refuse_if_wiped
       @decapsulation_key.encapsulation_key.to_slice
     end
 
@@ -252,6 +264,7 @@ module Beryl::TLS
     # hold (implicit rejection), so the client cannot open the server's
     # first encrypted record and the handshake ends with `bad_record_mac`.
     def shared_secret(peer_key_exchange : Bytes) : Bytes
+      refuse_if_wiped
       unless peer_key_exchange.size == SERVER_KEY_EXCHANGE_BYTESIZE
         raise Error.new("an MLKEM1024 server share of #{peer_key_exchange.size} bytes", AlertDescription::IllegalParameter)
       end
@@ -259,6 +272,7 @@ module Beryl::TLS
     end
 
     def wipe : Nil
+      @is_wiped = true
       @decapsulation_key.wipe
     end
 
@@ -286,10 +300,12 @@ module Beryl::TLS
     end
 
     def public_key_bytes : Bytes
+      refuse_if_wiped
       @private_key.public_key.to_uncompressed
     end
 
     def shared_secret(peer_key_exchange : Bytes) : Bytes
+      refuse_if_wiped
       unless peer_key_exchange.size == 65 && peer_key_exchange[0] == 4
         raise Error.new("a secp256r1 share that is not an uncompressed point", AlertDescription::IllegalParameter)
       end
@@ -302,6 +318,7 @@ module Beryl::TLS
     end
 
     def wipe : Nil
+      @is_wiped = true
       @private_key.wipe
     end
   end

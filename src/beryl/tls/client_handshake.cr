@@ -51,6 +51,8 @@ module Beryl::TLS
       @record_layer.write_handshake(offer.message, legacy_record_version: ProtocolVersion::TLS_1_0)
       @record_layer.flush
       complete(offer)
+    ensure
+      @secrets.wipe
     end
 
     # :nodoc:
@@ -433,7 +435,7 @@ module Beryl::TLS
       list_of_suites.unshift(grease[0]) if grease
 
       list_of_key_exchanges = @context.list_of_key_share_groups.select { |group| @context.list_of_groups.includes?(group) }
-        .map { |group| KeyExchange.generate(group, @randomness) }
+        .map { |group| @secrets.held(KeyExchange.generate(group, @randomness)) }
       list_of_extensions = [] of Messages::Extension
       list_of_extensions << Messages::Extension.new(grease[1], Bytes.empty) if grease
       if (hostname = @hostname) && Certificates::ServiceIdentity.parse_ip_address(hostname).nil?
@@ -467,6 +469,7 @@ module Beryl::TLS
       list_of_extensions << Messages::Extension.new(grease[4], Bytes[0]) if grease
 
       session_ticket = take_session_ticket
+      session_ticket.try { |ticket| @secrets.held(ticket.resumption_pre_shared_key) }
       client_hello = Messages::ClientHello.new(random, session_id, list_of_suites, list_of_extensions)
       offer = Offer.new(client_hello, Bytes.empty, list_of_key_exchanges, session_ticket)
       offer.message = encode_with_binder(client_hello, session_ticket)

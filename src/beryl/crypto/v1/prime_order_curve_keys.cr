@@ -95,6 +95,7 @@ module Beryl::Crypto::V1
       class PrivateKey
         @scalar : Bytes
         getter public_key : PublicKey
+        getter? is_wiped : Bool = false
 
         # Returns a new key drawn from `Random::Secure` by rejection sampling
         # (FIPS 186-5 Appendix A.2.2).
@@ -140,6 +141,7 @@ module Beryl::Crypto::V1
         # *hash_function*, is *digest*; the RFC 6979 nonce uses HMAC with
         # the same hash.
         def sign_digest(digest : Bytes, hash_function : D.class, *, format : SignatureFormat = SignatureFormat::DER) : Bytes forall D
+          refuse_if_wiped
           DataIndependentTiming.run do
             digest_integer = {{ arithmetic }}.limbs_to_big_endian({{ arithmetic }}.reduce_once_modulo_order({{ arithmetic }}.digest_to_integer(digest)))
             nonce = DeterministicSignatureNonce(D).generate(@scalar, digest_integer, {{ arithmetic }}::GROUP_ORDER)
@@ -154,6 +156,7 @@ module Beryl::Crypto::V1
         # Signs with a given nonce, for the published vectors that fix k.
         # Raises when r or s comes out zero (probability about 2^-256).
         def sign_with_nonce(digest : Bytes, nonce : Bytes, *, format : SignatureFormat = SignatureFormat::DER) : Bytes
+          refuse_if_wiped
           DataIndependentTiming.run do
             scalar_field = {{ arithmetic }}::ScalarField
             r_limbs = {{ arithmetic }}.x_coordinate_modulo_order({{ arithmetic }}.multiply_generator(nonce))
@@ -189,6 +192,7 @@ module Beryl::Crypto::V1
         # was decoded, and the group has prime order, so the result is never
         # the point at infinity.
         def shared_secret(peer : PublicKey) : Bytes
+          refuse_if_wiped
           DataIndependentTiming.run do
             # A decoded peer key has Z = 1 (public), which allows mixed
             # additions in the table of its multiples.
@@ -209,10 +213,15 @@ module Beryl::Crypto::V1
         end
 
         # Overwrites the scalar with zeros, through a call the optimizer
-        # keeps. The key then holds a zero scalar anyone can compute,
-        # so callers drop it after wiping it.
+        # keeps. A wiped key cannot be used afterward: signing and
+        # `shared_secret` raise `KeyWiped`, and `to_slice` returns zeros.
         def wipe : Nil
+          @is_wiped = true
           SecretWiping.wipe(@scalar)
+        end
+
+        private def refuse_if_wiped : Nil
+          raise KeyWiped.new("this {{ curve_name.id }} private key was wiped") if @is_wiped
         end
 
         def finalize
