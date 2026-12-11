@@ -5,8 +5,9 @@ require "../../spec_helper"
 # `x86_64_*_instructions.cr`) assemble their text at compile time. This spec
 # builds `spec/probes/assembly_templates.cr`, which reaches every expansion
 # of those macros, for each processor, and compares the assembly text in the
-# LLVM IR with the text recorded below: the sha256 of every distinct inline
-# assembly string and its constraints, sorted, one per line.
+# LLVM IR of Beryl's functions with the text recorded below: the sha256 of
+# every distinct inline assembly string and its constraints, sorted, one per
+# line.
 #
 # A change that rewrites how a macro builds its text must keep these values.
 # A change to the assembly itself records the new value printed on failure,
@@ -18,8 +19,8 @@ module AssemblyTemplates
   # Recorded from main at 6870c38, before the templates were built from
   # arrays of pieces.
   RECORDED_ASSEMBLY_BY_TARGET = {
-    "aarch64-apple-darwin"     => {44, "30e58ed01bf393731d20de4d73018ffb0d820f36b4ac48b08f2b83c5dab0d444"},
-    "x86_64-unknown-linux-gnu" => {72, "45dabcbef00533b54821f4c6cf1c255ca48bf0ca63d4d262094196b2174cbc67"},
+    "aarch64-apple-darwin"     => {43, "e8199b945b67d71c49ba55da83188ce1070b5cad1cb5c8a4cb057c57590b486c"},
+    "x86_64-unknown-linux-gnu" => {71, "b5a11724eb0c5ef5dafafe2ae4dad5cd020cb09f50150ef495d2690321e17b3f"},
   }
 
   # LLVM prints inline assembly as `asm [sideeffect ...] "TEXT", "CONSTRAINTS"`.
@@ -30,8 +31,9 @@ module AssemblyTemplates
     ENV["CRYSTAL"]? || Process.find_executable("crystal-alpha") || "crystal"
   end
 
-  # Builds the probe for *target* and returns its distinct inline assembly,
-  # sorted.
+  # Builds the probe for *target* and returns the distinct inline assembly
+  # of Beryl's own functions, sorted. The standard library's assembly (fiber
+  # switching and the like) is left out: it changes between Crystal releases.
   def self.list_of_assembly_for(target : String) : Array(String)
     directory = Path[Dir.tempdir, "beryl-assembly-templates-#{Random::Secure.hex(6)}"]
     Dir.mkdir_p(directory)
@@ -42,8 +44,15 @@ module AssemblyTemplates
         output: output, error: output)
       raise "#{compiler} could not build #{PROBE} for #{target}:\n#{output}" unless status.success?
 
-      intermediate_representation = File.read(directory / "probe.ll")
-      intermediate_representation.scan(INLINE_ASSEMBLY).map { |match| "#{match[1]}\t#{match[2]}" }.uniq!.sort!
+      list_of_assembly = [] of String
+      is_in_beryl = false
+      File.each_line(directory / "probe.ll") do |line|
+        is_in_beryl = line.includes?("Beryl::") if line.starts_with?("define ")
+        next unless is_in_beryl
+
+        line.scan(INLINE_ASSEMBLY) { |match| list_of_assembly << "#{match[1]}\t#{match[2]}" }
+      end
+      list_of_assembly.uniq!.sort!
     ensure
       FileUtils.rm_rf(directory)
     end
