@@ -11,28 +11,48 @@ private def seal_portable_chacha20_poly1305(key : Bytes, nonce : Bytes, associat
   sealed
 end
 
-describe "ChaCha20 vector dispatch and portable fallback (#54)" do
-  it "requires both SSSE3 (bit 9) and SSE4.1 (bit 19) in x86-64 CPUID leaf 1 ECX" do
-    ssse3_bit = 1_u32 << 9
-    sse4_1_bit = 1_u32 << 19
-    both_bits = ssse3_bit | sse4_1_bit
+describe Beryl::Crypto::ProcessorFeatures do
+  describe ".has_x86_64_vector_instructions?" do
+    it "returns true for a typical x86-64 CPUID leaf 1 ECX carrying SSSE3 and SSE4.1" do
+      typical_ecx = (1_u32 << 9) | (1_u32 << 19) | (1_u32 << 25)
+      Beryl::Crypto::ProcessorFeatures.has_x86_64_vector_instructions?(typical_ecx).should be_true
+    end
 
-    Beryl::Crypto::ProcessorFeatures.has_x86_64_vector_instructions?(both_bits).should be_true
-    Beryl::Crypto::ProcessorFeatures.has_x86_64_vector_instructions?(0xffff_ffff_u32).should be_true
+    context "at the boundary: SSSE3 (bit 9) and SSE4.1 (bit 19) both set" do
+      it "returns true for the exact required bits and for all bits set" do
+        ssse3_bit = 1_u32 << 9
+        sse4_1_bit = 1_u32 << 19
+        both_bits = ssse3_bit | sse4_1_bit
 
-    Beryl::Crypto::ProcessorFeatures.has_x86_64_vector_instructions?(0_u32).should be_false
-    Beryl::Crypto::ProcessorFeatures.has_x86_64_vector_instructions?(ssse3_bit).should be_false
-    Beryl::Crypto::ProcessorFeatures.has_x86_64_vector_instructions?(sse4_1_bit).should be_false
-    Beryl::Crypto::ProcessorFeatures.has_x86_64_vector_instructions?(0xffff_ffff_u32 ^ ssse3_bit).should be_false
-    Beryl::Crypto::ProcessorFeatures.has_x86_64_vector_instructions?(0xffff_ffff_u32 ^ sse4_1_bit).should be_false
+        Beryl::Crypto::ProcessorFeatures.has_x86_64_vector_instructions?(both_bits).should be_true
+        Beryl::Crypto::ProcessorFeatures.has_x86_64_vector_instructions?(0xffff_ffff_u32).should be_true
+      end
+    end
 
-    adjacent_bits = (1_u32 << 8) | (1_u32 << 10) | (1_u32 << 18) | (1_u32 << 20)
-    Beryl::Crypto::ProcessorFeatures.has_x86_64_vector_instructions?(adjacent_bits).should be_false
+    context "just past the boundary: missing SSSE3, missing SSE4.1, or only adjacent bits" do
+      it "returns false when either required bit is missing" do
+        ssse3_bit = 1_u32 << 9
+        sse4_1_bit = 1_u32 << 19
 
-    {% if flag?(:beryl_portable_ciphers) %}
-      Beryl::Crypto::ProcessorFeatures::HAS_VECTOR_INSTRUCTIONS.should be_false
-    {% end %}
+        Beryl::Crypto::ProcessorFeatures.has_x86_64_vector_instructions?(0_u32).should be_false
+        Beryl::Crypto::ProcessorFeatures.has_x86_64_vector_instructions?(ssse3_bit).should be_false
+        Beryl::Crypto::ProcessorFeatures.has_x86_64_vector_instructions?(sse4_1_bit).should be_false
+        Beryl::Crypto::ProcessorFeatures.has_x86_64_vector_instructions?(0xffff_ffff_u32 ^ ssse3_bit).should be_false
+        Beryl::Crypto::ProcessorFeatures.has_x86_64_vector_instructions?(0xffff_ffff_u32 ^ sse4_1_bit).should be_false
+
+        adjacent_bits = (1_u32 << 8) | (1_u32 << 10) | (1_u32 << 18) | (1_u32 << 20)
+        Beryl::Crypto::ProcessorFeatures.has_x86_64_vector_instructions?(adjacent_bits).should be_false
+      end
+    end
   end
+end
+
+describe "ChaCha20 vector dispatch and portable fallback (#54)" do
+  {% if flag?(:beryl_portable_ciphers) %}
+    it "disables HAS_VECTOR_INSTRUCTIONS under -Dberyl_portable_ciphers" do
+      Beryl::Crypto::ProcessorFeatures::HAS_VECTOR_INSTRUCTIONS.should be_false
+    end
+  {% end %}
 
   it "matches the portable ChaCha20 and ChaCha20-Poly1305 paths to the vector path on every RFC 8439 vector" do
     rfc_text = VectorFile.read("rfc/rfc8439.txt")
