@@ -70,8 +70,8 @@ jobs:
   # runs, and four times the measurements doubles its |t|; a disturbance
   # that belongs to the first host does not follow the replay. When this
   # runner cannot select the first runner's code (it lacks a feature the
-  # first had, or the AMD split 512-bit path differs), the replay is refused
-  # and the job fails: rerun the workflow. The threshold stays 4.5.
+  # first had), the replay is refused and the job fails: rerun the
+  # workflow. The threshold stays 4.5.
   constant-time:
     name: Constant-time checks
     needs: constant-time-first-runner
@@ -110,13 +110,15 @@ jobs:
           this_runner="$(./processor_dispatch)"
           echo "first runner: $FIRST_RUNNER_DISPATCH"
           echo "this runner:  $this_runner"
-          flags="$(ruby scripts/constant_time_replay_flags.rb "$FIRST_RUNNER_DISPATCH" "$this_runner")"
+          flags="$(ruby scripts/constant_time_replay_flags.rb flags "$FIRST_RUNNER_DISPATCH" "$this_runner")"
           # Word splitting on $flags is meant: it holds zero or more -D flags.
           # shellcheck disable=SC2086
           crystal build $flags spec/probes/processor_dispatch.cr -o processor_dispatch_replay
-          replay_dispatch="$(./processor_dispatch_replay)"
-          if [ "$replay_dispatch" != "$FIRST_RUNNER_DISPATCH" ]; then
-            echo "::error::This runner cannot select the code the first runner ran (built with: ${flags:-no flags}): $replay_dispatch. Rerun the workflow for a replay on a matching runner."
+          # SPLITS_512_BIT_OPERATIONS selects code only in RSA's IFMA
+          # squaring, which this binary does not run (RSA has its own job;
+          # spec/processor_dispatch_spec.cr holds that in place).
+          if ! ruby scripts/constant_time_replay_flags.rb matches "$FIRST_RUNNER_DISPATCH" "$(./processor_dispatch_replay)" SPLITS_512_BIT_OPERATIONS; then
+            echo "::error::This runner cannot select the code the first runner ran (built with: ${flags:-no flags}). Rerun the workflow for a replay on a matching runner."
             exit 1
           fi
           echo "replaying with: ${flags:-no flags}"
