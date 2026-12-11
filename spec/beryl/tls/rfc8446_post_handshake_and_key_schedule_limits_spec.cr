@@ -492,23 +492,42 @@ describe "Beryl::TLS RFC 8446 post-handshake, ticket, session cache, key schedul
     end
   end
 
-  describe "KeySchedule.expand_label length limits (RFC 8446 §7.1, #130)" do
-    it "accepts 1-byte and 249-byte labels and 0/255-byte contexts, and refuses 250-byte label and 256-byte context (ArgumentError)" do
-      secret = Bytes.new(32, 0x11_u8)
-
-      TLS::KeySchedule.expand_label(TLS::HashAlgorithm::SHA256, secret, "a", Bytes.empty, 32).size.should eq(32)
-      TLS::KeySchedule.expand_label(TLS::HashAlgorithm::SHA256, secret, "a" * 249, Bytes.new(255, 0x22_u8), 32).size.should eq(32)
-
-      # 0-byte label derives with the 6-byte "tls13 " label prefix.
-      expected_empty_info = Bytes[0, 32, 6] + "tls13 ".to_slice + Bytes[0]
-      TLS::KeySchedule.expand_label(TLS::HashAlgorithm::SHA256, secret, "", Bytes.empty, 32)
-        .should eq(TLS::HashAlgorithm::SHA256.expand(secret, info: expected_empty_info, bytesize: 32))
-
-      expect_raises(ArgumentError, /\Aa label of 250 bytes\z/) do
-        TLS::KeySchedule.expand_label(TLS::HashAlgorithm::SHA256, secret, "a" * 250, Bytes.empty, 32)
+  describe Beryl::TLS::KeySchedule do
+    describe ".expand_label" do
+      it "derives key material for a typical TLS 1.3 label and context (RFC 8446 §7.1, #130)" do
+        secret = Bytes.new(32, 0x11_u8)
+        derived = TLS::KeySchedule.expand_label(TLS::HashAlgorithm::SHA256, secret, "derived", Bytes.new(32, 0x33_u8), 32)
+        derived.size.should eq(32)
       end
-      expect_raises(ArgumentError, /\Aa context of 256 bytes\z/) do
-        TLS::KeySchedule.expand_label(TLS::HashAlgorithm::SHA256, secret, "a", Bytes.new(256, 0x22_u8), 32)
+
+      context "at the boundary: 1-byte and 249-byte labels and 0-byte and 255-byte contexts" do
+        it "accepts 1-byte and 249-byte labels and 0/255-byte contexts (RFC 8446 §7.1, #130)" do
+          secret = Bytes.new(32, 0x11_u8)
+          TLS::KeySchedule.expand_label(TLS::HashAlgorithm::SHA256, secret, "a", Bytes.empty, 32).size.should eq(32)
+          TLS::KeySchedule.expand_label(TLS::HashAlgorithm::SHA256, secret, "a" * 249, Bytes.new(255, 0x22_u8), 32).size.should eq(32)
+        end
+      end
+
+      context "just past the boundary: 0-byte and 250-byte labels, 256-byte context, and output lengths outside 0..65535" do
+        it "refuses 0-byte and 250-byte labels and 256-byte context with ArgumentError (RFC 8446 §7.1, #130)" do
+          secret = Bytes.new(32, 0x11_u8)
+
+          expect_raises(ArgumentError, /\Aa label of 0 bytes\z/) do
+            TLS::KeySchedule.expand_label(TLS::HashAlgorithm::SHA256, secret, "", Bytes.empty, 32)
+          end
+          expect_raises(ArgumentError, /\Aa label of 250 bytes\z/) do
+            TLS::KeySchedule.expand_label(TLS::HashAlgorithm::SHA256, secret, "a" * 250, Bytes.empty, 32)
+          end
+          expect_raises(ArgumentError, /\Aa context of 256 bytes\z/) do
+            TLS::KeySchedule.expand_label(TLS::HashAlgorithm::SHA256, secret, "a", Bytes.new(256, 0x22_u8), 32)
+          end
+          expect_raises(ArgumentError, /\Aan output length of -1 bytes\z/) do
+            TLS::KeySchedule.expand_label(TLS::HashAlgorithm::SHA256, secret, "a", Bytes.empty, -1)
+          end
+          expect_raises(ArgumentError, /\Aan output length of 65536 bytes\z/) do
+            TLS::KeySchedule.expand_label(TLS::HashAlgorithm::SHA256, secret, "a", Bytes.empty, 65_536)
+          end
+        end
       end
     end
   end
@@ -597,36 +616,51 @@ describe "Beryl::TLS RFC 8446 post-handshake, ticket, session cache, key schedul
     end
   end
 
-  describe "Limits#handshake_timeout bounds (#133)" do
-    it "completes inside a short 2 s deadline, raises HandshakeTimeout when expired, and refuses 0 or negative durations" do
-      server_context = TlsHarness.server_context
-      server_context.limits = TLS::Limits.new(handshake_timeout: 2.seconds)
-      client_context = TlsHarness.client_context
-      client_context.limits = TLS::Limits.new(handshake_timeout: 2.seconds)
+  describe Beryl::TLS::Limits do
+    describe ".new" do
+      it "completes a handshake inside a short 2 s deadline and raises HandshakeTimeout when expired (#133)" do
+        server_context = TlsHarness.server_context
+        server_context.limits = TLS::Limits.new(handshake_timeout: 2.seconds)
+        client_context = TlsHarness.client_context
+        client_context.limits = TLS::Limits.new(handshake_timeout: 2.seconds)
 
-      TlsHarness.connect(server_context, client_context) do |client_result, server_result|
-        client, server = expect_connected(client_result, server_result)
-        client.print "fast\n"
-        client.flush
-        server.gets.should eq("fast")
-      end
-
-      client_io, server_io = UNIXSocket.pair
-      timeout_context = TlsHarness.server_context
-      timeout_context.limits = TLS::Limits.new(handshake_timeout: 100.milliseconds)
-      begin
-        expect_raises(TLS::HandshakeTimeout, /\Athe handshake took longer than 00:00:00\.100000000\z/) do
-          TLS::Socket::Server.new(server_io, timeout_context, sync_close: true)
+        TlsHarness.connect(server_context, client_context) do |client_result, server_result|
+          client, server = expect_connected(client_result, server_result)
+          client.print "fast\n"
+          client.flush
+          server.gets.should eq("fast")
         end
-      ensure
-        client_io.close
+
+        client_io, server_io = UNIXSocket.pair
+        timeout_context = TlsHarness.server_context
+        timeout_context.limits = TLS::Limits.new(handshake_timeout: 100.milliseconds)
+        begin
+          expect_raises(TLS::HandshakeTimeout, /\Athe handshake took longer than 00:00:00\.100000000\z/) do
+            TLS::Socket::Server.new(server_io, timeout_context, sync_close: true)
+          end
+        ensure
+          client_io.close
+        end
       end
 
-      expect_raises(ArgumentError, /\Aa handshake timeout must be positive\z/) do
-        TLS::Limits.new(handshake_timeout: Time::Span.zero)
+      context "at the boundary: smallest positive handshake_timeout (1 nanosecond)" do
+        it "accepts 1 nanosecond as the smallest positive handshake_timeout (#133)" do
+          TLS::Limits.new(handshake_timeout: 1.nanosecond).handshake_timeout.should eq(1.nanosecond)
+        end
       end
-      expect_raises(ArgumentError, /\Aa handshake timeout must be positive\z/) do
-        TLS::Limits.new(handshake_timeout: -1.second)
+
+      context "just past the boundary: zero and negative handshake_timeout" do
+        it "refuses zero and negative handshake_timeout durations with ArgumentError (#133)" do
+          expect_raises(ArgumentError, /\Aa handshake timeout must be positive\z/) do
+            TLS::Limits.new(handshake_timeout: Time::Span.zero)
+          end
+          expect_raises(ArgumentError, /\Aa handshake timeout must be positive\z/) do
+            TLS::Limits.new(handshake_timeout: -1.nanosecond)
+          end
+          expect_raises(ArgumentError, /\Aa handshake timeout must be positive\z/) do
+            TLS::Limits.new(handshake_timeout: -1.second)
+          end
+        end
       end
     end
   end
