@@ -17,7 +17,9 @@
 # code with no data-dependent path (docs/crypto/public-key.md, "Timing on
 # x86-64"). So CI decides a failed timing check on a fresh runner: the
 # "Constant-time checks" job replays each failed example there with the
-# same seed, keys and inputs, and fails when any of them fails again.
+# same seed, keys and inputs, built to select the code the first runner ran
+# (scripts/constant_time_replay_flags.rb), at four times the measurements,
+# and fails when any of them fails again.
 #
 # Exits 1 when the run failed but no failed example can be read from the log
 # (a crash, a build error, a failure outside the examples), and when the log

@@ -161,6 +161,7 @@ jobs:
       seed: ${{ steps.timing.outputs.seed }}
       failed_locations: ${{ steps.timing.outputs.failed_locations }}
       failed_count: ${{ steps.timing.outputs.failed_count }}
+      dispatch: ${{ steps.dispatch.outputs.dispatch }}
     steps:
       - name: State the processor the timing runs on
         run: |
@@ -217,6 +218,13 @@ jobs:
       # Built first, then run pinned to one processor so the measurements are
       # not moved between cores. Each check is decided by two runs out of
       # three (spec/support/timing_leak_measurement.cr).
+      # Which code Beryl selects on this processor, so a replay elsewhere can
+      # select the same (spec/probes/processor_dispatch.cr).
+      - name: Record the code Beryl selects on this processor
+        id: dispatch
+        run: |
+          crystal build spec/probes/processor_dispatch.cr -o processor_dispatch
+          echo "dispatch=$(./processor_dispatch)" | tee -a "$GITHUB_OUTPUT"
       # A failed check is recorded here and replayed on a fresh runner by
       # the next job (scripts/constant_time_failures.rb says why).
       - name: "Timing: HMAC, the ciphers, the curve operations, ML-KEM and the ML-DSA signing arithmetic take the same time whatever the secret"
@@ -239,10 +247,14 @@ jobs:
 
   # The verdict, on a runner of its own. When the first runner's checks all
   # passed it passes at once. When some failed, it replays each failed
-  # example with the same seed, so the same keys and inputs, and fails when
-  # any fails again: a leak in the code shows on every host (the planted
-  # leaks reach |t| of 120 to 450 each time), while a host effect stays
-  # with the host. The threshold stays 4.5 on both runners.
+  # example with the same seed (the same keys and inputs), built to select
+  # the same code the first runner ran, at four times the measurements, and
+  # fails when any fails again. A leak in that code shows wherever the code
+  # runs, and four times the measurements doubles its |t|; a disturbance
+  # that belongs to the first host does not follow the replay. When this
+  # runner cannot select the first runner's code (it lacks a feature the
+  # first had, or the AMD split 512-bit path differs), the replay is refused
+  # and the job fails: rerun the workflow. The threshold stays 4.5.
   constant-time:
     name: Constant-time checks
     needs: constant-time-first-runner
@@ -277,7 +289,22 @@ jobs:
       - name: "Timing: replay each check that failed on the first runner, same seed, fresh runner"
         if: needs.constant-time-first-runner.outputs.failed_count != '0'
         run: |
-          crystal build --release spec/constant_time/hmac_timing_spec.cr spec/constant_time/cipher_timing_spec.cr spec/constant_time/public_key_timing_spec.cr spec/constant_time/kem_timing_spec.cr spec/constant_time/signature_timing_spec.cr -o constant_time_specs
+          crystal build spec/probes/processor_dispatch.cr -o processor_dispatch
+          this_runner="$(./processor_dispatch)"
+          echo "first runner: $FIRST_RUNNER_DISPATCH"
+          echo "this runner:  $this_runner"
+          flags="$(ruby scripts/constant_time_replay_flags.rb "$FIRST_RUNNER_DISPATCH" "$this_runner")"
+          # Word splitting on $flags is meant: it holds zero or more -D flags.
+          # shellcheck disable=SC2086
+          crystal build $flags spec/probes/processor_dispatch.cr -o processor_dispatch_replay
+          replay_dispatch="$(./processor_dispatch_replay)"
+          if [ "$replay_dispatch" != "$FIRST_RUNNER_DISPATCH" ]; then
+            echo "::error::This runner cannot select the code the first runner ran (built with: ${flags:-no flags}): $replay_dispatch. Rerun the workflow for a replay on a matching runner."
+            exit 1
+          fi
+          echo "replaying with: ${flags:-no flags}"
+          # shellcheck disable=SC2086
+          crystal build --release $flags spec/constant_time/hmac_timing_spec.cr spec/constant_time/cipher_timing_spec.cr spec/constant_time/public_key_timing_spec.cr spec/constant_time/kem_timing_spec.cr spec/constant_time/signature_timing_spec.cr -o constant_time_specs
           list_of_location_arguments=()
           for location in $FAILED_LOCATIONS; do
             list_of_location_arguments+=(--location "$location")
@@ -285,11 +312,13 @@ jobs:
           taskset -c 1 ./constant_time_specs --tag constant_time "${list_of_location_arguments[@]}"
         env:
           FAILED_LOCATIONS: ${{ needs.constant-time-first-runner.outputs.failed_locations }}
+          FIRST_RUNNER_DISPATCH: ${{ needs.constant-time-first-runner.outputs.dispatch }}
           BERYL_CONSTANT_TIME_SEED: ${{ needs.constant-time-first-runner.outputs.seed }}
-          BERYL_CONSTANT_TIME_MEASUREMENTS: "1000000"
-          BERYL_PUBLIC_KEY_CONSTANT_TIME_MEASUREMENTS: "100000"
-          BERYL_KEM_CONSTANT_TIME_MEASUREMENTS: "100000"
-          BERYL_SIGNATURE_CONSTANT_TIME_MEASUREMENTS: "20000"
+          # Four times the first runner's counts.
+          BERYL_CONSTANT_TIME_MEASUREMENTS: "4000000"
+          BERYL_PUBLIC_KEY_CONSTANT_TIME_MEASUREMENTS: "400000"
+          BERYL_KEM_CONSTANT_TIME_MEASUREMENTS: "400000"
+          BERYL_SIGNATURE_CONSTANT_TIME_MEASUREMENTS: "80000"
 
   aarch64:
     name: Linux on AArch64 (hash and cipher instructions found at run time)

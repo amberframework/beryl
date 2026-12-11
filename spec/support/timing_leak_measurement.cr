@@ -21,7 +21,8 @@
 # an occasional one (docs/crypto/public-key.md, "Timing on x86-64").
 # The bound itself is never raised. CI decides a check that fails on its
 # first runner by replaying it, with the same seed and inputs
-# (`TimingCheckReplay`), on a fresh runner (scripts/constant_time_failures.rb).
+# (`TimingCheckReplay`) and the same code, on a fresh runner
+# (scripts/constant_time_failures.rb).
 class TimingLeakMeasurement
   # dudect's bound: |t| under this shows no leak at this sample size.
   LEAK_THRESHOLD = 4.5

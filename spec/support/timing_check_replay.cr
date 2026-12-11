@@ -15,16 +15,28 @@ class TimingCheckReplay
   # Inputs up to this size are printed whole; longer ones by their SHA-256.
   PRINTED_INPUT_BYTESIZE = 64
 
+  # Raised when `BERYL_CONSTANT_TIME_SEED` does not hold a 64-bit seed.
+  class InvalidSeed < ArgumentError
+  end
+
   # The seed of this process: `BERYL_CONSTANT_TIME_SEED` (decimal or 0x hex)
   # when it is set, otherwise a fresh random one.
   SEED = seed_from_environment
 
   private def self.seed_from_environment : UInt64
     if seed_text = ENV["BERYL_CONSTANT_TIME_SEED"]?
-      seed_text.to_u64(prefix: true)
+      parse_seed(seed_text)
     else
       Random::Secure.rand(UInt64)
     end
+  end
+
+  # Reads a seed written as `seed_text` writes it (0x and 16 hex digits),
+  # or in decimal. Raises `InvalidSeed` for anything else, including a value
+  # of 2^64 or more.
+  def self.parse_seed(seed_text : String) : UInt64
+    seed_text.to_u64?(prefix: true) ||
+      raise InvalidSeed.new("BERYL_CONSTANT_TIME_SEED must be a 64-bit seed in decimal or 0x hex, not #{seed_text.inspect}")
   end
 
   # The generator of the check numbered *stream*.
@@ -32,9 +44,9 @@ class TimingCheckReplay
     Random::PCG32.new(SEED, stream)
   end
 
-  # The seed as the environment variable takes it.
-  def self.seed_text : String
-    "0x%016x" % SEED
+  # *seed* as the environment variable takes it.
+  def self.seed_text(seed : UInt64 = SEED) : String
+    "0x%016x" % seed
   end
 
   getter stream : UInt64

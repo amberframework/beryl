@@ -60,7 +60,7 @@ Two checks run in CI on this. The memory-checker probe (`spec/probes/secret_tain
 
 #### Timing on AMD EPYC 7763 (Zen 3)
 
-The response check fails on most AMD EPYC 7763 runners and on no other processor. The 2026-12-11 study measured it with CI's own timing binary on GitHub's runners (branch `investigation/zen3-timing-2026-12-11`, `spec/constant_time/zen3_study_spec.cr`; 20,000 measurements per class, each run of the dudect method counted on its own):
+The response check fails on most AMD EPYC 7763 runners and on no other processor. The 2026-12-11 study measured it with CI's own timing binary on GitHub's runners (commit 2b15b80718655e18eb8f477dec433c92eb882998, kept on the branch `investigation/zen3-timing-2026-12-11`; GitHub Actions runs 48722327967, 48724332984, 48726569348 and 48727653889, `spec/constant_time/zen3_study_spec.cr` there; 20,000 measurements per class, each run of the dudect method counted on its own):
 
 | ML-DSA-87, against random s₁ | 7763 runs at 4.5 or more | largest \|t\| | sign of t | other processors |
 |---|---|---|---|---|
@@ -73,7 +73,7 @@ The response check fails on most AMD EPYC 7763 runners and on no other processor
 | Whole response step, sparse s₁ (one coefficient in eight kept) | 0 of 10 | 2.93 | mixed | none of 190 |
 | Random s₁ against random s₁ | 0 of 10 | 3.31 | mixed | none of 190 |
 
-On Zen 3, the transform, the products and the reduction run slightly slower when every coefficient they read is zero (the whole step by about 8 ns in 49.5 µs, 0.02%, the median over 139 runs of the uncut means), in each part of the step, and whatever the buffers held before. The code has no branch, table index or division on these values (the memory checker and the static check above; `objdump` of the study binary found no division in any studied function). No ML-DSA key reaches that input: s₁ is drawn from [−η, η] and ŝ₁ = NTT(s₁) is dense, and every class shaped like a key (a fixed random s₁, a sparse one, random against random, and the exact arithmetic signing runs on ŝ₁) times the same as random keys on the same hosts. So the all-zero check stays as it is, a guard against a shortcut on zeros that would show on every processor, and CI decides it the way it decides any timing failure: on a fresh runner with the same seed (`scripts/constant_time_failures.rb`). It turns red only when both runners are 7763s.
+On Zen 3, the transform, the products and the reduction run slightly slower when every coefficient they read is zero (the whole step by about 8 ns in 49.5 µs, 0.02%, the median over 139 runs of the uncut means), in each part of the step, and whatever the buffers held before. The code has no branch, table index or division on these values (the memory checker and the static check above; `objdump` of the study binary found no division in any studied function). No ML-DSA key reaches that input: s₁ is drawn from [−η, η] and ŝ₁ = NTT(s₁) is dense, and every class shaped like a key (a fixed random s₁, a sparse one, random against random, and the exact arithmetic signing runs on ŝ₁) times the same as random keys on the same hosts. So the all-zero check stays as it is, a guard against a shortcut on zeros that would show on every processor, and CI decides it the way it decides any timing failure: on a fresh runner, with the same seed, the code the first runner selected and four times the measurements (`scripts/constant_time_failures.rb`). It turns red when the replay runner is a 7763 too.
 
 ## How it is tested
 

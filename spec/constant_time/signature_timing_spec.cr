@@ -120,8 +120,6 @@ module SignatureTimingCheck
   end
 end
 
-private alias SignatureRing = Beryl::Crypto::V1::ModuleLatticeDigitalSignature::PolynomialRing
-
 if RequestedSpecTag.includes?("constant_time")
   describe "ML-DSA-87 signing arithmetic timing", tags: "constant_time" do
     it "computes the response z = y + c · s₁ and its norm scan in the same time for an all-zero s₁ as for random ones" do
@@ -157,14 +155,14 @@ if RequestedSpecTag.includes?("constant_time")
       low_parts = Slice(Int32).new(count, 0)
 
       fill_batch = ->(list_of_classes : Array(Bool)) do
-        SignatureTimingCheck.fill(list_of_commitments, count, list_of_classes, generator, 0..SignatureRing::Q - 1)
+        SignatureTimingCheck.fill(list_of_commitments, count, list_of_classes, generator, 0..SignatureTimingCheck::Ring::Q - 1)
       end
       prepare = ->(slot : Int32) { nil }
       Beryl::Crypto::DataIndependentTiming.run do
         measurement.run(fill_batch, prepare) do |slot|
           commitment = SignatureTimingCheck.slot_of(list_of_commitments, slot, count)
           count.times do |index|
-            high, low = SignatureRing.decompose(SignatureRing.canonical(commitment[index]), parameters.low_order_range)
+            high, low = SignatureTimingCheck::Ring.decompose(SignatureTimingCheck::Ring.canonical(commitment[index]), parameters.low_order_range)
             high_parts[index] = high
             low_parts[index] = low
           end
@@ -191,7 +189,7 @@ if RequestedSpecTag.includes?("constant_time")
       Beryl::Crypto::DataIndependentTiming.run do
         measurement.run(fill_batch, prepare) do |slot|
           low_parts = SignatureTimingCheck.slot_of(list_of_low_parts, slot, count)
-          joined_verdicts |= SignatureRing.any_at_least?(low_parts.to_unsafe, count, parameters.low_order_range - parameters.beta).to_unsafe
+          joined_verdicts |= SignatureTimingCheck::Ring.any_at_least?(low_parts.to_unsafe, count, parameters.low_order_range - parameters.beta).to_unsafe
         end
       end
 
@@ -215,10 +213,10 @@ if RequestedSpecTag.includes?("constant_time")
       Beryl::Crypto::DataIndependentTiming.run do
         measurement.run(fill_batch, prepare) do |slot|
           secret = SignatureTimingCheck.slot_of(list_of_secrets, slot, n)
-          SignatureRing.pack(packed_secret, secret.to_unsafe, parameters.eta_bit_count, parameters.eta)
+          SignatureTimingCheck::Ring.pack(packed_secret, secret.to_unsafe, parameters.eta_bit_count, parameters.eta)
           # The same values, widened, stand in for a packed mask.
-          SignatureRing.pack(packed_mask, secret.to_unsafe, parameters.mask_bit_count + 1, parameters.mask_range)
-          SignatureRing.unpack_offset(mask.to_unsafe, packed_mask, parameters.mask_bit_count + 1, parameters.mask_range)
+          SignatureTimingCheck::Ring.pack(packed_mask, secret.to_unsafe, parameters.mask_bit_count + 1, parameters.mask_range)
+          SignatureTimingCheck::Ring.unpack_offset(mask.to_unsafe, packed_mask, parameters.mask_bit_count + 1, parameters.mask_range)
         end
       end
 
@@ -245,7 +243,7 @@ if RequestedSpecTag.includes?("constant_time")
       prepare = ->(slot : Int32) { nil }
       Beryl::Crypto::DataIndependentTiming.run do
         measurement.run(fill_batch, prepare) do |slot|
-          SignatureRing.sample_challenge_in_constant_time(challenge.to_unsafe, HmacTimingCheck.slot_of(list_of_hashes, slot, hash_size), parameters.challenge_weight)
+          SignatureTimingCheck::Ring.sample_challenge_in_constant_time(challenge.to_unsafe, HmacTimingCheck.slot_of(list_of_hashes, slot, hash_size), parameters.challenge_weight)
         end
       end
 
@@ -270,7 +268,7 @@ if RequestedSpecTag.includes?("constant_time")
       Beryl::Crypto::DataIndependentTiming.run do
         measurement.run(fill_batch, prepare) do |slot|
           inputs = SignatureTimingCheck.slot_of(list_of_inputs, slot, 3 * count)
-          weights &+= SignatureRing.make_hint(hint.to_unsafe, inputs.to_unsafe, inputs.to_unsafe + count, inputs.to_unsafe + 2 * count, count, low_order_range)
+          weights &+= SignatureTimingCheck::Ring.make_hint(hint.to_unsafe, inputs.to_unsafe, inputs.to_unsafe + count, inputs.to_unsafe + 2 * count, count, low_order_range)
         end
       end
 

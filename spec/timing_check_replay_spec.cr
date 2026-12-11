@@ -1,6 +1,34 @@
 require "./spec_helper"
 
 describe TimingCheckReplay do
+  describe ".parse_seed" do
+    it "reads back every seed .seed_text writes, at both edges and between" do
+      [0_u64, 1_u64, 0x0123456789abcdef_u64, UInt64::MAX - 1, UInt64::MAX, TimingCheckReplay::SEED].each do |seed|
+        TimingCheckReplay.parse_seed(TimingCheckReplay.seed_text(seed)).should eq(seed)
+      end
+    end
+
+    it "reads a seed written in decimal" do
+      TimingCheckReplay.parse_seed("18446744073709551615").should eq(UInt64::MAX)
+      TimingCheckReplay.parse_seed("0").should eq(0_u64)
+    end
+
+    it "refuses one past the largest seed, a negative seed, and text that is not a number" do
+      ["0x10000000000000000", "18446744073709551616", "-1", "0xg", "seed", ""].each do |seed_text|
+        expect_raises(TimingCheckReplay::InvalidSeed, "BERYL_CONSTANT_TIME_SEED must be a 64-bit seed in decimal or 0x hex, not #{seed_text.inspect}") do
+          TimingCheckReplay.parse_seed(seed_text)
+        end
+      end
+    end
+  end
+
+  describe ".seed_text" do
+    it "writes 0x and sixteen hex digits" do
+      TimingCheckReplay.seed_text(0_u64).should eq("0x0000000000000000")
+      TimingCheckReplay.seed_text(UInt64::MAX).should eq("0xffffffffffffffff")
+    end
+  end
+
   describe ".generator" do
     it "gives the same draws for the same seed and stream, and other draws for another stream" do
       first = Bytes.new(32)
