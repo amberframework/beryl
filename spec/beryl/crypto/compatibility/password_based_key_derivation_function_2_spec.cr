@@ -44,14 +44,29 @@ describe Beryl::Crypto::Compatibility::PasswordBasedKeyDerivationFunction2 do
         .should eq(PBKDF2SHA256.derive_key("password", salt: "salt", iteration_count: 5, bytesize: 32))
     end
 
+    it "returns Bytes.empty for 0 bytes and refuses -1 with DerivedKeySizeIsNegative (RFC 8018 section 5.2)" do
+      {PBKDF2SHA1, PBKDF2SHA256, PBKDF2SHA512}.each do |pbkdf2|
+        # Smallest valid: 0 bytes returns Bytes.empty (upper bound (2^32 - 1) * hLen is past Int32::MAX).
+        pbkdf2.derive_key("password", salt: "salt", iteration_count: 1, bytesize: 0).should eq(Bytes.empty)
+
+        # One step below: -1 raises DerivedKeySizeIsNegative with the exact message.
+        expect_raises(Beryl::Crypto::DerivedKeySizeIsNegative, /\APBKDF2 was asked for -1 bytes\z/) do
+          pbkdf2.derive_key("password", salt: "salt", iteration_count: 1, bytesize: -1)
+        end
+      end
+    end
+
     it "refuses fewer than one iteration with IterationCountTooSmall" do
-      expect_raises(Beryl::Crypto::IterationCountTooSmall, "at least one iteration, not 0") do
-        PBKDF2SHA256.derive_key("password", salt: "salt", iteration_count: 0, bytesize: 32)
+      {PBKDF2SHA1, PBKDF2SHA256, PBKDF2SHA512}.each do |pbkdf2|
+        pbkdf2.derive_key("password", salt: "salt", iteration_count: 1, bytesize: 1).size.should eq(1)
+        expect_raises(Beryl::Crypto::IterationCountTooSmall, /\APBKDF2 runs at least one iteration, not 0\z/) do
+          pbkdf2.derive_key("password", salt: "salt", iteration_count: 0, bytesize: 32)
+        end
       end
     end
 
     it "refuses a negative size" do
-      expect_raises(Beryl::Crypto::DerivedKeySizeIsNegative) do
+      expect_raises(Beryl::Crypto::DerivedKeySizeIsNegative, /\APBKDF2 was asked for -1 bytes\z/) do
         PBKDF2SHA256.derive_key("password", salt: "salt", iteration_count: 1, bytesize: -1)
       end
     end
