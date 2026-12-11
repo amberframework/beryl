@@ -120,6 +120,18 @@ describe "Beryl::TLS Server Name Indication limits (RFC 6066 §3)" do
       encoded_in_extension.size.should eq(65_535)
       ExtensionCodec.decode_server_name(encoded_in_extension).should eq(largest_in_extension)
 
+      # One step above the extension_data limit: a 65,531-byte host_name produces
+      # 65,536 bytes of extension_data, which overflows the per-extension 2-byte length
+      # in Messages.write_extensions.
+      too_large_for_extension = ExtensionCodec.encode_server_name("a" * 65_531)
+      too_large_for_extension.size.should eq(65_536)
+      expect_raises(ArgumentError, /\Aa vector of 65536 bytes in a two-byte length\z/) do
+        Messages.write_extensions(
+          Messages::MessageWriter.new,
+          [Messages::Extension.new(TLS::ExtensionType::ServerName.value, too_large_for_extension)]
+        )
+      end
+
       # Largest host_name that fits inside a 2-byte server_name_list vector
       # (1-byte name_type + 2-byte host_name length + 65,532 = 65,535).
       largest_in_list = "a" * 65_532
@@ -127,7 +139,8 @@ describe "Beryl::TLS Server Name Indication limits (RFC 6066 §3)" do
       encoded_in_list.size.should eq(65_537)
       ExtensionCodec.decode_server_name(encoded_in_list).should eq(largest_in_list)
 
-      # One step above: a 65,533-byte host_name overflows the 2-byte server_name_list length.
+      # One step above the server_name_list limit: a 65,533-byte host_name overflows
+      # the 2-byte server_name_list length in ExtensionCodec.encode_server_name.
       expect_raises(ArgumentError, /\Aa vector of 65536 bytes in a two-byte length\z/) do
         ExtensionCodec.encode_server_name("a" * 65_533)
       end
@@ -229,6 +242,8 @@ describe "Beryl::TLS Server Name Indication limits (RFC 6066 §3)" do
       begin
         raise client if client.is_a?(Exception)
         raise server if server.is_a?(Exception)
+        client.closed?.should be_false
+        server.should be_nil
       ensure
         client.close if client.is_a?(TLS::Socket::Client) && !client.closed?
       end
