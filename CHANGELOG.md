@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-## 0.2.11 (2026-12-10)
+## 0.2.11 (2026-12-11)
 
 New hashes and AES modes, and faster compiles. SHA3-224, SHA3-384 and
 SHA-512/224 join the hashes; AES-CTR is new, and AES-CBC takes whole
@@ -12,8 +12,26 @@ hashes and ciphers allocates a third to two thirds less. A certificate
 that carries a critical policyConstraints extension now fails
 verification. Update for the new algorithms or the faster builds, and
 check the certificate change if you verify chains that carry that
-extension.
+extension. Constant-time checks now draw every input from a logged seed,
+and CI replays a failed check on a fresh runner before it fails the build.
 
+- Constant-time checks: every timing check draws its key, fixed input and
+  random inputs from one seed (`BERYL_CONSTANT_TIME_SEED`, printed on each
+  report line) and prints the seed, stream, classes and inputs when it
+  fails, so any failure can be run again on the same inputs. Each report
+  line also gives each run's signed t and the two classes' mean times.
+  CI decides a failed timing check on a fresh runner: the job "Constant-time
+  checks" replays each failed example there with the same seed, built to
+  select the code the first runner ran (`spec/probes/processor_dispatch.cr`),
+  at four times the measurements, and fails when it fails again; it refuses
+  a replay on a runner that cannot select that code. The threshold stays
+  4.5. A new check times ML-DSA-87's
+  response step under one fixed random s₁. The study behind this (AMD EPYC
+  7763 runners: ML-DSA-87's response step under an all-zero s₁, P-256
+  signing under the nonce 1, the generator multiplication by 1) is in
+  docs/crypto/module-lattice-signatures.md and docs/crypto/public-key.md:
+  the ML-DSA difference needs an all-zero s₁, which no key has, and the
+  remaining differences follow the host, not the code. (#218)
 - Compile time: the ARMv8 and x86-64 assembly macros collect their text as
   an array of pieces and join it once, where they added each piece to a
   growing string (which copied the whole string on every addition).

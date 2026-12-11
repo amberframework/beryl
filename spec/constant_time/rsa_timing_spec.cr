@@ -29,8 +29,7 @@ module RsaTimingCheck
   end
 
   def self.new_measurement(stream : UInt64) : {TimingLeakMeasurement, Random::PCG32}
-    generator = Random::PCG32.new(Random::Secure.rand(UInt64), stream)
-    {TimingLeakMeasurement.new(measurements_per_class, generator), generator}
+    TimingLeakMeasurement.for_stream(measurements_per_class, stream)
   end
 
   # Returns random bytes of the modulus size whose first byte is zero, so
@@ -129,14 +128,14 @@ if RequestedSpecTag.includes?("constant_time") || RequestedSpecTag.includes?("rs
   describe "RSA timing", tags: ["constant_time", "rsa_constant_time"] do
     # 2,048 bits runs the 16-word register kernel; 3,072 and 4,096 run the
     # strip kernels of 24 and 32 words.
-    {% for bits in [2048, 3072, 4096] %}
+    {% for bits, stream in {2048 => 231, 3072 => 238, 4096 => 239} %}
       it "the private operation takes the same time for a fixed input and for random inputs ({{ bits }} bits)" do
         test_file = Wycheproof::TestFile(Wycheproof::RsaOaepTestGroup).from_json(
           VectorFile.read("wycheproof/rsa_oaep_{{ bits }}_sha256_mgf1sha256_test.json")
         )
         private_key = RsaKeyComponents.from_wycheproof(test_file.list_of_test_groups.first.private_key).private_key
         modulus_bytesize = private_key.modulus_bytesize
-        measurement, generator = RsaTimingCheck.new_measurement(31_u64)
+        measurement, generator = RsaTimingCheck.new_measurement({{ stream }}_u64)
         fixed_input = RsaTimingCheck.random_input_below_modulus(modulus_bytesize, generator)
         list_of_inputs = Bytes.new(RsaTimingCheck::BATCH_SIZE * modulus_bytesize)
         random_source = Bytes.new(list_of_inputs.size)
@@ -153,12 +152,12 @@ if RequestedSpecTag.includes?("constant_time") || RequestedSpecTag.includes?("rs
         end
   
         HmacTimingCheck.report("RSA-{{ bits }} private operation, fixed input against random inputs", measurement)
-        measurement.shows_no_leak?.should be_true
+        measurement.shows_no_leak?.should be_true, measurement.replay.message
       end
     {% end %}
 
     it "OAEP decoding takes the same time for well-formed encodings and for encodings broken at any place" do
-      generator = Random::PCG32.new(Random::Secure.rand(UInt64), 32_u64)
+      generator = TimingCheckReplay.claimed_generator(232_u64)
       label_digest = Beryl::Crypto::V1::SHA256.digest(Bytes.empty)
       well_formed = Array(Bytes).new(RsaTimingCheck::ENCODING_POOL_SIZE) { RsaTimingCheck.well_formed_encoding(label_digest, 256, generator) }
       malformed = Array(Bytes).new(RsaTimingCheck::ENCODING_POOL_SIZE) do |index|
@@ -168,12 +167,12 @@ if RequestedSpecTag.includes?("constant_time") || RequestedSpecTag.includes?("rs
       malformed.each { |encoding| Beryl::Crypto::V1::RSA::MessageEncoding.decode_oaep(Beryl::Crypto::V1::SHA256, encoding.dup, label_digest, 1_u64).should eq(0_u32) }
 
       measurement = RsaTimingCheck.check_oaep_decoding("RSA-2048 OAEP decoding, well-formed against malformed encodings",
-        33_u64, well_formed, malformed, label_digest)
-      measurement.shows_no_leak?.should be_true
+        233_u64, well_formed, malformed, label_digest)
+      measurement.shows_no_leak?.should be_true, measurement.replay.message
     end
 
     it "OAEP decoding takes the same time for an encoding broken at its first byte and one broken before its separator" do
-      generator = Random::PCG32.new(Random::Secure.rand(UInt64), 34_u64)
+      generator = TimingCheckReplay.claimed_generator(234_u64)
       label_digest = Beryl::Crypto::V1::SHA256.digest(Bytes.empty)
       broken_first = Array(Bytes).new(RsaTimingCheck::ENCODING_POOL_SIZE) { RsaTimingCheck.malformed_encoding(0, label_digest, 256, generator) }
       broken_late = Array(Bytes).new(RsaTimingCheck::ENCODING_POOL_SIZE) do |index|
@@ -181,18 +180,18 @@ if RequestedSpecTag.includes?("constant_time") || RequestedSpecTag.includes?("rs
       end
 
       measurement = RsaTimingCheck.check_oaep_decoding("RSA-2048 OAEP decoding, broken at the first byte against broken before the separator",
-        35_u64, broken_first, broken_late, label_digest)
-      measurement.shows_no_leak?.should be_true
+        235_u64, broken_first, broken_late, label_digest)
+      measurement.shows_no_leak?.should be_true, measurement.replay.message
     end
 
     it "the harness reports OAEP decoding that refuses a bad first byte at once" do
-      generator = Random::PCG32.new(Random::Secure.rand(UInt64), 36_u64)
+      generator = TimingCheckReplay.claimed_generator(236_u64)
       label_digest = Beryl::Crypto::V1::SHA256.digest(Bytes.empty)
       well_formed = Array(Bytes).new(RsaTimingCheck::ENCODING_POOL_SIZE) { RsaTimingCheck.well_formed_encoding(label_digest, 256, generator) }
       broken_first = Array(Bytes).new(RsaTimingCheck::ENCODING_POOL_SIZE) { RsaTimingCheck.malformed_encoding(0, label_digest, 256, generator) }
 
       measurement = RsaTimingCheck.check_oaep_decoding("planted leak (OAEP decoding with an early exit), well-formed against broken at the first byte",
-        37_u64, well_formed, broken_first, label_digest, is_leaky: true)
+        237_u64, well_formed, broken_first, label_digest, is_leaky: true)
       measurement.shows_no_leak?.should be_false
     end
   end

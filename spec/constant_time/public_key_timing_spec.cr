@@ -32,8 +32,7 @@ module PublicKeyTimingCheck
   end
 
   def self.new_measurement(stream : UInt64) : {TimingLeakMeasurement, Random::PCG32}
-    generator = Random::PCG32.new(Random::Secure.rand(UInt64), stream)
-    {TimingLeakMeasurement.new(measurements_per_class, generator), generator}
+    TimingLeakMeasurement.for_stream(measurements_per_class, stream)
   end
 
   # Fills *storage* with random bytes, then overwrites the slots of the
@@ -45,6 +44,17 @@ module PublicKeyTimingCheck
       next if is_second_class
       HmacTimingCheck.slot_of(storage, slot, slot_bytesize).fill(fixed_byte)
     end
+  end
+
+  # A P-256 private key drawn from *generator*, recorded under *name*.
+  def self.p256_private_key(name : String, measurement : TimingLeakMeasurement, generator : Random::PCG32) : P256::PrivateKey
+    scalar = Bytes.new(SCALAR_BYTESIZE)
+    loop do
+      generator.random_bytes(scalar)
+      break if P256::PrivateKey.in_range_bit(scalar) == 1
+    end
+    measurement.replay.note(name, scalar)
+    P256::PrivateKey.new(scalar)
   end
 
   # The big-endian P-256 scalar 1.
@@ -80,9 +90,9 @@ private alias SignatureNonce = Beryl::Crypto::V1::DeterministicSignatureNonce(Be
 if RequestedSpecTag.includes?("constant_time")
   describe "public-key timing", tags: "constant_time" do
     it "X25519 multiplies in the same time by an all-zero scalar and by random scalars" do
-      measurement, generator = PublicKeyTimingCheck.new_measurement(31_u64)
+      measurement, generator = PublicKeyTimingCheck.new_measurement(131_u64)
       list_of_scalars = Bytes.new(PublicKeyTimingCheck::BATCH_SIZE * PublicKeyTimingCheck::SCALAR_BYTESIZE)
-      peer_u = X25519::PrivateKey.generate.public_key.to_slice
+      peer_u = X25519::PrivateKey.new(measurement.replay.draw("peer private key", 32, generator)).public_key.to_slice
 
       fill_batch = ->(list_of_classes : Array(Bool)) do
         PublicKeyTimingCheck.fill_fixed_against_random(list_of_scalars, PublicKeyTimingCheck::SCALAR_BYTESIZE, list_of_classes, generator, 0_u8)
@@ -95,11 +105,11 @@ if RequestedSpecTag.includes?("constant_time")
       end
 
       HmacTimingCheck.report("X25519 scalar multiplication, all-zero scalar against random scalars", measurement)
-      measurement.shows_no_leak?.should be_true
+      measurement.shows_no_leak?.should be_true, measurement.replay.message
     end
 
     it "X25519 derives a public key in the same time from an all-zero scalar and from random scalars" do
-      measurement, generator = PublicKeyTimingCheck.new_measurement(38_u64)
+      measurement, generator = PublicKeyTimingCheck.new_measurement(138_u64)
       list_of_scalars = Bytes.new(PublicKeyTimingCheck::BATCH_SIZE * PublicKeyTimingCheck::SCALAR_BYTESIZE)
 
       fill_batch = ->(list_of_classes : Array(Bool)) do
@@ -113,11 +123,11 @@ if RequestedSpecTag.includes?("constant_time")
       end
 
       HmacTimingCheck.report("X25519 public key, all-zero scalar against random scalars", measurement)
-      measurement.shows_no_leak?.should be_true
+      measurement.shows_no_leak?.should be_true, measurement.replay.message
     end
 
     it "Ed25519 derives a key in the same time from an all-zero seed and from random seeds" do
-      measurement, generator = PublicKeyTimingCheck.new_measurement(32_u64)
+      measurement, generator = PublicKeyTimingCheck.new_measurement(132_u64)
       list_of_seeds = Bytes.new(PublicKeyTimingCheck::BATCH_SIZE * PublicKeyTimingCheck::SCALAR_BYTESIZE)
 
       fill_batch = ->(list_of_classes : Array(Bool)) do
@@ -131,14 +141,15 @@ if RequestedSpecTag.includes?("constant_time")
       end
 
       HmacTimingCheck.report("Ed25519 key derivation, all-zero seed against random seeds", measurement)
-      measurement.shows_no_leak?.should be_true
+      measurement.shows_no_leak?.should be_true, measurement.replay.message
     end
 
     it "Ed25519 signs in the same time under the all-zero seed and under random seeds" do
-      measurement, generator = PublicKeyTimingCheck.new_measurement(33_u64)
+      measurement, generator = PublicKeyTimingCheck.new_measurement(133_u64)
       list_of_seeds = Bytes.new(PublicKeyTimingCheck::BATCH_SIZE * PublicKeyTimingCheck::SCALAR_BYTESIZE)
-      list_of_keys = Array(Ed25519::SigningKey).new(PublicKeyTimingCheck::BATCH_SIZE) { Ed25519::SigningKey.generate }
-      message = Random::Secure.random_bytes(64)
+      # Placeholders until the first batch lays out each slot's key.
+      list_of_keys = Array(Ed25519::SigningKey).new(PublicKeyTimingCheck::BATCH_SIZE) { Ed25519::SigningKey.new(Bytes.new(32)) }
+      message = measurement.replay.draw("message", 64, generator)
 
       fill_batch = ->(list_of_classes : Array(Bool)) do
         PublicKeyTimingCheck.fill_fixed_against_random(list_of_seeds, PublicKeyTimingCheck::SCALAR_BYTESIZE, list_of_classes, generator, 0_u8)
@@ -154,11 +165,11 @@ if RequestedSpecTag.includes?("constant_time")
       end
 
       HmacTimingCheck.report("Ed25519 signing, all-zero seed against random seeds", measurement)
-      measurement.shows_no_leak?.should be_true
+      measurement.shows_no_leak?.should be_true, measurement.replay.message
     end
 
     it "P-256 multiplies the generator in the same time by 1 and by random scalars" do
-      measurement, generator = PublicKeyTimingCheck.new_measurement(34_u64)
+      measurement, generator = PublicKeyTimingCheck.new_measurement(134_u64)
       list_of_scalars = Bytes.new(PublicKeyTimingCheck::BATCH_SIZE * PublicKeyTimingCheck::SCALAR_BYTESIZE)
 
       fill_batch = ->(list_of_classes : Array(Bool)) do
@@ -172,13 +183,14 @@ if RequestedSpecTag.includes?("constant_time")
       end
 
       HmacTimingCheck.report("P-256 generator multiplication, scalar 1 against random scalars", measurement)
-      measurement.shows_no_leak?.should be_true
+      measurement.shows_no_leak?.should be_true, measurement.replay.message
     end
 
     it "P-256 agrees on a shared secret in the same time under the key 1 and under random keys" do
-      measurement, generator = PublicKeyTimingCheck.new_measurement(35_u64)
+      measurement, generator = PublicKeyTimingCheck.new_measurement(135_u64)
       list_of_scalars = Bytes.new(PublicKeyTimingCheck::BATCH_SIZE * PublicKeyTimingCheck::SCALAR_BYTESIZE)
-      peer_multiples = P256::Arithmetic.multiples_of(P256::PrivateKey.generate.public_key.point)
+      peer_key = PublicKeyTimingCheck.p256_private_key("peer private key", measurement, generator)
+      peer_multiples = P256::Arithmetic.multiples_of(peer_key.public_key.point)
 
       fill_batch = ->(list_of_classes : Array(Bool)) do
         PublicKeyTimingCheck.fill_p256_scalars(list_of_scalars, list_of_classes, generator)
@@ -191,14 +203,14 @@ if RequestedSpecTag.includes?("constant_time")
       end
 
       HmacTimingCheck.report("P-256 shared-secret multiplication, key 1 against random keys", measurement)
-      measurement.shows_no_leak?.should be_true
+      measurement.shows_no_leak?.should be_true, measurement.replay.message
     end
 
     it "P-256 signs in the same time with the nonce 1 and with random nonces" do
-      measurement, generator = PublicKeyTimingCheck.new_measurement(36_u64)
+      measurement, generator = PublicKeyTimingCheck.new_measurement(136_u64)
       list_of_nonces = Bytes.new(PublicKeyTimingCheck::BATCH_SIZE * PublicKeyTimingCheck::SCALAR_BYTESIZE)
-      private_key = P256::PrivateKey.generate
-      digest = Random::Secure.random_bytes(32)
+      private_key = PublicKeyTimingCheck.p256_private_key("private key", measurement, generator)
+      digest = measurement.replay.draw("digest", 32, generator)
 
       fill_batch = ->(list_of_classes : Array(Bool)) do
         PublicKeyTimingCheck.fill_p256_scalars(list_of_nonces, list_of_classes, generator)
@@ -212,13 +224,13 @@ if RequestedSpecTag.includes?("constant_time")
       end
 
       HmacTimingCheck.report("P-256 signing, nonce 1 against random nonces", measurement)
-      measurement.shows_no_leak?.should be_true
+      measurement.shows_no_leak?.should be_true, measurement.replay.message
     end
 
     it "the RFC 6979 nonce takes the same time for the private key 1 and for random keys" do
-      measurement, generator = PublicKeyTimingCheck.new_measurement(37_u64)
+      measurement, generator = PublicKeyTimingCheck.new_measurement(137_u64)
       list_of_scalars = Bytes.new(PublicKeyTimingCheck::BATCH_SIZE * PublicKeyTimingCheck::SCALAR_BYTESIZE)
-      digest_integer = Random::Secure.random_bytes(32)
+      digest_integer = measurement.replay.draw("digest integer", 32, generator)
       digest_integer[0] &= 0x7f_u8
 
       fill_batch = ->(list_of_classes : Array(Bool)) do
@@ -233,7 +245,7 @@ if RequestedSpecTag.includes?("constant_time")
       end
 
       HmacTimingCheck.report("RFC 6979 nonce for P-256, key 1 against random keys", measurement)
-      measurement.shows_no_leak?.should be_true
+      measurement.shows_no_leak?.should be_true, measurement.replay.message
     end
   end
 end
