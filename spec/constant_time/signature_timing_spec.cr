@@ -11,7 +11,10 @@ require "./hmac_timing_spec"
 # time the arithmetic of one attempt, with the sizes of ML-DSA-87, on an
 # all-zero secret against random secrets:
 #   - the response: NTT(s₁), ĉ ∘ ŝ₁, the inverse transform, adding the mask
-#     y, reducing, and the scan for a coefficient at or past γ₁ − β;
+#     y, reducing, and the scan for a coefficient at or past γ₁ − β, also
+#     on one fixed random s₁ against random ones (on AMD EPYC 7763 the
+#     all-zero s₁ alone runs slower, an input no key has;
+#     docs/crypto/module-lattice-signatures.md, "Timing on AMD EPYC 7763");
 #   - the rounding: Decompose of every coefficient of w;
 #   - the scan of the low parts for one at or past γ₂ − β;
 #   - packing s₁ (the private key's encoding) and the mask's unpacking;

@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- Constant-time checks: every timing check draws its key, fixed input and
+  random inputs from one seed (`BERYL_CONSTANT_TIME_SEED`, printed on each
+  report line) and prints the seed, stream, classes and inputs when it
+  fails, so any failure can be run again on the same inputs. Each report
+  line also gives each run's signed t and the two classes' mean times.
+  CI decides a failed timing check on a fresh runner: the job "Constant-time
+  checks" replays each failed example there with the same seed and fails
+  when it fails again; the threshold stays 4.5. A new check times ML-DSA-87's
+  response step under one fixed random s₁. The study behind this (AMD EPYC
+  7763 runners: ML-DSA-87's response step under an all-zero s₁, P-256
+  signing under the nonce 1, the generator multiplication by 1) is in
+  docs/crypto/module-lattice-signatures.md and docs/crypto/public-key.md:
+  no timing difference on any input a key or a nonce can take.
 - Compile time: the ARMv8 and x86-64 assembly macros collect their text as
   an array of pieces and join it once, where they added each piece to a
   growing string (which copied the whole string on every addition).
