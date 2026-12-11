@@ -67,7 +67,7 @@ private class ScriptedClient
   property list_of_supported_groups : Array(UInt16) = [TLS::NamedGroup::X25519.value]
   property list_of_client_shares : Array(ExtensionCodec::KeyShareEntry)? = nil
   property second_client_hello_mutator : Proc(Messages::ClientHello, Nil)? = nil
-  getter saw_hello_retry_request : Bool = false
+  getter? saw_hello_retry_request : Bool = false
 
   @transcript = TLS::TranscriptHash.new
 
@@ -899,7 +899,7 @@ describe "Beryl::TLS RFC 8446 ClientHello, ServerHello, HelloRetryRequest, and K
       begin
         raise server if server.is_a?(Exception)
         raise client_error if client_error
-        client.saw_hello_retry_request.should be_true
+        client.saw_hello_retry_request?.should be_true
       ensure
         server.close if server.is_a?(TLS::Socket::Server) && !server.closed?
       end
@@ -1002,7 +1002,7 @@ describe "Beryl::TLS RFC 8446 ClientHello, ServerHello, HelloRetryRequest, and K
       begin
         raise server if server.is_a?(Exception)
         raise client_error if client_error
-        client.saw_hello_retry_request.should be_true
+        client.saw_hello_retry_request?.should be_true
       ensure
         server.close if server.is_a?(TLS::Socket::Server) && !server.closed?
       end
