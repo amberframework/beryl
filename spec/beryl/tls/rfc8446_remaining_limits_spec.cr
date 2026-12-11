@@ -5,7 +5,14 @@ private alias Messages = Beryl::TLS::Messages
 private alias ExtensionCodec = Beryl::TLS::Messages::ExtensionCodec
 
 private def expect_tls_error(alert : TLS::AlertDescription, message : String | Regex, &) : Nil
-  error = expect_raises(TLS::Error, message) { yield }
+  error = case message
+          when String
+            raised = expect_raises(TLS::Error) { yield }
+            raised.message.should eq(message)
+            raised
+          else
+            expect_raises(TLS::Error, message) { yield }
+          end
   error.alert_description.should eq(alert)
 end
 
@@ -153,10 +160,10 @@ describe "RFC 8446 remaining boundary limits (#109, #121, #122, #142)" do
     wrong_prefix[0] = 0x05_u8
 
     {short_64, long_66, compressed_33, Bytes[0x00_u8], wrong_prefix}.each do |bad_share|
-      expect_tls_error(TLS::AlertDescription::IllegalParameter, "a secp256r1 share that is not an uncompressed point") do
+      expect_tls_error(TLS::AlertDescription::IllegalParameter, "a secp256r1 share that is not an uncompressed point of 65 bytes") do
         alice.shared_secret(bad_share)
       end
-      expect_tls_error(TLS::AlertDescription::IllegalParameter, "a secp256r1 share that is not an uncompressed point") do
+      expect_tls_error(TLS::AlertDescription::IllegalParameter, "a secp256r1 share that is not an uncompressed point of 65 bytes") do
         TLS::KeyExchange.respond(TLS::NamedGroup::Secp256r1, bad_share, TLS::HandshakeRandomness.new)
       end
     end
@@ -269,23 +276,43 @@ describe "RFC 8446 remaining boundary limits (#109, #121, #122, #142)" do
     end
   end
 
-  it "refuses ClientHello carrying oid_filters (48) with illegal_parameter while ignoring unknown and GREASE extensions (#142)" do
-    # Valid: default extensions, plus unknown 0x7777 and GREASE 0x0a0a, complete.
-    {
-      [] of Messages::Extension,
-      [Messages::Extension.new(0x7777_u16, Bytes[1_u8, 2_u8]), Messages::Extension.new(0x0a0a_u16, Bytes.empty)],
-    }.each do |extra_extensions|
-      received = run_minimal_client_handshake(extra_extensions)
-      server = received.should be_a(TLS::Socket::Server)
-      server.close
-    end
+  describe Beryl::TLS::ServerHandshake do
+    describe "#perform" do
+      it "completes a handshake with standard ClientHello extensions (#142)" do
+        received = run_minimal_client_handshake([] of Messages::Extension)
+        server = received.should be_a(TLS::Socket::Server)
+        server.close
+      end
 
-    # Refused: oid_filters (48) in ClientHello -> illegal_parameter.
-    {Bytes.empty, Bytes[0_u8, 0_u8]}.each do |oid_filters_body|
-      received = run_minimal_client_handshake([Messages::Extension.new(TLS::ExtensionType::OidFilters.value, oid_filters_body)])
-      error = received.should be_a(TLS::Error)
-      error.alert_description.should eq(TLS::AlertDescription::IllegalParameter)
-      error.message.should eq("oid_filters is not allowed in a ClientHello")
+      context "at the boundary: unknown and GREASE extensions in ClientHello" do
+        it "ignores unknown and GREASE extensions while completing the handshake (#142)" do
+          extra_extensions = [
+            Messages::Extension.new(0x7777_u16, Bytes[1_u8, 2_u8]),
+            Messages::Extension.new(0x0a0a_u16, Bytes.empty),
+          ]
+          received = run_minimal_client_handshake(extra_extensions)
+          server = received.should be_a(TLS::Socket::Server)
+          server.close
+        end
+      end
+
+      context "just past the boundary: oid_filters (48) in ClientHello" do
+        it "refuses ClientHello carrying oid_filters (48) with illegal_parameter (#142)" do
+          {Bytes.empty, Bytes[0_u8, 0_u8]}.each do |oid_filters_body|
+            error = expect_raises(TLS::Error) do
+              received = run_minimal_client_handshake([Messages::Extension.new(TLS::ExtensionType::OidFilters.value, oid_filters_body)])
+              case received
+              when Exception
+                raise received
+              else
+                received.close
+              end
+            end
+            error.alert_description.should eq(TLS::AlertDescription::IllegalParameter)
+            error.message.should eq("oid_filters is not allowed in a ClientHello")
+          end
+        end
+      end
     end
   end
 end
