@@ -32,11 +32,15 @@ module Beryl::TLS
       @early_secret = @hash_algorithm.extract(pre_shared_key || zeros, salt: zeros)
     end
 
-    # HKDF-Expand-Label (§7.1): *label* gets the `tls13 ` prefix and must be
-    # 1 to 249 bytes so the prefixed label satisfies RFC 8446 §7.1 (`<7..255>`).
+    # HKDF-Expand-Label (§7.1): *label* gets the `tls13 ` prefix (6 bytes) and
+    # may be 0 to 249 bytes (6 to 255 bytes prefixed). RFC 8446 §7.1 writes
+    # `opaque label<7..255>` for TLS's own labels, while §7.5 exporters (and
+    # BoringSSL's BoGo `ExportKeyingMaterial-{No,Empty}Context-TLS-TLS13` plus
+    # Go `crypto/tls`) pass an empty 0-byte label through `Derive-Secret`;
+    # accepting 0..249 preserves exporter interoperability.
     def self.expand_label(hash_algorithm : HashAlgorithm, secret : Bytes, label : String, context : Bytes, bytesize : Int32) : Bytes
       full_label_bytesize = 6 + label.bytesize
-      raise ArgumentError.new("a label of #{label.bytesize} bytes") if label.empty? || full_label_bytesize > 255
+      raise ArgumentError.new("a label of #{label.bytesize} bytes") if full_label_bytesize > 255
       raise ArgumentError.new("a context of #{context.size} bytes") if context.size > 255
       raise ArgumentError.new("an output length of #{bytesize} bytes") if bytesize < 0 || bytesize > 0xFFFF
       info = Bytes.new(2 + 1 + full_label_bytesize + 1 + context.size)

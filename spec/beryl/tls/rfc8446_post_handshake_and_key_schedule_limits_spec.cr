@@ -500,21 +500,22 @@ describe "Beryl::TLS RFC 8446 post-handshake, ticket, session cache, key schedul
         derived.size.should eq(32)
       end
 
-      context "at the boundary: 1-byte and 249-byte labels and 0-byte and 255-byte contexts" do
-        it "accepts 1-byte and 249-byte labels and 0/255-byte contexts (RFC 8446 §7.1, #130)" do
+      context "at the boundary: 0-byte (exporter interop), 1-byte, and 249-byte labels and 0-byte and 255-byte contexts" do
+        it "accepts 0-byte, 1-byte, and 249-byte labels and 0/255-byte contexts (RFC 8446 §7.1, §7.5, #130)" do
           secret = Bytes.new(32, 0x11_u8)
+          # 0-byte caller label yields 6-byte "tls13 " (required by RFC 8446 §7.5 /
+          # BoringSSL BoGo ExportKeyingMaterial-{No,Empty}Context-TLS-TLS13 interop).
+          TLS::KeySchedule.expand_label(TLS::HashAlgorithm::SHA256, secret, "", Bytes.empty, 32).size.should eq(32)
+          TLS::KeySchedule.export_keying_material(TLS::HashAlgorithm::SHA256, secret, "", Bytes.empty, 32).size.should eq(32)
           TLS::KeySchedule.expand_label(TLS::HashAlgorithm::SHA256, secret, "a", Bytes.empty, 32).size.should eq(32)
           TLS::KeySchedule.expand_label(TLS::HashAlgorithm::SHA256, secret, "a" * 249, Bytes.new(255, 0x22_u8), 32).size.should eq(32)
         end
       end
 
-      context "just past the boundary: 0-byte and 250-byte labels, 256-byte context, and output lengths outside 0..65535" do
-        it "refuses 0-byte and 250-byte labels and 256-byte context with ArgumentError (RFC 8446 §7.1, #130)" do
+      context "just past the boundary: 250-byte label, 256-byte context, and output lengths outside 0..65535" do
+        it "refuses 250-byte label, 256-byte context, and out-of-range output lengths with ArgumentError (RFC 8446 §7.1, #130)" do
           secret = Bytes.new(32, 0x11_u8)
 
-          expect_raises(ArgumentError, /\Aa label of 0 bytes\z/) do
-            TLS::KeySchedule.expand_label(TLS::HashAlgorithm::SHA256, secret, "", Bytes.empty, 32)
-          end
           expect_raises(ArgumentError, /\Aa label of 250 bytes\z/) do
             TLS::KeySchedule.expand_label(TLS::HashAlgorithm::SHA256, secret, "a" * 250, Bytes.empty, 32)
           end
