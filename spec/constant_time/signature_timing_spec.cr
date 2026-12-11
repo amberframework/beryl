@@ -26,6 +26,8 @@ require "./hmac_timing_spec"
 # (BERYL_SIGNATURE_CONSTANT_TIME_MEASUREMENTS overrides it): one response
 # step takes about as long as ten X25519 multiplications.
 module SignatureTimingCheck
+  alias Ring = Beryl::Crypto::V1::ModuleLatticeDigitalSignature::PolynomialRing
+
   DEFAULT_MEASUREMENTS_PER_CLASS = 20_000
   BATCH_SIZE                     = TimingLeakMeasurement::BATCH_SIZE
   PARAMETERS                     = Beryl::Crypto::V1::ModuleLatticeDigitalSignature::ML_DSA_87
@@ -57,6 +59,62 @@ module SignatureTimingCheck
       count.times { |index| target[index] = generator.rand(range) & mask }
     end
   end
+
+  # Lays out each slot like `fill`, with the first class taking *fixed*
+  # instead of zeros. A value is drawn for every coefficient of both classes
+  # and the class picked by mask, so both write memory the same way.
+  def self.fill_fixed_against_random(storage : Slice(Int32), count : Int32, list_of_classes : Array(Bool), generator : Random::PCG32,
+                                     range : Range(Int32, Int32), fixed : Slice(Int32)) : Nil
+    list_of_classes.each_with_index do |is_second_class, slot|
+      target = slot_of(storage, slot, count)
+      mask = is_second_class ? -1 : 0
+      count.times { |index| target[index] = (generator.rand(range) & mask) | (fixed[index] & ~mask) }
+    end
+  end
+
+  # Times ML-DSA-87's response step: NTT(s₁), ĉ ∘ ŝ₁, the inverse
+  # transform, adding the mask y, reducing and the scan for a coefficient at
+  # or past γ₁ − β. The block lays out s₁ for each slot of a batch (it is
+  # given the batch's storage, the coefficients per slot, the classes and
+  # the check's generator).
+  def self.measure_response(stream : UInt64, &fill_secrets : Slice(Int32), Int32, Array(Bool), Random::PCG32 -> Nil) : TimingLeakMeasurement
+    measurement, generator = new_measurement(stream)
+    parameters = PARAMETERS
+    n = N
+    count = parameters.column_count * n
+    list_of_secrets = Slice(Int32).new(BATCH_SIZE * count)
+    challenge = Slice(Int32).new(n, 0)
+    Ring.sample_challenge(challenge.to_unsafe, measurement.replay.draw("challenge seed", 64, generator), parameters.challenge_weight)
+    Ring.ntt(challenge.to_unsafe)
+    mask = Slice(Int32).new(count) { generator.rand(-parameters.mask_range + 1..parameters.mask_range) }
+    measurement.replay.note("mask y", "drawn from the seed after the challenge seed")
+    secret_ntt = Slice(Int32).new(count, 0)
+    response = Slice(Int32).new(count, 0)
+    # The verdict of each scan is joined in with an OR: a branch on it
+    # here would be a branch on the secret, inside the timed block.
+    joined_verdicts = 0
+
+    fill_batch = ->(list_of_classes : Array(Bool)) do
+      fill_secrets.call(list_of_secrets, count, list_of_classes, generator)
+      nil
+    end
+    prepare = ->(slot : Int32) { nil }
+    Beryl::Crypto::DataIndependentTiming.run do
+      measurement.run(fill_batch, prepare) do |slot|
+        slot_of(list_of_secrets, slot, count).copy_to(secret_ntt)
+        response.fill(0)
+        parameters.column_count.times do |index|
+          Ring.ntt(secret_ntt.to_unsafe + index * n)
+          target = response.to_unsafe + index * n
+          Ring.add_pointwise_product(target, challenge.to_unsafe, secret_ntt.to_unsafe + index * n)
+          Ring.inverse_ntt(target)
+          n.times { |position| target[position] = Ring.reduce(target[position] &+ mask[index * n + position]) }
+        end
+        joined_verdicts |= Ring.any_at_least?(response.to_unsafe, count, parameters.mask_range - parameters.beta).to_unsafe
+      end
+    end
+    measurement
+  end
 end
 
 private alias SignatureRing = Beryl::Crypto::V1::ModuleLatticeDigitalSignature::PolynomialRing
@@ -64,42 +122,26 @@ private alias SignatureRing = Beryl::Crypto::V1::ModuleLatticeDigitalSignature::
 if RequestedSpecTag.includes?("constant_time")
   describe "ML-DSA-87 signing arithmetic timing", tags: "constant_time" do
     it "computes the response z = y + c · s₁ and its norm scan in the same time for an all-zero s₁ as for random ones" do
-      measurement, generator = SignatureTimingCheck.new_measurement(71_u64)
-      parameters = SignatureTimingCheck::PARAMETERS
-      n = SignatureTimingCheck::N
-      count = parameters.column_count * n
-      list_of_secrets = Slice(Int32).new(SignatureTimingCheck::BATCH_SIZE * count)
-      challenge = Slice(Int32).new(n, 0)
-      SignatureRing.sample_challenge(challenge.to_unsafe, measurement.replay.draw("challenge seed", 64, generator), parameters.challenge_weight)
-      SignatureRing.ntt(challenge.to_unsafe)
-      mask = Slice(Int32).new(count) { generator.rand(-parameters.mask_range + 1..parameters.mask_range) }
-      measurement.replay.note("mask y", "drawn from the seed after the challenge seed")
-      secret_ntt = Slice(Int32).new(count, 0)
-      response = Slice(Int32).new(count, 0)
-      # The verdict of each scan is joined in with an OR: a branch on it
-      # here would be a branch on the secret, inside the timed block.
-      joined_verdicts = 0
-
-      fill_batch = ->(list_of_classes : Array(Bool)) do
-        SignatureTimingCheck.fill(list_of_secrets, count, list_of_classes, generator, -parameters.eta..parameters.eta)
-      end
-      prepare = ->(slot : Int32) { nil }
-      Beryl::Crypto::DataIndependentTiming.run do
-        measurement.run(fill_batch, prepare) do |slot|
-          SignatureTimingCheck.slot_of(list_of_secrets, slot, count).copy_to(secret_ntt)
-          response.fill(0)
-          parameters.column_count.times do |index|
-            SignatureRing.ntt(secret_ntt.to_unsafe + index * n)
-            target = response.to_unsafe + index * n
-            SignatureRing.add_pointwise_product(target, challenge.to_unsafe, secret_ntt.to_unsafe + index * n)
-            SignatureRing.inverse_ntt(target)
-            n.times { |position| target[position] = SignatureRing.reduce(target[position] &+ mask[index * n + position]) }
-          end
-          joined_verdicts |= SignatureRing.any_at_least?(response.to_unsafe, count, parameters.mask_range - parameters.beta).to_unsafe
-        end
+      measurement = SignatureTimingCheck.measure_response(71_u64) do |list_of_secrets, count, list_of_classes, generator|
+        SignatureTimingCheck.fill(list_of_secrets, count, list_of_classes, generator, -SignatureTimingCheck::PARAMETERS.eta..SignatureTimingCheck::PARAMETERS.eta)
       end
 
       HmacTimingCheck.report("ML-DSA-87 response step, all-zero s₁ against random s₁", measurement)
+      measurement.shows_no_leak?.should be_true, measurement.replay.message
+    end
+
+    # The all-zero s₁ above is the input most likely to take a shortcut, but
+    # no key has it. This one times the step under one s₁ drawn as a key's
+    # is, the case an attacker meets.
+    it "computes the response z = y + c · s₁ and its norm scan in the same time for one fixed random s₁ as for random ones" do
+      eta = SignatureTimingCheck::PARAMETERS.eta
+      fixed_secret = Slice(Int32).new(0)
+      measurement = SignatureTimingCheck.measure_response(77_u64) do |list_of_secrets, count, list_of_classes, generator|
+        fixed_secret = Slice(Int32).new(count) { generator.rand(-eta..eta) } if fixed_secret.empty?
+        SignatureTimingCheck.fill_fixed_against_random(list_of_secrets, count, list_of_classes, generator, -eta..eta, fixed_secret)
+      end
+
+      HmacTimingCheck.report("ML-DSA-87 response step, one fixed random s₁ against random s₁", measurement)
       measurement.shows_no_leak?.should be_true, measurement.replay.message
     end
 
