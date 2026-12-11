@@ -48,7 +48,7 @@ Beryl::Certificates.verify_server_chain(chain, hostname: "example.com") # => the
 The calls on `Beryl::Crypto` always use the algorithm Beryl recommends today. `Beryl::Crypto::V1` names each algorithm exactly, and `Beryl::Crypto::Compatibility` holds the old ones that existing formats still need.
 
 > [!NOTE]
-> Beryl is opt-in today. It becomes a default in Amber once its own gates pass, and every pull request must pass them to merge. 0.2.0 has the hashes, MACs, AEADs, public-key algorithms and certificate validation below, and TLS 1.3 as a client and a server ([docs/tls.md](docs/tls.md), [CHANGELOG.md](CHANGELOG.md)).
+> Beryl is opt-in today. It becomes a default in Amber once its own gates pass, and every pull request must pass them to merge. Beryl has the hashes, MACs, AEADs, public-key algorithms and certificate validation below, and TLS 1.3 as a client and a server ([docs/tls.md](docs/tls.md), [CHANGELOG.md](CHANGELOG.md)).
 
 ## What's inside
 
@@ -246,6 +246,8 @@ crystal-alpha spec --release --tag constant_time   # timing checks of the hashes
 /usr/bin/ruby scripts/fetch_certificate_corpus.rb  # the CT corpus for the certificate differential (checked by sha256)
 /usr/bin/ruby scripts/update_certificate_data.rb PSL_COMMIT # refresh the Mozilla roots and the Public Suffix List
 ```
+
+The version is typed once, as `version:` in `shard.yml`. At a release, change it there and run `ruby scripts/version_references.rb write`, which updates `Beryl::VERSION` and the version in this README. CI runs `ruby scripts/version_references.rb check` on every pull request and fails when any of them differs from `shard.yml`.
 
 Something off? [Open an issue](../../issues/new/choose). Questions go to [SUPPORT.md](SUPPORT.md), and security problems privately to [SECURITY.md](SECURITY.md).
 
