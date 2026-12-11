@@ -90,7 +90,7 @@ private alias SignatureNonce = Beryl::Crypto::V1::DeterministicSignatureNonce(Be
 if RequestedSpecTag.includes?("constant_time")
   describe "public-key timing", tags: "constant_time" do
     it "X25519 multiplies in the same time by an all-zero scalar and by random scalars" do
-      measurement, generator = PublicKeyTimingCheck.new_measurement(31_u64)
+      measurement, generator = PublicKeyTimingCheck.new_measurement(131_u64)
       list_of_scalars = Bytes.new(PublicKeyTimingCheck::BATCH_SIZE * PublicKeyTimingCheck::SCALAR_BYTESIZE)
       peer_u = X25519::PrivateKey.new(measurement.replay.draw("peer private key", 32, generator)).public_key.to_slice
 
@@ -109,7 +109,7 @@ if RequestedSpecTag.includes?("constant_time")
     end
 
     it "X25519 derives a public key in the same time from an all-zero scalar and from random scalars" do
-      measurement, generator = PublicKeyTimingCheck.new_measurement(38_u64)
+      measurement, generator = PublicKeyTimingCheck.new_measurement(138_u64)
       list_of_scalars = Bytes.new(PublicKeyTimingCheck::BATCH_SIZE * PublicKeyTimingCheck::SCALAR_BYTESIZE)
 
       fill_batch = ->(list_of_classes : Array(Bool)) do
@@ -127,7 +127,7 @@ if RequestedSpecTag.includes?("constant_time")
     end
 
     it "Ed25519 derives a key in the same time from an all-zero seed and from random seeds" do
-      measurement, generator = PublicKeyTimingCheck.new_measurement(32_u64)
+      measurement, generator = PublicKeyTimingCheck.new_measurement(132_u64)
       list_of_seeds = Bytes.new(PublicKeyTimingCheck::BATCH_SIZE * PublicKeyTimingCheck::SCALAR_BYTESIZE)
 
       fill_batch = ->(list_of_classes : Array(Bool)) do
@@ -145,7 +145,7 @@ if RequestedSpecTag.includes?("constant_time")
     end
 
     it "Ed25519 signs in the same time under the all-zero seed and under random seeds" do
-      measurement, generator = PublicKeyTimingCheck.new_measurement(33_u64)
+      measurement, generator = PublicKeyTimingCheck.new_measurement(133_u64)
       list_of_seeds = Bytes.new(PublicKeyTimingCheck::BATCH_SIZE * PublicKeyTimingCheck::SCALAR_BYTESIZE)
       # Placeholders until the first batch lays out each slot's key.
       list_of_keys = Array(Ed25519::SigningKey).new(PublicKeyTimingCheck::BATCH_SIZE) { Ed25519::SigningKey.new(Bytes.new(32)) }
@@ -169,7 +169,7 @@ if RequestedSpecTag.includes?("constant_time")
     end
 
     it "P-256 multiplies the generator in the same time by 1 and by random scalars" do
-      measurement, generator = PublicKeyTimingCheck.new_measurement(34_u64)
+      measurement, generator = PublicKeyTimingCheck.new_measurement(134_u64)
       list_of_scalars = Bytes.new(PublicKeyTimingCheck::BATCH_SIZE * PublicKeyTimingCheck::SCALAR_BYTESIZE)
 
       fill_batch = ->(list_of_classes : Array(Bool)) do
@@ -187,7 +187,7 @@ if RequestedSpecTag.includes?("constant_time")
     end
 
     it "P-256 agrees on a shared secret in the same time under the key 1 and under random keys" do
-      measurement, generator = PublicKeyTimingCheck.new_measurement(35_u64)
+      measurement, generator = PublicKeyTimingCheck.new_measurement(135_u64)
       list_of_scalars = Bytes.new(PublicKeyTimingCheck::BATCH_SIZE * PublicKeyTimingCheck::SCALAR_BYTESIZE)
       peer_key = PublicKeyTimingCheck.p256_private_key("peer private key", measurement, generator)
       peer_multiples = P256::Arithmetic.multiples_of(peer_key.public_key.point)
@@ -207,7 +207,7 @@ if RequestedSpecTag.includes?("constant_time")
     end
 
     it "P-256 signs in the same time with the nonce 1 and with random nonces" do
-      measurement, generator = PublicKeyTimingCheck.new_measurement(36_u64)
+      measurement, generator = PublicKeyTimingCheck.new_measurement(136_u64)
       list_of_nonces = Bytes.new(PublicKeyTimingCheck::BATCH_SIZE * PublicKeyTimingCheck::SCALAR_BYTESIZE)
       private_key = PublicKeyTimingCheck.p256_private_key("private key", measurement, generator)
       digest = measurement.replay.draw("digest", 32, generator)
@@ -228,7 +228,7 @@ if RequestedSpecTag.includes?("constant_time")
     end
 
     it "the RFC 6979 nonce takes the same time for the private key 1 and for random keys" do
-      measurement, generator = PublicKeyTimingCheck.new_measurement(37_u64)
+      measurement, generator = PublicKeyTimingCheck.new_measurement(137_u64)
       list_of_scalars = Bytes.new(PublicKeyTimingCheck::BATCH_SIZE * PublicKeyTimingCheck::SCALAR_BYTESIZE)
       digest_integer = measurement.replay.draw("digest integer", 32, generator)
       digest_integer[0] &= 0x7f_u8
