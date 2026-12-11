@@ -1,0 +1,80 @@
+# What a timing check prints so that a failure can be run again on the same
+# inputs.
+#
+# Every timing check draws everything it measures from one generator: the
+# key, the fixed input of the first class, the class of each slot and each
+# random input. The generator is seeded with `SEED` and the check's own
+# stream number, so a run started with the seed a failure printed
+# (`BERYL_CONSTANT_TIME_SEED=0x…`) lays out the same key, the same fixed
+# input and the same sequence of classes and inputs. Randomness the library
+# draws for itself (the blinding of the ECDSA nonce inversion, the X25519
+# ladder's random starting point) stays fresh on purpose and is not replayed.
+#
+#     BERYL_CONSTANT_TIME_SEED=0x0123456789abcdef crystal-alpha spec --release --tag constant_time spec/constant_time/public_key_timing_spec.cr
+class TimingCheckReplay
+  # Inputs up to this size are printed whole; longer ones by their SHA-256.
+  PRINTED_INPUT_BYTESIZE = 64
+
+  # The seed of this process: `BERYL_CONSTANT_TIME_SEED` (decimal or 0x hex)
+  # when it is set, otherwise a fresh random one.
+  SEED = seed_from_environment
+
+  private def self.seed_from_environment : UInt64
+    if seed_text = ENV["BERYL_CONSTANT_TIME_SEED"]?
+      seed_text.to_u64(prefix: true)
+    else
+      Random::Secure.rand(UInt64)
+    end
+  end
+
+  # The generator of the check numbered *stream*.
+  def self.generator(stream : UInt64) : Random::PCG32
+    Random::PCG32.new(SEED, stream)
+  end
+
+  # The seed as the environment variable takes it.
+  def self.seed_text : String
+    "0x%016x" % SEED
+  end
+
+  getter stream : UInt64
+  getter list_of_inputs = [] of {String, String}
+  # What the two classes are, as the check's report names them.
+  property class_description = ""
+
+  def initialize(@stream : UInt64 = 0_u64)
+  end
+
+  # Records the input named *name* (a key, a digest, a fixed ciphertext),
+  # so a failure prints it beside the seed.
+  def note(name : String, bytes : Bytes) : Nil
+    printed = if bytes.size <= PRINTED_INPUT_BYTESIZE
+                bytes.hexstring
+              else
+                "#{bytes.size} bytes, SHA-256 #{Beryl::Crypto::V1::SHA256.digest(bytes).hexstring}"
+              end
+    @list_of_inputs << {name, printed}
+  end
+
+  # Records an input that is described rather than printed.
+  def note(name : String, description : String) : Nil
+    @list_of_inputs << {name, description}
+  end
+
+  # The seed and stream, which every report line carries.
+  def seed_and_stream : String
+    "seed #{TimingCheckReplay.seed_text}, stream #{@stream}"
+  end
+
+  # The full replay line a failed check prints: how to rerun it, what the
+  # two classes were and every recorded input.
+  def message : String
+    String.build do |text|
+      text << "replay with BERYL_CONSTANT_TIME_SEED=" << TimingCheckReplay.seed_text
+      text << " (stream " << @stream << "); classes: " << @class_description
+      @list_of_inputs.each do |name, printed|
+        text << "; " << name << ": " << printed
+      end
+    end
+  end
+end

@@ -17,10 +17,21 @@ module HmacTimingCheck
     ENV["BERYL_CONSTANT_TIME_MEASUREMENTS"]?.try(&.to_i) || DEFAULT_MEASUREMENTS_PER_CLASS
   end
 
+  # Prints one line per check: the verdict, each run's |t| and signed t
+  # (negative when the first class ran faster) with the two classes' mean
+  # times, and the seed and stream that replay it. A leak also prints the
+  # replay line with the key and fixed inputs (`TimingCheckReplay`).
   def self.report(description : String, measurement : TimingLeakMeasurement) : Nil
+    replay = measurement.replay
+    replay.class_description = description
+    list_of_runs = measurement.list_of_run_summaries.map do |summary|
+      "t #{summary.signed_t.round(2)} (#{summary.first_class_mean_nanoseconds.round(1)} ns against #{summary.second_class_mean_nanoseconds.round(1)} ns)"
+    end
     STDOUT.puts "constant time, #{description}: #{measurement.measurements_per_class} measurements per class, " \
                 "largest |t| per run = #{measurement.list_of_absolute_t.map(&.round(2)).join(", ")}, " \
-                "#{measurement.shows_no_leak? ? "no leak" : "leak"} by two runs of three (a leak shows as #{TimingLeakMeasurement::LEAK_THRESHOLD} or more)"
+                "#{measurement.shows_no_leak? ? "no leak" : "leak"} by two runs of three (a leak shows as #{TimingLeakMeasurement::LEAK_THRESHOLD} or more); " \
+                "runs: #{list_of_runs.join(", ")}; #{replay.seed_and_stream}"
+    STDOUT.puts "constant time, #{replay.message}" unless measurement.shows_no_leak?
   end
 
   # Returns slot number *slot* of a batch laid out end to end in *storage*.

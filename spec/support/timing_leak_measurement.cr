@@ -52,11 +52,21 @@ class TimingLeakMeasurement
     end
   end
 
+  # What one run measured: the largest |t| over the uncut data and every
+  # threshold, the signed t at that place (negative when the first class
+  # ran faster), and each class's mean over the uncut data, in nanoseconds.
+  record RunSummary, largest_absolute_t : Float64, signed_t : Float64,
+    first_class_mean_nanoseconds : Float64, second_class_mean_nanoseconds : Float64
+
   # The largest |t| of each run, in the order they ran.
   getter list_of_absolute_t = [] of Float64
+  # The summary of each run, in the order they ran.
+  getter list_of_run_summaries = [] of RunSummary
   getter measurements_per_class : Int32
+  # What a failed check prints so it can be replayed (`TimingCheckReplay`).
+  getter replay : TimingCheckReplay
 
-  def initialize(@measurements_per_class : Int32, @generator : Random::PCG32)
+  def initialize(@measurements_per_class : Int32, @generator : Random::PCG32, @replay : TimingCheckReplay = TimingCheckReplay.new)
     # Index 0 holds the uncut data; index n holds what is under threshold n.
     @statistics_of_first_class = Array(RunningStatistic).new(CROP_THRESHOLD_COUNT + 1) { RunningStatistic.new }
     @statistics_of_second_class = Array(RunningStatistic).new(CROP_THRESHOLD_COUNT + 1) { RunningStatistic.new }
@@ -79,9 +89,23 @@ class TimingLeakMeasurement
   # the slot number, is timed.
   def run(fill_batch : Array(Bool) -> Nil, prepare : Int32 -> Nil, &timed : Int32 -> Nil) : Nil
     @list_of_absolute_t.clear
+    @list_of_run_summaries.clear
     until leak_run_count >= RUNS_TO_DECIDE || clean_run_count >= RUNS_TO_DECIDE
-      @list_of_absolute_t << measure_once(fill_batch, prepare, timed)
+      record_run(measure_once(fill_batch, prepare, timed))
     end
+  end
+
+  # Measures exactly *run_count* runs, whatever they show, for a study that
+  # wants every run's numbers rather than a verdict.
+  def run_exactly(run_count : Int32, fill_batch : Array(Bool) -> Nil, prepare : Int32 -> Nil, &timed : Int32 -> Nil) : Nil
+    @list_of_absolute_t.clear
+    @list_of_run_summaries.clear
+    run_count.times { record_run(measure_once(fill_batch, prepare, timed)) }
+  end
+
+  private def record_run(summary : RunSummary) : Nil
+    @list_of_run_summaries << summary
+    @list_of_absolute_t << summary.largest_absolute_t
   end
 
   private def leak_run_count : Int32
@@ -93,9 +117,8 @@ class TimingLeakMeasurement
   end
 
   # One run from fresh statistics: a warm-up that sets the crop thresholds,
-  # then the measurements. Returns the largest |t| over the uncut data and
-  # every threshold.
-  private def measure_once(fill_batch : Array(Bool) -> Nil, prepare : Int32 -> Nil, timed : Int32 -> Nil) : Float64
+  # then the measurements. Returns the run's summary.
+  private def measure_once(fill_batch : Array(Bool) -> Nil, prepare : Int32 -> Nil, timed : Int32 -> Nil) : RunSummary
     (CROP_THRESHOLD_COUNT + 1).times do |index|
       @statistics_of_first_class[index] = RunningStatistic.new
       @statistics_of_second_class[index] = RunningStatistic.new
@@ -115,9 +138,10 @@ class TimingLeakMeasurement
       time_one_batch(list_of_classes, fill_batch, prepare, timed) { |slot, nanoseconds| record(list_of_classes[slot], nanoseconds) }
     end
 
-    (0..CROP_THRESHOLD_COUNT).max_of do |index|
-      welch_t(@statistics_of_first_class[index], @statistics_of_second_class[index]).abs
-    end
+    signed_t = (0..CROP_THRESHOLD_COUNT).map do |index|
+      welch_t(@statistics_of_first_class[index], @statistics_of_second_class[index])
+    end.max_by(&.abs)
+    RunSummary.new(signed_t.abs, signed_t, @statistics_of_first_class[0].mean, @statistics_of_second_class[0].mean)
   end
 
   private def time_one_batch(list_of_classes : Array(Bool), fill_batch : Array(Bool) -> Nil, prepare : Int32 -> Nil,
