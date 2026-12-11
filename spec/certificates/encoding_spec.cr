@@ -295,12 +295,14 @@ describe "Beryl::Certificates::Certificate signature algorithm match (RFC 5280 ย
 
     expected_error = "the signature algorithm differs inside and outside the signed part (RFC 5280 ยง4.1.1.2)"
 
-    expect_raises(Beryl::Certificates::MalformedCertificate, expected_error) do
+    error = expect_raises(Beryl::Certificates::MalformedCertificate) do
       Beryl::Certificates::Certificate.new(build_raw_alg_mismatch_certificate(ecdsa_sha256, ecdsa_sha384))
     end
+    error.message.should eq(expected_error)
 
-    expect_raises(Beryl::Certificates::MalformedCertificate, expected_error) do
+    error = expect_raises(Beryl::Certificates::MalformedCertificate) do
       Beryl::Certificates::Certificate.new(build_raw_alg_mismatch_certificate(rsa_sha256_null, rsa_sha256_bare))
     end
+    error.message.should eq(expected_error)
   end
 end
