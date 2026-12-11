@@ -39,7 +39,32 @@ class TimingCheckReplay
       raise InvalidSeed.new("BERYL_CONSTANT_TIME_SEED must be a 64-bit seed in decimal or 0x hex, not #{seed_text.inspect}")
   end
 
-  # The generator of the check numbered *stream*.
+  # Raised when a second check takes a stream another check of this process
+  # already took (`claim`).
+  class StreamClaimed < Exception
+  end
+
+  # The streams the checks of this process took. The timing checks run one
+  # after another in one fiber.
+  @@list_of_claimed_streams = Set(UInt64).new
+
+  # Records that a check draws from *stream*, and raises `StreamClaimed`
+  # when one already did.
+  def self.claim(stream : UInt64) : Nil
+    unless @@list_of_claimed_streams.add?(stream)
+      raise StreamClaimed.new("timing-check stream #{stream} is already taken by another check")
+    end
+  end
+
+  # Claims *stream* (`claim`) and returns its generator: what every check
+  # and every shared input uses, so no two draw the same values.
+  def self.claimed_generator(stream : UInt64) : Random::PCG32
+    claim(stream)
+    generator(stream)
+  end
+
+  # The generator of the check numbered *stream*, without claiming it (for
+  # specs of the replay itself).
   def self.generator(stream : UInt64) : Random::PCG32
     Random::PCG32.new(SEED, stream)
   end

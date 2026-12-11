@@ -13,12 +13,9 @@ module ProcessorDispatch
   def self.signature : String
     {% begin %}
       [
-        {% for name in %w[HAS_AES_INSTRUCTIONS HAS_AVX2 HAS_AVX512 HAS_AVX512_INTEGER_FUSED_MULTIPLY_ADD
-                         HAS_BIT_MANIPULATION_INSTRUCTIONS HAS_CARRYLESS_MULTIPLY_INSTRUCTIONS HAS_DATA_INDEPENDENT_TIMING
-                         HAS_GALOIS_COUNTER_MODE_INSTRUCTIONS HAS_SHA1_INSTRUCTIONS HAS_SHA256_INSTRUCTIONS
-                         HAS_SHA512_INSTRUCTIONS HAS_THREE_WAY_EXCLUSIVE_OR HAS_VECTOR_AES HAS_VECTOR_CARRYLESS_MULTIPLY
-                         HAS_VECTOR_INSTRUCTIONS HAS_WIDE_MULTIPLICATION HAS_WIDE_MULTIPLY_WITH_TWO_CARRY_CHAINS
-                         SPLITS_512_BIT_OPERATIONS] %}
+        # Every feature constant ProcessorFeatures declares, so one added
+        # there is compared here too.
+        {% for name in Beryl::Crypto::ProcessorFeatures.constants.select { |constant| constant.stringify.starts_with?("HAS_") || constant.stringify.starts_with?("SPLITS_") }.sort_by(&.stringify) %}
           "{{ name.id }}=#{Beryl::Crypto::ProcessorFeatures::{{ name.id }}}",
         {% end %}
       ].join(" ")
