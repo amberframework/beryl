@@ -11,6 +11,25 @@
   not regular files (a FIFO is never waited on) are skipped. At most
   1,024 certificate files, 1 MiB per file and 16 MiB in all; past a limit,
   or for a limit below 1, it raises `Certificates::Error`.
+- TLS: `secp384r1` key exchange (`NamedGroup::Secp384r1`,
+  `Secp384r1Exchange`). `list_of_groups` previously defaulted to
+  `[X25519MLKEM768, X25519, Secp256r1]` and now appends `Secp384r1` last
+  on both sides (`[X25519MLKEM768, X25519, Secp256r1, Secp384r1]`); the
+  client still sends no share for it, so the default stays
+  X25519MLKEM768. A server that takes secp384r1 alone gets it through a
+  HelloRetryRequest, and a client that offers it alone gets it from a
+  Beryl server. A share other than a 97-byte uncompressed point on the
+  curve ends the handshake with `illegal_parameter`.
+- TLS: each connection that does not negotiate a post-quantum group
+  (`X25519MLKEM768` or `MLKEM1024`) now logs one warning to `beryl.tls`
+  naming the group it used (previously classical connections wrote no log
+  entry, so operators with the default `:info` log level will now see
+  this line). The connection goes ahead.
+- Crypto: `P384::PrivateKey` (key generation, ECDSA signing with SHA-384
+  and RFC 6979 nonces, ECDH), on the constant-time code P-256 uses.
+  Checked by RFC 6979 A.2.6, CAVP SigGen and Wycheproof
+  `ecdh_secp384r1_ecpoint_test.json`, the timing and secret-flow probes,
+  and the libcrypto differential.
 
 ## 0.2.11 (2026-12-11)
 
