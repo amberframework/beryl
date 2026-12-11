@@ -81,13 +81,13 @@ jobs:
           cc -O2 -c spec/field_arithmetic/fiat_crypto_c_shim.c -o spec/field_arithmetic/fiat_crypto_c_shim.o
           crystal build --release spec/field_arithmetic/fiat_crypto_equality.cr -o fiat_crypto_equality
           ./fiat_crypto_equality 1000000 "${{ github.run_id }}"
-      - name: Prove the library links no OpenSSL
+      - name: Prove the library links no OpenSSL or PCRE2
         run: |
           crystal build --release -Dwithout_openssl spec/probes/no_libcrypto.cr -o no_libcrypto
           ./no_libcrypto
           ldd no_libcrypto
-          if ldd no_libcrypto | grep -E 'libssl|libcrypto'; then
-            echo "the probe links OpenSSL"
+          if ldd no_libcrypto | grep -E 'libssl|libcrypto|libpcre2'; then
+            echo "the probe links OpenSSL or PCRE2"
             exit 1
           fi
       - name: Prove the TLS example server and client link no OpenSSL

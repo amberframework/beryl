@@ -115,11 +115,6 @@ module Beryl::Certificates
     # The most bytes `from_directory` reads from one directory, 16 MiB.
     LARGEST_DIRECTORY_TOTAL_BYTESIZE = 16 * 1024 * 1024
 
-    # The name of a hashed link `c_rehash` and `openssl rehash` write: eight
-    # lowercase hex digits of the subject hash, a dot, a sequence number.
-    # (`*.r0` names are CRLs and are not read.)
-    HASHED_CERTIFICATE_NAME = /\A[0-9a-f]{8}\.[0-9]+\z/
-
     # The certificates in the directory at *path*, as OpenSSL's
     # `SSL_CERT_DIR` and `ca_certificates_path=` read one: the files named
     # `*.pem` or `*.crt`, and the hashed links (`5ad8a5d6.0`) that
@@ -171,7 +166,7 @@ module Beryl::Certificates
           raise Error.new("the certificate files in #{directory} pass #{largest_total_bytesize} bytes together")
         end
         begin
-          list_of_certificates.concat(from_pem(text).list_of_certificates)
+          list_of_certificates.concat(certificates_from_pem(text, largest_file_bytesize))
         rescue error : MalformedCertificate
           Log.debug { "skipped #{directory / name}: #{error.message}" }
         end
@@ -198,8 +193,43 @@ module Beryl::Certificates
       list_of_names.sort!
     end
 
+    private def self.certificates_from_pem(text : String, largest_text_bytesize : Int32) : Array(Certificate)
+      list_of_certificates = [] of Certificate
+      Encoding::PEM.decode_blocks(text, largest_text_bytesize: largest_text_bytesize).each do |block|
+        next unless block.label == "CERTIFICATE"
+        begin
+          list_of_certificates << Certificate.new(block.bytes)
+        rescue error : MalformedCertificate
+          Log.debug { "skipped a trust anchor that does not parse: #{error.message}" }
+        end
+      end
+      list_of_certificates
+    rescue error : Encoding::Error
+      raise MalformedCertificate.new("the PEM text is malformed: #{error.message}")
+    end
+
     private def self.certificate_file_name?(name : String) : Bool
-      name.ends_with?(".pem") || name.ends_with?(".crt") || HASHED_CERTIFICATE_NAME.matches?(name)
+      name.ends_with?(".pem") || name.ends_with?(".crt") || hashed_certificate_name?(name)
+    end
+
+    # Whether *name* is a hashed link `c_rehash` and `openssl rehash` write:
+    # eight lowercase hex digits of the subject hash, a dot, and one or more
+    # decimal digits (`*.r0` names are CRLs and are not read). Checked on raw
+    # bytes so `Beryl::Certificates` stays free of `Regex` and PCRE2.
+    private def self.hashed_certificate_name?(name : String) : Bool
+      return false if name.bytesize < 10
+      bytes = name.to_slice
+      return false unless bytes[8] == '.'.ord
+      8.times do |index|
+        byte = bytes[index]
+        is_hex = (byte >= '0'.ord && byte <= '9'.ord) || (byte >= 'a'.ord && byte <= 'f'.ord)
+        return false unless is_hex
+      end
+      (9...bytes.size).each do |index|
+        byte = bytes[index]
+        return false unless byte >= '0'.ord && byte <= '9'.ord
+      end
+      true
     end
 
     # The text of the file at *path*, following links, or nil (logged) when

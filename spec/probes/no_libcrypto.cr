@@ -1,12 +1,12 @@
 # Linkage probe: proves that Beryl's hashes, HMAC, key derivation, ciphers and
-# certificate code link no OpenSSL. It requires only `beryl/crypto` and
+# certificate code link no OpenSSL or PCRE2. It requires only `beryl/crypto` and
 # `beryl/certificates`, uses each family once, and is
 # built without the standard library's OpenSSL bindings:
 #
 #     crystal-alpha build --release -Dwithout_openssl spec/probes/no_libcrypto.cr -o no_libcrypto
 #     otool -L no_libcrypto   # macOS; `ldd no_libcrypto` on Linux
 #
-# The output of `otool -L` must list neither libssl nor libcrypto.
+# The output of `otool -L` must list neither libssl, libcrypto, nor libpcre2.
 require "../../src/beryl/crypto"
 require "../../src/beryl/certificates"
 
@@ -66,7 +66,25 @@ self_signed_count = list_of_roots.count do |root|
 end
 STDOUT.puts "Mozilla roots, self-signatures    #{self_signed_count} of #{list_of_roots.size} verified"
 
+# Exercise TrustStore.from_directory on a *.pem file, a hashed file, and a
+# hashed symlink so any accidental OpenSSL or PCRE2 linkage is caught here.
+probe_directory = File.tempname("beryl-no-libcrypto-certs")
+Dir.mkdir(probe_directory)
+directory_anchor_count = begin
+  File.write(Path[probe_directory, "first.pem"], list_of_roots[0].to_pem)
+  File.write(Path[probe_directory, "5ad8a5d6.0"], list_of_roots[1].to_pem)
+  File.symlink("first.pem", Path[probe_directory, "5ad8a5d6.1"])
+  Beryl::Certificates::TrustStore.from_directory(probe_directory).size
+ensure
+  File.delete?(Path[probe_directory, "first.pem"])
+  File.delete?(Path[probe_directory, "5ad8a5d6.0"])
+  File.delete?(Path[probe_directory, "5ad8a5d6.1"])
+  Dir.delete(probe_directory) if Dir.exists?(probe_directory)
+end
+STDOUT.puts "TrustStore.from_directory          #{directory_anchor_count} of 2 loaded"
+
 is_correct = self_signed_count >= 100 &&
+             directory_anchor_count == 2 &&
              digest.hexstring == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" &&
              tag.hexstring == "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843" &&
              tag_is_accepted &&
