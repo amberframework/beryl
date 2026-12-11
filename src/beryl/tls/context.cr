@@ -24,7 +24,11 @@ module Beryl::TLS
     # The key exchange groups, in order of preference. The hybrid
     # X25519MLKEM768 comes first, so a connection whose peer supports it
     # is safe from a later quantum attack on its recorded traffic.
-    property list_of_groups : Array(NamedGroup) = [NamedGroup::X25519MLKEM768, NamedGroup::X25519, NamedGroup::Secp256r1]
+    # Secp384r1 comes last, for a peer that takes nothing else; a client
+    # sends no share for it unless a server asks with HelloRetryRequest.
+    # Each connection that does not negotiate a post-quantum group logs a
+    # warning (see `Socket`).
+    property list_of_groups : Array(NamedGroup) = [NamedGroup::X25519MLKEM768, NamedGroup::X25519, NamedGroup::Secp256r1, NamedGroup::Secp384r1]
     # The ALPN protocol names (RFC 7301), in order of preference.
     property list_of_alpn_protocols : Array(String) = [] of String
     property limits : Limits = Limits.new

@@ -51,6 +51,28 @@ describe "Post-quantum follow-ups: wiped keys, seed block form, and failed Clien
     end
   end
 
+  it "raises KeyWiped when a wiped P384::PrivateKey is used" do
+    key = Beryl::Crypto::V1::P384::PrivateKey.generate
+    peer = Beryl::Crypto::V1::P384::PrivateKey.generate.public_key
+    key.is_wiped?.should be_false
+    key.sign("before wipe").should_not be_empty
+    key.shared_secret(peer).size.should eq(48)
+
+    key.wipe
+    key.is_wiped?.should be_true
+    key.to_slice.all?(&.zero?).should be_true
+
+    expect_raises(Beryl::Crypto::KeyWiped, "this P-384 private key was wiped") do
+      key.sign("after wipe")
+    end
+    expect_raises(Beryl::Crypto::KeyWiped, "this P-384 private key was wiped") do
+      key.sign_digest(Beryl::Crypto::V1::SHA384.digest("after wipe"), Beryl::Crypto::V1::SHA384)
+    end
+    expect_raises(Beryl::Crypto::KeyWiped, "this P-384 private key was wiped") do
+      key.shared_secret(peer)
+    end
+  end
+
   {% for entry in [{Beryl::Crypto::V1::MLKEM768, "ML-KEM-768"}, {Beryl::Crypto::V1::MLKEM1024, "ML-KEM-1024"}] %}
     it "raises KeyWiped when a wiped #{{{ entry[1] }}} DecapsulationKey is used" do
       key = {{ entry[0] }}::DecapsulationKey.generate
@@ -82,6 +104,13 @@ describe "Post-quantum follow-ups: wiped keys, seed block form, and failed Clien
     p256_exchange.is_wiped?.should be_true
     expect_raises(Beryl::Crypto::KeyWiped, "this Secp256r1 key exchange was wiped") { p256_exchange.public_key_bytes }
     expect_raises(Beryl::Crypto::KeyWiped, "this Secp256r1 key exchange was wiped") { p256_exchange.shared_secret(p256_peer) }
+
+    p384_exchange = Beryl::TLS::Secp384r1Exchange.new(Beryl::Crypto::V1::P384::PrivateKey.generate)
+    p384_peer = Beryl::Crypto::V1::P384::PrivateKey.generate.public_key.to_uncompressed
+    p384_exchange.wipe
+    p384_exchange.is_wiped?.should be_true
+    expect_raises(Beryl::Crypto::KeyWiped, "this Secp384r1 key exchange was wiped") { p384_exchange.public_key_bytes }
+    expect_raises(Beryl::Crypto::KeyWiped, "this Secp384r1 key exchange was wiped") { p384_exchange.shared_secret(p384_peer) }
 
     hybrid_exchange = Beryl::TLS::X25519MLKEM768Exchange.new(
       Beryl::Crypto::V1::MLKEM768::DecapsulationKey.generate,

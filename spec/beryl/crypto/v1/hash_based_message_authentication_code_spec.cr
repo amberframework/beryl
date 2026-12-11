@@ -203,17 +203,42 @@ describe Beryl::Crypto::V1::HashBasedMessageAuthenticationCode do
       end
 
       it "refuses to check under half the tag or under 80 bits (RFC 2104 section 5)" do
-        expect_raises(Beryl::Crypto::TruncatedTagTooShort, /16 to 32 bytes, not 15/) do
-          HMACSHA256.new(KEY).update(MESSAGE).verify(TAG[0, 15], truncated_to_bytesize: 15)
-        end
-        expect_raises(Beryl::Crypto::TruncatedTagTooShort) do
-          HMACSHA256.new(KEY).update(MESSAGE).verify(TAG, truncated_to_bytesize: 33)
-        end
+        minimum_bytesize = Beryl::Crypto::V1::HashBasedMessageAuthenticationCode::MINIMUM_TRUNCATED_TAG_BYTESIZE
+        minimum_bytesize.should eq(10)
 
-        md5_authentication = Beryl::Crypto::V1::HMAC(Beryl::Crypto::Compatibility::MD5).new(KEY)
-        expect_raises(Beryl::Crypto::TruncatedTagTooShort, /10 to 16 bytes, not 8/) do
-          md5_authentication.update(MESSAGE).verify(Bytes.new(8), truncated_to_bytesize: 8)
-        end
+        {% for names in LIST_OF_HASH_FUNCTION_NAMES + [{"SHA-512/224", "Beryl::Crypto::V1::SHA512_224"}] %}
+          hmac = Beryl::Crypto::V1::HMAC({{ names[1].id }})
+          digest_bytesize = {{ names[1].id }}::DIGEST_SIZE
+          shortest_bytesize = Math.max(digest_bytesize // 2, minimum_bytesize)
+          full_tag = hmac.authenticate(MESSAGE, key: KEY)
+
+          # Smallest valid: max(L / 2, 10) bytes.
+          hmac.new(KEY).update(MESSAGE).verify(full_tag[0, shortest_bytesize], truncated_to_bytesize: shortest_bytesize).should be_true
+          altered_shortest = full_tag[0, shortest_bytesize].dup
+          altered_shortest[shortest_bytesize - 1] ^= 0x01_u8
+          hmac.new(KEY).update(MESSAGE).verify(altered_shortest, truncated_to_bytesize: shortest_bytesize).should be_false
+
+          # Largest valid: full digest size L.
+          hmac.new(KEY).update(MESSAGE).verify(full_tag, truncated_to_bytesize: digest_bytesize).should be_true
+
+          # One step below: shortest - 1.
+          too_short = shortest_bytesize - 1
+          expect_raises(
+            Beryl::Crypto::TruncatedTagTooShort,
+            /\Aa tag from this hash is checked at #{shortest_bytesize} to #{digest_bytesize} bytes, not #{too_short}\z/
+          ) do
+            hmac.new(KEY).update(MESSAGE).verify(full_tag[0, too_short], truncated_to_bytesize: too_short)
+          end
+
+          # One step above: L + 1.
+          too_long = digest_bytesize + 1
+          expect_raises(
+            Beryl::Crypto::TruncatedTagTooShort,
+            /\Aa tag from this hash is checked at #{shortest_bytesize} to #{digest_bytesize} bytes, not #{too_long}\z/
+          ) do
+            hmac.new(KEY).update(MESSAGE).verify(full_tag, truncated_to_bytesize: too_long)
+          end
+        {% end %}
       end
     end
   end
