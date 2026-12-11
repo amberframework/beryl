@@ -45,26 +45,58 @@ describe Beryl::Encoding::DER do
   end
 
   it "refuses nesting deeper than its limit" do
-    bytes = Bytes[0x04, 0x00]
-    40.times { bytes = DerWriter.sequence(bytes) }
-    expect_raises(Beryl::Encoding::LimitExceeded) do
-      reader = Beryl::Encoding::DER::Reader.new(bytes)
-      descend = uninitialized Proc(Beryl::Encoding::DER::Reader, Nil)
-      descend = ->(current : Beryl::Encoding::DER::Reader) do
-        if current.next_is?(Beryl::Encoding::DER::SEQUENCE)
-          current.read_sequence { |inner| descend.call(inner) }
-        else
-          current.read_element
-        end
-        nil
+    descend = uninitialized Proc(Beryl::Encoding::DER::Reader, Int32)
+    descend = ->(current : Beryl::Encoding::DER::Reader) : Int32 do
+      if current.next_is?(Beryl::Encoding::DER::SEQUENCE)
+        current.read_sequence { |inner| descend.call(inner) }
+      else
+        current.read_element
+        current.depth
       end
-      descend.call(reader)
+    end
+
+    # Smallest valid: 0 nesting levels (a bare primitive element).
+    bare = Bytes[0x04, 0x00]
+    descend.call(Beryl::Encoding::DER::Reader.new(bare)).should eq(0)
+
+    # Largest valid: 32 nested SEQUENCEs (default largest_nesting_depth = 32).
+    at_limit = bare
+    32.times { at_limit = DerWriter.sequence(at_limit) }
+    descend.call(Beryl::Encoding::DER::Reader.new(at_limit)).should eq(32)
+
+    # One step above: 33 nested SEQUENCEs raises LimitExceeded with exact message.
+    one_too_deep = DerWriter.sequence(at_limit)
+    expect_raises(Beryl::Encoding::LimitExceeded, /\Aelements nest deeper than 32 levels\z/) do
+      descend.call(Beryl::Encoding::DER::Reader.new(one_too_deep))
     end
   end
 
   it "refuses an input larger than its limit" do
-    expect_raises(Beryl::Encoding::LimitExceeded) do
-      Beryl::Encoding::DER::Reader.new(Bytes.new(100), Beryl::Encoding::DER::Limits.new(largest_input_bytesize: 99))
+    Beryl::Encoding::DER::Limits.new.largest_input_bytesize.should eq(65_536)
+
+    # Smallest valid DER element (2-byte NULL) reads; empty input fails on read_element.
+    Beryl::Encoding::DER::Reader.new(Bytes[0x05, 0x00]).read_element.tag.should eq(Beryl::Encoding::DER::NULL)
+    expect_raises(Beryl::Encoding::MalformedEncoding, /\Aan element was expected, the input ended \(at byte 0\)\z/) do
+      Beryl::Encoding::DER::Reader.new(Bytes.empty).read_element
+    end
+
+    # Largest valid under the default limit: 65,536 bytes (4-byte OCTET STRING header + 65,532 content bytes).
+    at_default_limit = DerWriter.octet_string(Bytes.new(65_532))
+    at_default_limit.size.should eq(65_536)
+    reader = Beryl::Encoding::DER::Reader.new(at_default_limit)
+    reader.read_element(Beryl::Encoding::DER::OCTET_STRING).content.size.should eq(65_532)
+    reader.finish
+
+    # One step above default limit: 65,537 bytes raises LimitExceeded with exact message.
+    expect_raises(Beryl::Encoding::LimitExceeded, /\Athe input has 65537 bytes; the limit is 65536\z/) do
+      Beryl::Encoding::DER::Reader.new(Bytes.new(65_537))
+    end
+
+    # Custom limit: 99 accepted, 100 refused.
+    custom_limits = Beryl::Encoding::DER::Limits.new(largest_input_bytesize: 99)
+    Beryl::Encoding::DER::Reader.new(DerWriter.octet_string(Bytes.new(97)), custom_limits).read_element.content.size.should eq(97)
+    expect_raises(Beryl::Encoding::LimitExceeded, /\Athe input has 100 bytes; the limit is 99\z/) do
+      Beryl::Encoding::DER::Reader.new(Bytes.new(100), custom_limits)
     end
   end
 
