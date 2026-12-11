@@ -4,7 +4,7 @@ name: Zen 3 timing study
 
 on:
   push:
-    branches: [investigation/zen3-timing-2026-12-11]
+    branches: [investigation/zen3-timing-2026-12-11-off]
 
 permissions:
   contents: read
