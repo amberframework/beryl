@@ -106,7 +106,7 @@ One size to know: an ML-DSA-87 certificate is about 7.4 KB and its signature 4.6
 
 ## The CNSA 2.0 profile
 
-`Context#require_cnsa_2_profile` holds every connection made with a context to the Commercial National Security Algorithm Suite 2.0 profile for TLS 1.3 (draft-becker-cnsa2-tls-profile-07), with no fallback: a peer that cannot meet it gets no connection.
+`Context#require_cnsa_2_profile` holds every connection made with a context to negotiation rules aligned with the Commercial National Security Algorithm Suite 2.0 (CNSA 2.0) algorithm choices for TLS 1.3 (`draft-becker-cnsa2-tls-profile-07`), with no fallback: a peer that cannot meet them gets no connection.
 
 ```crystal
 context = Beryl::TLS::Context::Server.new
@@ -116,20 +116,22 @@ context.require_cnsa_2_profile
 ```
 
 > [!IMPORTANT]
-> This applies the profile's negotiation rules. It is not a validation: use in a national security system also requires validated cryptographic modules, and Beryl has none. Certificate status (§11) and the CNSA certificate profile stay with whoever issues the certificates.
+> This profile aligns TLS negotiation with CNSA 2.0 algorithm choices. Certification and formal validation (such as FIPS 140, NIAP, or national security system accreditation) are outside Beryl's scope: Beryl is not a validated cryptographic module. Certificate status (§11) and the CNSA certificate profile stay with whoever issues and validates the certificates.
 
-| Rule of the profile | What Beryl does under it | Section |
+| Rule of the profile | What Beryl checks under it | Section |
 |---|---|---|
 | TLS 1.3 alone | as always | §6 |
 | `TLS_AES_256_GCM_SHA384`, first and alone | the one suite offered and accepted | §7.1 |
 | ML-KEM-1024, first and alone, in supported_groups and key_share | the one group and the one share; a server asks for it with HelloRetryRequest when a client lists it without a share | §7.2 |
 | FIPS 203 checks, `illegal_parameter` on failure | as always for `MLKEM1024` | §5 |
 | `mldsa87` first and alone in signature_algorithms, signature_algorithms_cert and CertificateRequest | the one scheme in each; no GREASE value ahead of it (GREASE is turned off) | §8.1 to §8.3 |
-| Certificates signed with ML-DSA-87, CertificateVerify with ML-DSA-87 | a peer's chain must have an ML-DSA-87 leaf key and an ML-DSA-87 signature on every certificate, else `unsupported_certificate`; the context's own chains are held to the same | §8.4, §8.5 |
-| Each end authenticates the other by a chain to a trusted authority | a client that skips verification starts no handshake, and neither does a context whose certificate verifier was replaced by one that does not declare that it validates chains to a trust anchor (`CertificateVerifier#validates_chain_to_trust_anchor?`; `InsecureVerifier` does not) | §8, §8.4 |
+| Certificates signed with ML-DSA-87, CertificateVerify with ML-DSA-87 | every certificate presented on the wire must carry an ML-DSA-87 signature algorithm and the leaf must hold an ML-DSA-87 key, else `unsupported_certificate`; the context's own configured chains are held to the same | §8.4, §8.5 |
+| Each end authenticates the other by a chain to a trusted authority | a client that skips verification starts no handshake, and neither does a context whose certificate verifier does not declare that it validates chains to a trust anchor (`CertificateVerifier#validates_chain_to_trust_anchor?`; `InsecureVerifier` does not, and subclasses of `WebPkiVerifier` or `ClientCertificateVerifier` do not inherit `true` and must declare it themselves) | §8, §8.4 |
 | The client answers a CertificateRequest with a certificate; an empty client Certificate ends the handshake | a client with no certificate ends the handshake itself (`handshake_failure`, and an error that names the profile); on a server `ClientVerifyMode::Optional` starts no handshake and `Required` answers an empty Certificate with `certificate_required` | §8.4 |
 | `psk_dhe_ke` alone; resumption allowed | as always, with a fresh ML-KEM-1024 exchange. Each ticket records, sealed under the ticket key, whether the handshake it came from met the profile by what it negotiated; a server resumes only a ticket that says so, whichever context sealed it and whenever the ticket key was set, and a client offers only a cached session that did. Tickets and cached sessions from before the call are dropped | §9, §10 |
 | No early_data | as always | §12 |
+
+**What the profile checks vs. what stays with the verifier.** The profile itself checks the context settings, the negotiated suite and group, every `CertificateVerify` scheme, the leaf public key type and `signature_algorithm` on every certificate presented on the wire (and on every chain configured on the context), and the ticket/session-cache profile flag. It leaves to the configured `CertificateVerifier` and `TrustStore` all path-validation work: cryptographic verification of the signatures linking the chain, path building to a trust anchor, the trust anchor's own key and signature algorithm (since trust anchors live in the `TrustStore` and need not appear on the wire), validity windows, X.509 extensions, hostname/IP matching, and revocation checking.
 
 The profile is a property of the whole context, checked twice:
 
@@ -140,7 +142,7 @@ Every setting of a context has a written decision (set by the profile, checked, 
 
 A server that receives the profile's values among others selects the profile's values, as the draft asks ("MUST select ... if offered"); a peer that cannot use them gets no connection.
 
-**Asking a connection.** `Socket#meets_cnsa_2_profile?` answers from what one handshake negotiated, whether or not its context required the profile: the suite, the group, the scheme of every CertificateVerify and the signature on every certificate presented, or, for a resumed session, the ticket's record and the fresh exchange. `Socket#cnsa_2_profile_violation` says which rule a connection missed. Under the profile a handshake that would answer false ends with `handshake_failure` instead of connecting. Like the switch, the answer is about negotiation and is not a validation.
+**Asking a connection.** `Socket#meets_cnsa_2_profile?` answers from what one handshake negotiated, whether or not its context required the profile: the suite, the group, the scheme of every CertificateVerify and the leaf key and signature algorithm on every certificate presented on the wire, or, for a resumed session, the ticket's record and the fresh exchange. `Socket#cnsa_2_profile_violation` says which rule a connection missed. Under the profile a handshake that would answer false ends with `handshake_failure` instead of connecting. Like the switch, the answer reflects negotiation alignment with CNSA 2.0 algorithm choices; certification and validation remain outside Beryl's scope.
 
 Not covered: external pre-shared keys (§9; Beryl has none), DTLS (§13; Beryl has none), and fetching revocation lists or OCSP answers (§11).
 
