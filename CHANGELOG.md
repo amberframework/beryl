@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+## 0.2.11 (2026-12-10)
+
+New hashes and AES modes, and faster compiles. SHA3-224, SHA3-384 and
+SHA-512/224 join the hashes; AES-CTR is new, and AES-CBC takes whole
+blocks without padding and a message in parts. The assembly macros build
+their text in linear time, so type inference of a program that uses the
+hashes and ciphers allocates a third to two thirds less. A certificate
+that carries a critical policyConstraints extension now fails
+verification. Update for the new algorithms or the faster builds, and
+check the certificate change if you verify chains that carry that
+extension.
+
 - Compile time: the ARMv8 and x86-64 assembly macros collect their text as
   an array of pieces and join it once, where they added each piece to a
   growing string (which copied the whole string on every addition).
@@ -11,25 +23,25 @@
   1,836 MB to 1,202 MB for a reference web application on arm64. The
   assembly is byte for byte what it was: a new spec
   (`spec/beryl/crypto/assembly_templates_spec.cr`) builds every expansion
-  for both processors and compares it with the recorded text.
+  for both processors and compares it with the recorded text. (#216)
 - Hashes: SHA3-224 and SHA3-384 (FIPS 202, `V1::SHA3_224` and
   `V1::SHA3_384`) and SHA-512/224 (FIPS 180-4 §6.6, `V1::SHA512_224`),
   each a `::Digest`. They pass the NIST CAVP short-message, long-message
   and Monte Carlo files, which are pinned by sha256 like the others, and
   OpenSSL's digests at the lengths where their padding changes shape.
-  SHA-512/224 runs on the same SHA-512 instructions as SHA-512.
+  SHA-512/224 runs on the same SHA-512 instructions as SHA-512. (#211)
 - Ciphers: AES-CTR (`Compatibility::AESCTR`, SP 800-38A §6.5) under
   16, 24 and 32-byte keys, counting a 16-byte initial counter block up
   as one 128-bit number that wraps at 2^128 as OpenSSL does. It runs on
   the counter-mode code AES-GCM already uses, cut where the counter's
-  last four bytes wrap.
+  last four bytes wrap. (#214)
 - Ciphers: AES-CBC takes `padding: :none` (a message of whole blocks,
   `MessageNotWholeBlocks` otherwise), and AES-CBC and AES-CTR take a
   message in parts with `start_encryption` and `start_decryption`
   (`update`, then `final`). New errors `MessageNotWholeBlocks` and
   `StreamEnded`. Both modes pass the SP 800-38A Appendix F examples,
   whole and split at every byte, and the cipher differential against
-  libcrypto, which now covers them.
+  libcrypto, which now covers them. (#214)
 - Certificates: refuse a critical policyConstraints extension Beryl does
   not process (RFC 5280 §4.2). Beryl does not run the certificate policy
   processing of RFC 5280 §6.1 that acts on requireExplicitPolicy and
@@ -38,7 +50,7 @@
   carries it critical (leaf, intermediate or trust anchor) now fails
   verification with "an unknown critical extension". A non-critical
   policyConstraints was already refused (RFC 5280 §4.2.1.11 requires it
-  critical).
+  critical). (#192)
 
 ## 0.2.10 (2026-12-08)
 
