@@ -51,8 +51,8 @@ describe "Post-quantum follow-ups: wiped keys, seed block form, and failed Clien
     end
   end
 
-  it "raises KeyWiped when a wiped MLKEM768 or MLKEM1024 DecapsulationKey is used" do
-    {% for entry in [{Beryl::Crypto::V1::MLKEM768, "ML-KEM-768"}, {Beryl::Crypto::V1::MLKEM1024, "ML-KEM-1024"}] %}
+  {% for entry in [{Beryl::Crypto::V1::MLKEM768, "ML-KEM-768"}, {Beryl::Crypto::V1::MLKEM1024, "ML-KEM-1024"}] %}
+    it "raises KeyWiped when a wiped #{{{ entry[1] }}} DecapsulationKey is used" do
       key = {{ entry[0] }}::DecapsulationKey.generate
       encapsulation = key.encapsulation_key.encapsulate
       key.is_wiped?.should be_false
@@ -65,8 +65,8 @@ describe "Post-quantum follow-ups: wiped keys, seed block form, and failed Clien
       expect_raises(Beryl::Crypto::KeyWiped, "this #{{{ entry[1] }}} decapsulation key was wiped") do
         key.decapsulate(encapsulation.ciphertext)
       end
-    {% end %}
-  end
+    end
+  {% end %}
 
   it "raises KeyWiped when any wiped Beryl::TLS::KeyExchange is used" do
     x25519_exchange = Beryl::TLS::X25519Exchange.new(Beryl::Crypto::V1::X25519::PrivateKey.generate)
@@ -101,8 +101,8 @@ describe "Post-quantum follow-ups: wiped keys, seed block form, and failed Clien
     expect_raises(Beryl::Crypto::KeyWiped, "this MLKEM1024 key exchange was wiped") { mlkem_exchange.shared_secret(mlkem_server_share) }
   end
 
-  it "wipes the yielded seed copy in DecapsulationKey#seed(&) even when the block raises" do
-    {% for kem in [Beryl::Crypto::V1::MLKEM768, Beryl::Crypto::V1::MLKEM1024] %}
+  {% for kem in [Beryl::Crypto::V1::MLKEM768, Beryl::Crypto::V1::MLKEM1024] %}
+    it "wipes the yielded seed copy in #{{{ kem }}::PARAMETER_SET_NAME} DecapsulationKey#seed(&) even when the block raises" do
       d = Bytes.new(32) { |index| (index + 1).to_u8 }
       z = Bytes.new(32) { |index| (index + 0x41).to_u8 }
       key = {{ kem }}::DecapsulationKey.from_seed(d, z)
@@ -137,8 +137,8 @@ describe "Post-quantum follow-ups: wiped keys, seed block form, and failed Clien
       key.wipe
       key.seed { was_called = true }.should be_nil
       was_called.should be_false
-    {% end %}
-  end
+    end
+  {% end %}
 
   it "wipes the first ClientHello key shares immediately when writing the ClientHello fails" do
     randomness = TlsHarness::FixedRandomness.new
@@ -163,4 +163,37 @@ describe "Post-quantum follow-ups: wiped keys, seed block form, and failed Clien
     standalone_x25519_key.is_wiped?.should be_true
     standalone_x25519_key.to_slice.all?(&.zero?).should be_true
   end
+
+  {% for entry in [{Beryl::Crypto::V1::MLKEM768, "ML-KEM-768"}, {Beryl::Crypto::V1::MLKEM1024, "ML-KEM-1024"}] %}
+    it "recovers the same m′ for a valid #{{{ entry[1] }}} ciphertext and a 1-LSB-flipped invalid ciphertext while rejecting implicitly" do
+      d = Bytes.new(32) { |index| (index + 3).to_u8 }
+      z = Bytes.new(32) { |index| (index + 0x51).to_u8 }
+      message = Bytes.new(32) { |index| (index + 0x21).to_u8 }
+      key = {{ entry[0] }}::DecapsulationKey.from_seed(d, z)
+      encapsulation = key.encapsulation_key.encapsulate(message)
+      altered = encapsulation.ciphertext.dup
+      altered[0] ^= 1_u8
+
+      key.decrypt_message_for_check(encapsulation.ciphertext).should eq(message)
+      key.decrypt_message_for_check(altered).should eq(message)
+      key.decapsulate(encapsulation.ciphertext).should eq(encapsulation.shared_secret)
+      key.decapsulate(altered).should_not eq(encapsulation.shared_secret)
+
+      expected_size = {{ entry[0] }}::CIPHERTEXT_SIZE
+      expect_raises(Beryl::Crypto::CiphertextSizeMismatch, "an #{{{ entry[1] }}} ciphertext is #{expected_size} bytes, not 0") do
+        key.decrypt_message_for_check(Bytes.empty)
+      end
+      expect_raises(Beryl::Crypto::CiphertextSizeMismatch, "an #{{{ entry[1] }}} ciphertext is #{expected_size} bytes, not #{expected_size - 1}") do
+        key.decrypt_message_for_check(Bytes.new(expected_size - 1))
+      end
+      expect_raises(Beryl::Crypto::CiphertextSizeMismatch, "an #{{{ entry[1] }}} ciphertext is #{expected_size} bytes, not #{expected_size + 1}") do
+        key.decrypt_message_for_check(Bytes.new(expected_size + 1))
+      end
+
+      key.wipe
+      expect_raises(Beryl::Crypto::KeyWiped, "this #{{{ entry[1] }}} decapsulation key was wiped") do
+        key.decrypt_message_for_check(encapsulation.ciphertext)
+      end
+    end
+  {% end %}
 end

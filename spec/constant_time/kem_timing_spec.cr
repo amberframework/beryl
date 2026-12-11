@@ -5,13 +5,16 @@ require "./hmac_timing_spec"
 #     crystal-alpha spec --release --tag constant_time spec/constant_time/kem_timing_spec.cr
 #
 # Decapsulation reads the secret ŝ and z and computes from the ciphertext a
-# message, a re-encryption and a verdict that must stay secret. Three
+# message, a re-encryption and a verdict that must stay secret. Four
 # checks:
 #   - one fixed ciphertext against fresh random ciphertexts (all of them
 #     rejected implicitly);
 #   - valid ciphertexts against the same ciphertexts with one bit flipped,
 #     the check that the re-encryption comparison and the choice between K′
 #     and J(z ‖ c) take one time whatever the verdict;
+#   - a valid ciphertext against an invalid one that decrypts to the same
+#     m′, so G(m′ ‖ h) and K-PKE.Encrypt run on identical inputs and only
+#     the comparison and secret choice differ;
 #   - key generation (K-PKE.KeyGen) under all-zero σ and z against random
 #     σ and z, with ρ held fixed: ρ is public and the matrix sampler may take
 #     longer for one ρ than another, as FIPS 203 allows.
@@ -98,6 +101,51 @@ if RequestedSpecTag.includes?("constant_time")
         end
 
         HmacTimingCheck.report("#{{{ kem }}::PARAMETER_SET_NAME} decapsulation, valid against invalid ciphertexts", measurement)
+        measurement.shows_no_leak?.should be_true, measurement.replay.message
+      end
+
+      it "decapsulates a valid ciphertext in the same time as an invalid one that decrypts to the same m′" do
+        measurement, generator = KemTimingCheck.new_measurement(54_u64 + {{ stream_offset }})
+        key = KemTimingCheck.key_from_seed({{ kem }}, measurement, generator)
+        # Flip bit 0 of byte 0 (the least significant bit of the first compressed
+        # u coefficient) so the perturbation to w is tiny and K-PKE.Decrypt still
+        # recovers the exact same m′. Both classes then run G(m′ ‖ h) and
+        # K-PKE.Encrypt on identical inputs, isolating the re-encryption
+        # comparison and constant-time choice between K′ and J(z ‖ c).
+        message = Bytes.new({{ kem }}::SEED_SIZE)
+        valid_ciphertext = Bytes.empty
+        invalid_ciphertext = Bytes.empty
+        loop do
+          generator.random_bytes(message)
+          valid_ciphertext = key.encapsulation_key.encapsulate(message).ciphertext
+          invalid_ciphertext = valid_ciphertext.dup
+          invalid_ciphertext[0] ^= 1_u8
+          break if key.decrypt_message_for_check(valid_ciphertext) == message &&
+                   key.decrypt_message_for_check(invalid_ciphertext) == message
+        end
+        measurement.replay.note("message m′", message)
+        measurement.replay.note("valid ciphertext", valid_ciphertext)
+        measurement.replay.note("invalid ciphertext", invalid_ciphertext)
+        key.decapsulate(valid_ciphertext).should_not eq(key.decapsulate(invalid_ciphertext))
+
+        list_of_ciphertexts = Bytes.new(KemTimingCheck::BATCH_SIZE * {{ kem }}::CIPHERTEXT_SIZE)
+
+        fill_batch = ->(list_of_classes : Array(Bool)) do
+          list_of_classes.each_with_index do |is_second_class, slot|
+            ciphertext = HmacTimingCheck.slot_of(list_of_ciphertexts, slot, {{ kem }}::CIPHERTEXT_SIZE)
+            valid_ciphertext.copy_to(ciphertext)
+            ciphertext[0] ^= is_second_class ? 1_u8 : 0_u8
+          end
+          nil
+        end
+        prepare = ->(slot : Int32) { nil }
+        Beryl::Crypto::DataIndependentTiming.run do
+          measurement.run(fill_batch, prepare) do |slot|
+            key.decapsulate(HmacTimingCheck.slot_of(list_of_ciphertexts, slot, {{ kem }}::CIPHERTEXT_SIZE))
+          end
+        end
+
+        HmacTimingCheck.report("#{{{ kem }}::PARAMETER_SET_NAME} decapsulation, valid against invalid with m′ fixed", measurement)
         measurement.shows_no_leak?.should be_true, measurement.replay.message
       end
 
