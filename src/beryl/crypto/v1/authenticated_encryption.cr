@@ -57,6 +57,17 @@ module Beryl::Crypto::V1
     # Raises `NonceSizeMismatch` unless this cipher accepts *nonce*.
     protected abstract def ensure_nonce_is_accepted(nonce : Bytes) : Nil
 
+    # Checks cipher-specific limits before sealing *plaintext_bytesize* bytes
+    # with *associated_data_bytesize* bytes of associated data under *nonce*.
+    protected def ensure_encryption_is_within_limits(nonce : Bytes, plaintext_bytesize : Int32, associated_data_bytesize : Int32) : Nil
+    end
+
+    # Checks cipher-specific limits before opening or authenticating
+    # *ciphertext_bytesize* bytes with *associated_data_bytesize* bytes of
+    # associated data under *nonce*.
+    protected def ensure_decryption_is_within_limits(nonce : Bytes, ciphertext_bytesize : Int32, associated_data_bytesize : Int32) : Nil
+    end
+
     # XORs *input* into *output* with the keystream of *nonce*.
     protected abstract def apply_keystream(nonce : Bytes, input : Bytes, output : Bytes) : Nil
 
@@ -110,11 +121,13 @@ module Beryl::Crypto::V1
           "the encrypted message is #{plaintext_bytes.size + @tag_bytesize} bytes, the buffer holds #{ciphertext_and_tag.size}"
         )
       end
+      associated_data_bytes = associated_data.to_slice
+      ensure_encryption_is_within_limits(nonce, plaintext_bytes.size, associated_data_bytes.size)
 
       ciphertext = ciphertext_and_tag[0, plaintext_bytes.size]
       full_tag_storage = uninitialized UInt8[FULL_TAG_BYTESIZE]
       DataIndependentTiming.run do
-        seal(nonce, associated_data.to_slice, plaintext_bytes, ciphertext, full_tag_storage.to_slice)
+        seal(nonce, associated_data_bytes, plaintext_bytes, ciphertext, full_tag_storage.to_slice)
         full_tag_storage.to_slice[0, @tag_bytesize].copy_to(ciphertext_and_tag[plaintext_bytes.size, @tag_bytesize])
         SecretWiping.wipe(full_tag_storage.to_slice)
       end
@@ -150,11 +163,13 @@ module Beryl::Crypto::V1
           "the plaintext is #{ciphertext_and_tag.size - @tag_bytesize} bytes, the buffer holds #{plaintext.size}"
         )
       end
+      associated_data_bytes = associated_data.to_slice
+      ensure_decryption_is_within_limits(nonce, plaintext.size, associated_data_bytes.size)
 
       # `open` reveals its verdict where it computes it; revealing it again
       # here tells the secret-flow check that the caller sees a public value.
       is_authentic = Declassification.reveal(DataIndependentTiming.run do
-        open(nonce, associated_data.to_slice, ciphertext_and_tag[0, plaintext.size],
+        open(nonce, associated_data_bytes, ciphertext_and_tag[0, plaintext.size],
           ciphertext_and_tag[plaintext.size, @tag_bytesize], plaintext)
       end)
       # The same buffer on a failure from every cipher and every path: zeros.
@@ -171,9 +186,11 @@ module Beryl::Crypto::V1
       return false if ciphertext_and_tag.size < @tag_bytesize
 
       ciphertext_bytesize = ciphertext_and_tag.size - @tag_bytesize
+      associated_data_bytes = associated_data.to_slice
+      ensure_decryption_is_within_limits(nonce, ciphertext_bytesize, associated_data_bytes.size)
       full_tag_storage = uninitialized UInt8[FULL_TAG_BYTESIZE]
       tags_match = DataIndependentTiming.run do
-        compute_tag(nonce, associated_data.to_slice, ciphertext_and_tag[0, ciphertext_bytesize], full_tag_storage.to_slice)
+        compute_tag(nonce, associated_data_bytes, ciphertext_and_tag[0, ciphertext_bytesize], full_tag_storage.to_slice)
         ::Crypto::Subtle.constant_time_compare(
           full_tag_storage.to_slice[0, @tag_bytesize],
           ciphertext_and_tag[ciphertext_bytesize, @tag_bytesize]

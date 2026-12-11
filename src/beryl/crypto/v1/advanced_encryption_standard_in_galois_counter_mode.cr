@@ -32,10 +32,30 @@ module Beryl::Crypto::V1
     NONCE_BYTESIZE = 12
 
     # The tag sizes SP 800-38D §5.2.1.2 defines, in bytes. Sizes under 12
-    # exist for formats that already use them; a short tag is easy to forge.
+    # exist for formats that already use them; a short tag is easy to forge,
+    # and enforces the combined length and decryption count limits of
+    # SP 800-38D Appendix C (Table 1 for 4-byte tags, Table 2 for 8-byte tags).
     LIST_OF_TAG_BYTESIZES = [16, 15, 14, 13, 12, 8, 4]
 
+    # SP 800-38D Appendix C Table 1 (32-bit tags, row 6): at most 2^10 bytes
+    # of ciphertext and associated data per packet, and at most 2^11
+    # authenticated decryptions under one key.
+    SHORT_TAG_32_BIT_LARGEST_PACKET_BYTESIZE = 1_024
+    SHORT_TAG_32_BIT_MOST_DECRYPTIONS        = 1_u64 << 11
+
+    # SP 800-38D Appendix C Table 2 (64-bit tags, row 1): at most 2^15 bytes
+    # of ciphertext and associated data per packet, and at most 2^32
+    # authenticated decryptions under one key.
+    SHORT_TAG_64_BIT_LARGEST_PACKET_BYTESIZE = 32_768
+    SHORT_TAG_64_BIT_MOST_DECRYPTIONS        = 1_u64 << 32
+
+    # SP 800-38D §8.3: at most 2^32 authenticated encryptions under one key
+    # when using nonces whose length is not 96 bits (12 bytes).
+    LARGEST_NON_STANDARD_NONCE_ENCRYPTION_COUNT = 1_u64 << 32
+
     @round_count : Int32
+    @non_standard_nonce_encryption_count = Atomic(UInt64).new(0_u64)
+    @short_tag_decryption_count = Atomic(UInt64).new(0_u64)
 
     # The portable code's round keys and hash key; empty when the processor's
     # instructions run.
@@ -84,6 +104,22 @@ module Beryl::Crypto::V1
       NONCE_BYTESIZE
     end
 
+    # :nodoc:
+    #
+    # Sets the non-12-byte-nonce encryption count so boundary specs can
+    # exercise the SP 800-38D §8.3 limit without running 2^32 encryptions.
+    def set_non_standard_nonce_encryption_count_for_testing(count : UInt64) : Nil
+      @non_standard_nonce_encryption_count.set(count)
+    end
+
+    # :nodoc:
+    #
+    # Sets the short-tag decryption count so boundary specs can exercise the
+    # SP 800-38D Appendix C decryption limits without running 2^32 decryptions.
+    def set_short_tag_decryption_count_for_testing(count : UInt64) : Nil
+      @short_tag_decryption_count.set(count)
+    end
+
     # Zeroes the expanded round keys and the GHASH key state (the portable
     # code's words, or the processor code's round key bytes and hash key powers).
     protected def wipe_key_material : Nil
@@ -95,6 +131,63 @@ module Beryl::Crypto::V1
 
     protected def ensure_nonce_is_accepted(nonce : Bytes) : Nil
       raise NonceSizeMismatch.new("a GCM nonce holds at least one byte") if nonce.empty?
+    end
+
+    protected def ensure_encryption_is_within_limits(nonce : Bytes, plaintext_bytesize : Int32, associated_data_bytesize : Int32) : Nil
+      ensure_short_tag_packet_size(plaintext_bytesize, associated_data_bytesize)
+      return if nonce.size == NONCE_BYTESIZE
+
+      loop do
+        current = @non_standard_nonce_encryption_count.get
+        if current >= LARGEST_NON_STANDARD_NONCE_ENCRYPTION_COUNT
+          raise InvocationLimitReached.new(
+            "AES-GCM allows at most #{LARGEST_NON_STANDARD_NONCE_ENCRYPTION_COUNT} encryptions with non-12-byte nonces under one key (SP 800-38D §8.3)"
+          )
+        end
+        _, swapped = @non_standard_nonce_encryption_count.compare_and_set(current, current + 1_u64)
+        return if swapped
+      end
+    end
+
+    protected def ensure_decryption_is_within_limits(nonce : Bytes, ciphertext_bytesize : Int32, associated_data_bytesize : Int32) : Nil
+      ensure_short_tag_packet_size(ciphertext_bytesize, associated_data_bytesize)
+      limit = short_tag_decryption_limit
+      return unless limit
+
+      loop do
+        current = @short_tag_decryption_count.get
+        if current >= limit
+          article = @tag_bytesize == 8 ? "an" : "a"
+          raise InvocationLimitReached.new(
+            "AES-GCM with #{article} #{@tag_bytesize}-byte tag allows at most #{limit} decryptions under one key (SP 800-38D Appendix C)"
+          )
+        end
+        _, swapped = @short_tag_decryption_count.compare_and_set(current, current + 1_u64)
+        return if swapped
+      end
+    end
+
+    private def ensure_short_tag_packet_size(message_bytesize : Int32, associated_data_bytesize : Int32) : Nil
+      limit = case @tag_bytesize
+              when 4 then SHORT_TAG_32_BIT_LARGEST_PACKET_BYTESIZE
+              when 8 then SHORT_TAG_64_BIT_LARGEST_PACKET_BYTESIZE
+              else        return
+              end
+      combined = message_bytesize.to_i64 + associated_data_bytesize.to_i64
+      return if combined <= limit
+
+      article = @tag_bytesize == 8 ? "an" : "a"
+      raise MessageTooLong.new(
+        "AES-GCM with #{article} #{@tag_bytesize}-byte tag takes at most #{limit} bytes of message and associated data, not #{combined}"
+      )
+    end
+
+    private def short_tag_decryption_limit : UInt64?
+      case @tag_bytesize
+      when 4 then SHORT_TAG_32_BIT_MOST_DECRYPTIONS
+      when 8 then SHORT_TAG_64_BIT_MOST_DECRYPTIONS
+      else        nil
+      end
     end
 
     protected def apply_keystream(nonce : Bytes, input : Bytes, output : Bytes) : Nil
