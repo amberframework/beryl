@@ -13,7 +13,7 @@ jobs:
   study:
     name: Study ${{ matrix.draw }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
@@ -52,11 +52,33 @@ jobs:
             counts.sort.each { |n, c| puts "#{c["div"]} div, #{c["jcc"]} jcc, #{c["cmov"]} cmov, #{c["instructions"]} instructions: #{n[0, 200]}" }
           ' | tee machine_code.txt
           echo "functions with a division: $(grep -cv '^0 div' machine_code.txt)"
-      - name: Run the study pinned to one processor
+      - name: Fetch the published vectors kept out of git (checked by sha256)
+        run: ruby scripts/fetch_vectors.rb --missing
+      - name: "CI's own timing step, then its three Zen 3 failures four more times each"
         run: |
           lscpu | sed -n 's/^Model name: *//p' > processor.txt
-          taskset -c 1 ./zen3_timing_study 3 > results.jsonl
+          crystal build --release spec/constant_time/hmac_timing_spec.cr spec/constant_time/cipher_timing_spec.cr spec/constant_time/public_key_timing_spec.cr spec/constant_time/kem_timing_spec.cr spec/constant_time/signature_timing_spec.cr -o constant_time_specs
+          set +e
+          taskset -c 1 ./constant_time_specs --tag constant_time > ci_step.log 2>&1
+          echo "CI step exit status $?"
+          for repeat in 1 2 3 4; do
+            taskset -c 1 ./constant_time_specs --tag constant_time --example "response z = y" >> repeats.log 2>&1
+            taskset -c 1 ./constant_time_specs --tag constant_time --example "P-256 signs in the same time" >> repeats.log 2>&1
+            taskset -c 1 ./constant_time_specs --tag constant_time --example "P-256 multiplies the generator" >> repeats.log 2>&1
+          done
+          set -e
+          grep "constant time," ci_step.log repeats.log | grep -E "leak by" | sed 's/^/  /' | cut -c1-400
+        env:
+          BERYL_CONSTANT_TIME_MEASUREMENTS: "1000000"
+          BERYL_PUBLIC_KEY_CONSTANT_TIME_MEASUREMENTS: "100000"
+          BERYL_KEM_CONSTANT_TIME_MEASUREMENTS: "100000"
+          BERYL_SIGNATURE_CONSTANT_TIME_MEASUREMENTS: "20000"
+      - name: Run the study pinned to one processor
+        run: |
+          taskset -c 1 ./zen3_timing_study ${{ env.STUDY_CYCLES }} > results.jsonl
           wc -l results.jsonl
+        env:
+          STUDY_CYCLES: "1"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
@@ -64,4 +86,6 @@ jobs:
           path: |
             results.jsonl
             processor.txt
+            ci_step.log
+            repeats.log
             machine_code.txt
