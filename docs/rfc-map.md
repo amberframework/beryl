@@ -322,17 +322,17 @@ Certificate and CRL parsing and the path validation `ChainVerification` runs (We
 
 | Feature | RFC section | Source | Specs | Limits | Boundary-tested | Gap issue |
 |---|---|---|---|---|---|---|
-| Certificate structure and version | RFC 5280 4.1, 4.1.2.1 Version | `src/beryl/certificates/certificate.cr:88-163` (version at 109-121) | `spec/certificates/encoding_spec.cr`: "refuses a certificate whose explicit version is #{description}" (v1 written out), (a version past v3), (a negative version), (a version over 32 bits); "verifies a real chain against the Mozilla roots" | explicit version value 1..2 (v2, v3); v1 only by omission; path validation accepts version 3 only (`common_profile_violation`, `src/beryl/certificates/chain_verification.cr:195-228`) | partial: 0 (explicit v1) and 3 refused with exact messages, v3 read from real certificates; v2 (value 1) as the smallest explicit version not asserted | [CERT-15](#cert-15) in [#190](https://github.com/amberframework/beryl/issues/190) |
+| Certificate structure and version | RFC 5280 4.1, 4.1.2.1 Version | `src/beryl/certificates/certificate.cr:88-163` (version at 109-121) | `spec/certificates/encoding_spec.cr`: "refuses a certificate whose explicit version is #{description}"; `spec/certificates/x509_profile_and_extension_limits_spec.cr`: "parses implicit v1, explicit v2 and v3, refuses explicit v1 and v4+, and refuses v2 in path validation" | explicit version value 1..2 (v2, v3); v1 only by omission; path validation accepts version 3 only (`common_profile_violation`, `src/beryl/certificates/chain_verification.cr:195-228`) | yes: implicit v1, explicit v2/v3 accepted; explicit v1, v4+ and v2 in path validation refused with exact reason |  |
 | Signature algorithm equal inside and outside the signed part | RFC 5280 4.1.1.2 | `src/beryl/certificates/certificate.cr:157-159` | none | equality rule, no numeric limit | no | [CERT-42](#cert-42) in [#190](https://github.com/amberframework/beryl/issues/190) |
-| Serial number positive, non-zero, at most 20 octets | RFC 5280 4.1.2.2 Serial Number | `src/beryl/certificates/chain_verification.cr:232-240` | `spec/certificates/x509_limbo_spec.cr`: "decides every applicable case as expected" (`rfc5280::serial::too-long`, `::zero`, `::negative`, verdict only) | 1 to 20 octets of magnitude (literal `20`); not applied to trust anchors | partial: too long, zero and negative refused by verdict only; 20 octets accepted and 21 refused with the reason are not asserted | [CERT-16](#cert-16) in [#190](https://github.com/amberframework/beryl/issues/190) |
-| Validity window, both ends inclusive, at whole seconds | RFC 5280 4.1.2.5 Validity, 6.1.3(a)(2) | `src/beryl/certificates/certificate.cr:252-256`, `src/beryl/certificates/chain_verification.cr:148-150`, `src/beryl/certificates/chain_verification.cr:485-491` | `spec/certificates/x509_limbo_spec.cr` (`rfc5280::validity::notbefore-exact`, `::notafter-exact`, `::expired-1-second`, `::not-yet-valid-1-second`, verdict only); `spec/beryl/tls/handshake_spec.cr`: "refuses an expired certificate (certificate_expired)" | notBefore <= time <= notAfter | partial: all four edges asserted by verdict only; the `LeafExpiredOrNotYetValid` reason is not asserted at the edges | [CERT-17](#cert-17) in [#190](https://github.com/amberframework/beryl/issues/190) |
-| Unique identifiers and extensions by version; non-empty, non-repeated extension list | RFC 5280 4.1.2.8, 4.1.2.9, 4.2 | `src/beryl/certificates/certificate.cr:130-145`, `src/beryl/certificates/certificate.cr:183-189` | none | extensions list holds at least 1 extension; each extension at most once | no | [CERT-18](#cert-18) in [#190](https://github.com/amberframework/beryl/issues/190), [CERT-19](#cert-19) in [#190](https://github.com/amberframework/beryl/issues/190) |
+| Serial number positive, non-zero, at most 20 octets | RFC 5280 4.1.2.2 Serial Number | `src/beryl/certificates/chain_verification.cr:232-240` | `spec/certificates/x509_limbo_spec.cr`; `spec/certificates/x509_profile_and_extension_limits_spec.cr`: "accepts 1 and 20 octets of magnitude (with 0x00 sign byte) and refuses 0, negative, and 21 octets" | 1 to 20 octets of magnitude (literal `20`); not applied to trust anchors | yes: 1 and 20 octets accepted; 0, negative, and 21 octets refused with `LeafProfileViolation` and exact message |  |
+| Validity window, both ends inclusive, at whole seconds | RFC 5280 4.1.2.5 Validity, 6.1.3(a)(2) | `src/beryl/certificates/certificate.cr:252-256`, `src/beryl/certificates/chain_verification.cr:148-150`, `src/beryl/certificates/chain_verification.cr:485-491` | `spec/certificates/x509_limbo_spec.cr`; `spec/beryl/tls/handshake_spec.cr`; `spec/certificates/x509_profile_and_extension_limits_spec.cr`: "accepts notBefore, notAfter, and notAfter + 0.5 s, and refuses notBefore - 1 s and notAfter + 1 s with LeafExpiredOrNotYetValid / certificate_expired" | notBefore <= time <= notAfter | yes: notBefore, notAfter, notAfter + 0.5 s accepted; notBefore - 1 s and notAfter + 1 s refused with `LeafExpiredOrNotYetValid` and `certificate_expired` |  |
+| Unique identifiers and extensions by version; non-empty, non-repeated extension list | RFC 5280 4.1.2.8, 4.1.2.9, 4.2 | `src/beryl/certificates/certificate.cr:130-145`, `src/beryl/certificates/certificate.cr:183-189` | `spec/certificates/x509_profile_and_extension_limits_spec.cr`: "parses 1 extension on v3 and unique identifier on v2, and refuses duplicate extensions, empty extensions, v2 extensions, and v1 unique identifier" | extensions list holds at least 1 extension; each extension at most once | yes: 1 extension on v3 & UID on v2 accepted; duplicate, empty, v2 extensions & v1 UID refused with exact `MalformedCertificate` |  |
 | Critical extensions Beryl does not understand are refused | RFC 5280 4.2, 4.2.1.11, 6.1 | `src/beryl/certificates/certificate.cr:57-73`, `src/beryl/certificates/certificate.cr:231-233`, `src/beryl/certificates/chain_verification.cr:197-230` | `spec/certificates/policy_constraints_spec.cr`: "verifies the chain without the extension, the critical extensions Beryl processes included", "refuses a chain whose intermediate carries a critical policyConstraints, as an unknown critical extension", "still refuses a non-critical policyConstraints, which RFC 5280 requires critical", "refuses a leaf that carries a critical policyConstraints, as an unknown critical extension", "refuses a trust anchor that carries a critical policyConstraints, as an unknown critical extension"; "an extension Beryl does not know": "is accepted on the leaf and an intermediate when not critical", "refuses the leaf when critical", "refuses an intermediate when critical"; `spec/certificates/x509_limbo_spec.cr` (verdict only) | `Certificate::LIST_OF_UNDERSTOOD_EXTENSIONS` (9 extensions; policyConstraints is not one, since Beryl does not run RFC 5280 6.1 policy processing, so a certificate with policyConstraints is refused whether or not it is critical) | yes: an unknown extension non-critical on the leaf and an intermediate verifies, and critical on either is refused with "an unknown critical extension"; a critical policyConstraints on the leaf, an intermediate or the anchor is refused with that reason; critical basicConstraints, keyUsage, certificatePolicies and nameConstraints on an intermediate verify | [CERT-43](#cert-43) in [#190](https://github.com/amberframework/beryl/issues/190) |
-| basicConstraints and pathLenConstraint | RFC 5280 4.2.1.9, 6.1.4(k), (l), (m) | `src/beryl/certificates/extensions.cr:51-62`, `src/beryl/certificates/chain_verification.cr:244-266`, `src/beryl/certificates/chain_verification.cr:511-519` | `spec/certificates/x509_limbo_spec.cr` (`pathlen::ee-with-intermediate-pathlen-0`, `::intermediate-violates-pathlen-0`, `::self-issued-certs-pathlen` and others, verdict only) | pathLenConstraint 0 and up (negative refused, "a negative path length constraint"); non-self-issued intermediates below an issuer <= its pathLenConstraint; issuers need cA and a critical basicConstraints | partial: pathLen 0 with 0 intermediates accepted and with 1 refused by verdict only; a negative pathLen and the exact reason are not asserted | [CERT-20](#cert-20) in [#190](https://github.com/amberframework/beryl/issues/190) |
-| keyUsage | RFC 5280 4.2.1.3 | `src/beryl/certificates/extensions.cr:64-73`, `src/beryl/certificates/chain_verification.cr:252-253`, `src/beryl/certificates/chain_verification.cr:310-316` | `spec/certificates/encoding_spec.cr`: "refuses a key usage with no bit set (RFC 5280 §4.2.1.3)"; `spec/beryl/tls/handshake_spec.cr`: "refuses a leaf whose key usage leaves out digitalSignature, even without verification (bad_certificate)" | at least 1 bit set; at most 16 bits in the BIT STRING (literal `16`, while the message says "more than 9 bits"; RFC 5280 defines bits 0..8, and bits 9..15 are read and ignored) | partial: 0 bits refused; 9 bits accepted, 16 accepted and 17 refused not asserted | [CERT-21](#cert-21) in [#190](https://github.com/amberframework/beryl/issues/190) |
-| extendedKeyUsage non-empty and matching the purpose | RFC 5280 4.2.1.12 | `src/beryl/certificates/extensions.cr:75-83`, `src/beryl/certificates/chain_verification.cr:218-219`, `src/beryl/certificates/chain_verification.cr:383-392` | `spec/beryl/tls/client_certificate_spec.cr`: "refuses a leaf whose extended key usage is serverAuth only (bad_certificate)"; `spec/certificates/x509_limbo_spec.cr` (verdict only) | at least 1 purpose | partial: purpose mismatch asserted; an empty extension ("an extended key usage extension with no purpose") and 1 purpose accepted not asserted | [CERT-22](#cert-22) in [#190](https://github.com/amberframework/beryl/issues/190) |
-| subjectAltName non-empty, criticality by subject | RFC 5280 4.2.1.6 | `src/beryl/certificates/extensions.cr:106-108`, `src/beryl/certificates/chain_verification.cr:221-222`, `src/beryl/certificates/chain_verification.cr:321-333` | `spec/certificates/x509_limbo_spec.cr` (`rfc5280::san::*`, `webpki::san::*`, verdict only); `spec/certificates/encoding_spec.cr`: "matches DNS names as RFC 9525 §6.3 says" | at least 1 name; critical exactly when the subject is empty | partial: an empty SAN ("a subject alternative name extension with no name") not asserted | [CERT-23](#cert-23) in [#190](https://github.com/amberframework/beryl/issues/190) |
-| Name constraints: well-formed, applied to every name below the issuer | RFC 5280 4.2.1.10, 6.1.4(g) | `src/beryl/certificates/name_constraint_check.cr:43-80`, `src/beryl/certificates/name_constraint_check.cr:111-138`, `src/beryl/certificates/chain_verification.cr:521-536` | `spec/certificates/x509_limbo_spec.cr` (`rfc5280::nc::*`, `webpki::nc::*`, verdict only) | iPAddress constraint of 8 bytes (IPv4) or 32 bytes (IPv6) with a contiguous mask; no name constraints on a leaf | no: the 8 / 32-byte rule is not asserted at 7, 9, 31 or 33 bytes | [CERT-24](#cert-24) in [#190](https://github.com/amberframework/beryl/issues/190) |
+| basicConstraints and pathLenConstraint | RFC 5280 4.2.1.9, 6.1.4(k), (l), (m) | `src/beryl/certificates/extensions.cr:51-62`, `src/beryl/certificates/chain_verification.cr:244-266`, `src/beryl/certificates/chain_verification.cr:511-519` | `spec/certificates/x509_limbo_spec.cr`; `spec/certificates/x509_profile_and_extension_limits_spec.cr`: "enforces pathLen 0 and 1 at exact edges and refuses negative pathLen at parse" | pathLenConstraint 0 and up (negative refused, "a negative path length constraint"); non-self-issued intermediates below an issuer <= its pathLenConstraint; issuers need cA and a critical basicConstraints | yes: pathLen 0 and 1 edges asserted with exact `NoTrustedPath` message; pathLen -1 refused with `MalformedCertificate` |  |
+| keyUsage | RFC 5280 4.2.1.3 | `src/beryl/certificates/extensions.cr:64-73`, `src/beryl/certificates/chain_verification.cr:252-253`, `src/beryl/certificates/chain_verification.cr:310-316` | `spec/certificates/encoding_spec.cr`; `spec/beryl/tls/handshake_spec.cr`; `spec/certificates/x509_profile_and_extension_limits_spec.cr`: "accepts 1, 9, and 16 bits and refuses 0 bits set and 17 bits" | at least 1 bit set; at most 16 bits in the BIT STRING (literal `16`, while the message says "more than 9 bits"; RFC 5280 defines bits 0..8, and bits 9..15 are read and ignored) | yes: 1, 9 and 16 bits accepted; 0 bits set and 17 bits refused with exact `MalformedCertificate` |  |
+| extendedKeyUsage non-empty and matching the purpose | RFC 5280 4.2.1.12 | `src/beryl/certificates/extensions.cr:75-83`, `src/beryl/certificates/chain_verification.cr:218-219`, `src/beryl/certificates/chain_verification.cr:383-392` | `spec/beryl/tls/client_certificate_spec.cr`; `spec/certificates/x509_limbo_spec.cr`; `spec/certificates/x509_profile_and_extension_limits_spec.cr`: "accepts 1 EKU purpose and 1 SAN dNSName, and refuses empty EKU, empty SAN, and missing SAN" | at least 1 purpose | yes: 1 purpose accepted; empty EKU refused with `LeafProfileViolation` and exact message |  |
+| subjectAltName non-empty, criticality by subject | RFC 5280 4.2.1.6 | `src/beryl/certificates/extensions.cr:106-108`, `src/beryl/certificates/chain_verification.cr:221-222`, `src/beryl/certificates/chain_verification.cr:321-333` | `spec/certificates/x509_limbo_spec.cr`; `spec/certificates/encoding_spec.cr`; `spec/certificates/x509_profile_and_extension_limits_spec.cr`: "accepts 1 EKU purpose and 1 SAN dNSName, and refuses empty EKU, empty SAN, and missing SAN" | at least 1 name; critical exactly when the subject is empty | yes: 1 dNSName accepted; empty SAN and missing SAN refused with `LeafProfileViolation` and exact message |  |
+| Name constraints: well-formed, applied to every name below the issuer | RFC 5280 4.2.1.10, 6.1.4(g) | `src/beryl/certificates/name_constraint_check.cr:43-80`, `src/beryl/certificates/name_constraint_check.cr:111-138`, `src/beryl/certificates/chain_verification.cr:521-536` | `spec/certificates/x509_limbo_spec.cr`; `spec/certificates/x509_profile_and_extension_limits_spec.cr`: "accepts 8-byte IPv4 and 32-byte IPv6 contiguous masks and refuses 7, 9, 31, 33 bytes and non-contiguous masks" | iPAddress constraint of 8 bytes (IPv4) or 32 bytes (IPv6) with a contiguous mask; no name constraints on a leaf | yes: 8 and 32 bytes accepted; 7, 9, 31, 33 bytes and non-contiguous mask refused with `NoTrustedPath` and exact message |  |
 | Name constraint comparison budget | RFC 5280 6.1.4(g) (no limit set); Beryl plan §4 | `src/beryl/certificates/chain_verification.cr:91`, `src/beryl/certificates/chain_verification.cr:100`, `src/beryl/certificates/name_constraint_check.cr:38-39`, `src/beryl/certificates/name_constraint_check.cr:182-185` | none | 250,000 comparisons per verification (`ChainVerification::Limits#largest_name_constraint_comparison_count`); raises `VerificationFailed` with `BudgetExceeded` | no | [CERT-25](#cert-25) in [#190](https://github.com/amberframework/beryl/issues/190) |
 | Path building depth | RFC 5280 6.1 (no limit set); Beryl plan §4 | `src/beryl/certificates/chain_verification.cr:81`, `src/beryl/certificates/chain_verification.cr:95`, `src/beryl/certificates/chain_verification.cr:439` | none | 8 intermediates on one path (`ChainVerification::Limits#largest_path_depth`); a deeper path is not tried, ending in `NoTrustedPath` | no | [CERT-26](#cert-26) in [#190](https://github.com/amberframework/beryl/issues/190) |
 | Signature checks while building paths | RFC 5280 6.1 (no limit set); Beryl plan §4 | `src/beryl/certificates/chain_verification.cr:83`, `src/beryl/certificates/chain_verification.cr:96`, `src/beryl/certificates/chain_verification.cr:493-509` | `spec/certificates/issuer_name_fallback_spec.cr`: "keeps the signature-count limit when many same-named intermediates offer no key identifier to sort by", "still tries the candidate whose subject key identifier matches first when the leaf has one" | 100 signature checks (`ChainVerification::Limits#largest_signature_check_count`); raises `VerificationFailed` with `BudgetExceeded` | partial: refusal with 7 candidates under a limit of 3 and success within 3; exactly N accepted and N + 1 refused not asserted | [CERT-27](#cert-27) in [#190](https://github.com/amberframework/beryl/issues/190) |
@@ -502,116 +502,6 @@ BEGIN lines with the labels `X509 CRL` and `RSA PRIVATE KEY` (five hyphens, BEGI
 - Spec goes in: spec/certificates/encoding_spec.cr
 
 `AQID` (no padding) and `AQ==` (two) read; `AQI=` (one) reads; `AQ=` (3 characters) raises "a block's base64 is not padded to whole groups (before line N)"; `A===` raises the same; `AR==` (padding bits set) raises "a block's base64 is not in its canonical form (before line N)".
-
-### CERT-15
-
-**explicit certificate version v2 (RFC 5280 4.1.2.1)**
-
-- Feature and source: version reading in `Certificate#read_certificate`. `src/beryl/certificates/certificate.cr:109-121`; v3 required in `src/beryl/certificates/chain_verification.cr:195-197`.
-- Standard: RFC 5280 4.1.2.1: v1 (0, omitted), v2 (1), v3 (2).
-- Code today: explicit 1..2; 0 written out refused.
-- Spec goes in: spec/certificates/encoding_spec.cr
-
-explicit 1 (v2) parses with `version == 2`; explicit 2 (v3) parses with `version == 3`; explicit 0 raises "an explicit version 1" (asserted); explicit 3 raises "a certificate version other than v1, v2 or v3" (asserted). Also: a v2 certificate in a path is refused with `LeafProfileViolation` "version 2; certificates must be version 3".
-
-### CERT-16
-
-**certificate serial number of at most 20 octets (RFC 5280 4.1.2.2)**
-
-- Feature and source: `ChainVerification.serial_number_violation`. `src/beryl/certificates/chain_verification.cr:232-240`.
-- Standard: RFC 5280 4.1.2.2: positive, at most 20 octets.
-- Code today: 1..20 octets of magnitude (a leading 0x00 sign byte not counted); zero and negative refused.
-- Spec goes in: new spec/certificates/chain_verification_limits_spec.cr using spec/support/test_certificate_authority.cr
-
-smallest valid serial 1 (`0x01`) accepted; largest valid 20 octets with the high bit set (21 bytes with the 0x00 sign byte) accepted; 0 refused with `LeafProfileViolation` "... a serial number of zero"; 21 octets of magnitude refused with `LeafProfileViolation` "... a serial number longer than 20 bytes"; negative refused "a negative serial number". Assert the reason and message, not only the verdict.
-
-### CERT-17
-
-**validity window edges with the failure reason (RFC 5280 4.1.2.5)**
-
-- Feature and source: `Certificate#valid_at?`, leaf check. `src/beryl/certificates/certificate.cr:252-256`, `src/beryl/certificates/chain_verification.cr:148-150`.
-- Standard: RFC 5280 4.1.2.5: valid from notBefore through notAfter inclusive.
-- Code today: inclusive, fractions of the validation time dropped.
-- Spec goes in: spec/certificates/chain_verification_limits_spec.cr (new)
-
-time = notBefore accepted; time = notAfter accepted; notBefore - 1 s raises `VerificationFailed` with `LeafExpiredOrNotYetValid`; notAfter + 1 s the same; notAfter + 0.5 s accepted (fraction dropped). Through `WebPkiVerifier`, the outside cases end with `certificate_expired`.
-
-### CERT-18
-
-**each certificate extension at most once (RFC 5280 4.2)**
-
-- Feature and source: `decode_extensions`. `src/beryl/certificates/certificate.cr:183-189`.
-- Standard: RFC 5280 4.2: "A certificate MUST NOT include more than one instance of a particular extension."
-- Code today: same.
-- Spec goes in: spec/certificates/encoding_spec.cr
-
-one keyUsage parses; two keyUsage extensions raise `MalformedCertificate` "... the extension 2.5.29.15 appears twice (RFC 5280 §4.2)".
-
-### CERT-19
-
-**extensions list of at least one extension, v3 only (RFC 5280 4.1, 4.1.2.9)**
-
-- Feature and source: `read_certificate`. `src/beryl/certificates/certificate.cr:130-145`.
-- Standard: RFC 5280 4.1: `Extensions ::= SEQUENCE SIZE (1..MAX)`; 4.1.2.9: v3 only; 4.1.2.8: unique identifiers v2 or v3.
-- Code today: same.
-- Spec goes in: spec/certificates/encoding_spec.cr
-
-a v3 certificate with 1 extension parses; an empty `[3]` SEQUENCE raises "an empty extensions list"; extensions on a v2 certificate raise "extensions in a certificate older than version 3"; a unique identifier on a v1 certificate raises "a unique identifier in a version 1 certificate".
-
-### CERT-20
-
-**pathLenConstraint edges and a negative value (RFC 5280 4.2.1.9)**
-
-- Feature and source: `ExtensionDecoding.basic_constraints`, `path_violation`. `src/beryl/certificates/extensions.cr:51-62`, `src/beryl/certificates/chain_verification.cr:511-519`.
-- Standard: RFC 5280 4.2.1.9 (pathLenConstraint 0..MAX), 6.1.4(l), (m).
-- Code today: negative refused; non-self-issued intermediates below an issuer <= pathLen.
-- Spec goes in: spec/certificates/chain_verification_limits_spec.cr (new)
-
-root pathLen 1 with 1 intermediate accepted; root pathLen 1 with 2 intermediates refused with `NoTrustedPath` whose message contains "allows 1 intermediates below it, the path has 2"; pathLen 0 with 0 intermediates accepted; pathLen 0 with 1 refused with the same message shape; pathLen -1 raises `MalformedCertificate` "... a negative path length constraint".
-
-### CERT-21
-
-**keyUsage BIT STRING length (RFC 5280 4.2.1.3)**
-
-- Feature and source: `ExtensionDecoding.key_usage`. `src/beryl/certificates/extensions.cr:64-73`.
-- Standard: RFC 5280 4.2.1.3: KeyUsage bits 0..8; at least one bit set.
-- Code today: at most 16 bits (literal `16`), message "a key usage with more than 9 bits"; bits 9..15 read and ignored.
-- Spec goes in: spec/certificates/encoding_spec.cr
-
-1 bit (digitalSignature) reads; 9 bits (decipherOnly, `0x03 0x03 0x07 0x80 0x80`) reads with DecipherOnly; 16 bits reads (bits 9..15 ignored; or decide to refuse past 9 and align the message); 17 bits raises "a key usage with more than 9 bits"; 0 bits raises "a key usage with no bit set (RFC 5280 §4.2.1.3)" (asserted).
-
-### CERT-22
-
-**extendedKeyUsage of at least one purpose (RFC 5280 4.2.1.12)**
-
-- Feature and source: `common_profile_violation`. `src/beryl/certificates/chain_verification.cr:220-222`.
-- Standard: RFC 5280 4.2.1.12: `ExtKeyUsageSyntax ::= SEQUENCE SIZE (1..MAX)`.
-- Code today: empty refused.
-- Spec goes in: spec/certificates/chain_verification_limits_spec.cr (new)
-
-leaf with 1 purpose (serverAuth) accepted for ServerAuthentication; leaf with an empty EKU refused with `LeafProfileViolation` "... an extended key usage extension with no purpose".
-
-### CERT-23
-
-**subjectAltName of at least one name (RFC 5280 4.2.1.6)**
-
-- Feature and source: `common_profile_violation`, `leaf_profile_violation`. `src/beryl/certificates/chain_verification.cr:223-225`, `:321-333`.
-- Standard: RFC 5280 4.2.1.6: `GeneralNames ::= SEQUENCE SIZE (1..MAX)`.
-- Code today: empty refused; missing SAN refused for server authentication.
-- Spec goes in: spec/certificates/chain_verification_limits_spec.cr (new)
-
-1 dNSName accepted; an empty SAN refused (`ExtensionDecoding` raises "an empty GeneralNames" at parse, or `LeafProfileViolation` "a subject alternative name extension with no name"; the spec pins which); no SAN refused with "no subject alternative name".
-
-### CERT-24
-
-**iPAddress name constraint of 8 or 32 bytes (RFC 5280 4.2.1.10)**
-
-- Feature and source: `NameConstraintCheck.malformed_constraint_reason`. `src/beryl/certificates/name_constraint_check.cr:62-80`.
-- Standard: RFC 5280 4.2.1.10: IPv4 constraint 8 octets, IPv6 32 octets (address and mask).
-- Code today: 8 or 32 bytes, contiguous mask.
-- Spec goes in: spec/certificates/chain_verification_limits_spec.cr (new)
-
-8 and 32 bytes with contiguous masks accepted; 7, 9, 31 and 33 bytes make the issuer unusable: `NoTrustedPath` whose message contains "an iPAddress constraint of N bytes"; a non-contiguous mask "an iPAddress constraint whose mask is not contiguous".
 
 ### CERT-25
 
