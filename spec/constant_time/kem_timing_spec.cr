@@ -30,8 +30,15 @@ module KemTimingCheck
   end
 
   def self.new_measurement(stream : UInt64) : {TimingLeakMeasurement, Random::PCG32}
-    generator = Random::PCG32.new(Random::Secure.rand(UInt64), stream)
-    {TimingLeakMeasurement.new(measurements_per_class, generator), generator}
+    TimingLeakMeasurement.for_stream(measurements_per_class, stream)
+  end
+
+  # The key the seeds d and z drawn from *generator* determine; d and z are
+  # recorded for the replay line.
+  def self.key_from_seed(kem : K.class, measurement : TimingLeakMeasurement, generator : Random::PCG32) forall K
+    d = measurement.replay.draw("key seed d", K::SEED_SIZE, generator)
+    z = measurement.replay.draw("key seed z", K::SEED_SIZE, generator)
+    K::DecapsulationKey.from_seed(d, z)
   end
 end
 
@@ -40,8 +47,8 @@ if RequestedSpecTag.includes?("constant_time")
     describe "#{{{ kem }}::PARAMETER_SET_NAME} timing", tags: "constant_time" do
       it "decapsulates a fixed ciphertext in the same time as random ciphertexts" do
         measurement, generator = KemTimingCheck.new_measurement(51_u64 + {{ stream_offset }})
-        key = {{ kem }}::DecapsulationKey.generate
-        fixed_ciphertext = Random::Secure.random_bytes({{ kem }}::CIPHERTEXT_SIZE)
+        key = KemTimingCheck.key_from_seed({{ kem }}, measurement, generator)
+        fixed_ciphertext = measurement.replay.draw("fixed ciphertext", {{ kem }}::CIPHERTEXT_SIZE, generator)
         list_of_ciphertexts = Bytes.new(KemTimingCheck::BATCH_SIZE * {{ kem }}::CIPHERTEXT_SIZE)
 
         fill_batch = ->(list_of_classes : Array(Bool)) do
@@ -60,14 +67,17 @@ if RequestedSpecTag.includes?("constant_time")
         end
 
         HmacTimingCheck.report("#{{{ kem }}::PARAMETER_SET_NAME} decapsulation, fixed ciphertext against random ciphertexts", measurement)
-        measurement.shows_no_leak?.should be_true
+        measurement.shows_no_leak?.should be_true, measurement.replay.message
       end
 
       it "decapsulates valid ciphertexts in the same time as ciphertexts with one bit flipped" do
         measurement, generator = KemTimingCheck.new_measurement(52_u64 + {{ stream_offset }})
-        key = {{ kem }}::DecapsulationKey.generate
+        key = KemTimingCheck.key_from_seed({{ kem }}, measurement, generator)
+        # Each valid ciphertext encapsulates a message drawn from the seed.
         list_of_valid_ciphertexts = Array(Bytes).new(KemTimingCheck::VALID_CIPHERTEXT_POOL_SIZE) do
-          key.encapsulation_key.encapsulate.ciphertext
+          message = Bytes.new({{ kem }}::SEED_SIZE)
+          generator.random_bytes(message)
+          key.encapsulation_key.encapsulate(message).ciphertext
         end
         list_of_ciphertexts = Bytes.new(KemTimingCheck::BATCH_SIZE * {{ kem }}::CIPHERTEXT_SIZE)
 
@@ -88,14 +98,14 @@ if RequestedSpecTag.includes?("constant_time")
         end
 
         HmacTimingCheck.report("#{{{ kem }}::PARAMETER_SET_NAME} decapsulation, valid against invalid ciphertexts", measurement)
-        measurement.shows_no_leak?.should be_true
+        measurement.shows_no_leak?.should be_true, measurement.replay.message
       end
 
       it "generates a key from all-zero σ and z in the same time as from random σ and z" do
         measurement, generator = KemTimingCheck.new_measurement(53_u64 + {{ stream_offset }})
         seed_bytesize = 2 * {{ kem }}::SEED_SIZE
         list_of_seeds = Bytes.new(KemTimingCheck::BATCH_SIZE * seed_bytesize)
-        rho = Random::Secure.random_bytes({{ kem }}::SEED_SIZE)
+        rho = measurement.replay.draw("rho", {{ kem }}::SEED_SIZE, generator)
 
         fill_batch = ->(list_of_classes : Array(Bool)) do
           generator.random_bytes(list_of_seeds)
@@ -114,7 +124,7 @@ if RequestedSpecTag.includes?("constant_time")
         end
 
         HmacTimingCheck.report("#{{{ kem }}::PARAMETER_SET_NAME} key generation, all-zero σ and z against random σ and z", measurement)
-        measurement.shows_no_leak?.should be_true
+        measurement.shows_no_leak?.should be_true, measurement.replay.message
       end
     end
   {% end %}

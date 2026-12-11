@@ -19,7 +19,9 @@
 # time), while a shared CI runner can disturb a single run: on GitHub's
 # AMD EPYC runners, cases that stay near 2 in most runs reach 4.5 to 7 in
 # an occasional one (docs/crypto/public-key.md, "Timing on x86-64").
-# The bound itself is never raised.
+# The bound itself is never raised. CI decides a check that fails on its
+# first runner by replaying it, with the same seed and inputs
+# (`TimingCheckReplay`), on a fresh runner (scripts/constant_time_failures.rb).
 class TimingLeakMeasurement
   # dudect's bound: |t| under this shows no leak at this sample size.
   LEAK_THRESHOLD = 4.5
@@ -71,6 +73,13 @@ class TimingLeakMeasurement
     @statistics_of_first_class = Array(RunningStatistic).new(CROP_THRESHOLD_COUNT + 1) { RunningStatistic.new }
     @statistics_of_second_class = Array(RunningStatistic).new(CROP_THRESHOLD_COUNT + 1) { RunningStatistic.new }
     @list_of_crop_thresholds = [] of Float64
+  end
+
+  # A measurement for the check numbered *stream*, with the generator it
+  # draws every input from (`TimingCheckReplay`).
+  def self.for_stream(measurements_per_class : Int32, stream : UInt64) : {TimingLeakMeasurement, Random::PCG32}
+    generator = TimingCheckReplay.generator(stream)
+    {new(measurements_per_class, generator, TimingCheckReplay.new(stream)), generator}
   end
 
   # The largest |t| over every run.
