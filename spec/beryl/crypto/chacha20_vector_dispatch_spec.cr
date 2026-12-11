@@ -54,8 +54,44 @@ describe "ChaCha20 vector dispatch and portable fallback (#54)" do
     end
   {% end %}
 
-  it "matches the portable ChaCha20 and ChaCha20-Poly1305 paths to the vector path on every RFC 8439 vector" do
+  it "matches the portable ChaCha20 and ChaCha20-Poly1305 paths to the vector path on the RFC 8439 §2.3.2, §2.4.2, §2.8.2, Appendix A.1, Appendix A.2, and Appendix A.5 vectors" do
     rfc_text = VectorFile.read("rfc/rfc8439.txt")
+
+    # Section 2.3.2: ChaCha20 block function test vector
+    s232_lines = RfcHexDump.section(rfc_text, /\A2\.3\.2\.  Test Vector for the ChaCha20 Block Function/, /\A2\.4\.  /)
+    s232_key = Bytes.new(32, &.to_u8)
+    s232_nonce = "000000090000004a00000000".hexbytes
+    s232_expected = RfcHexDump.values_after(s232_lines, /\A\s+Serialized Block:/).first
+    s232_expected.size.should eq(64)
+
+    portable_s232 = Bytes.new(64)
+    Beryl::Crypto::V1::ChaCha20StreamCipher.xor_keystream(s232_key, s232_nonce, 1_u32, Bytes.new(64), portable_s232)
+    portable_s232.should eq(s232_expected)
+
+    if Beryl::Crypto::ProcessorFeatures::HAS_VECTOR_INSTRUCTIONS
+      vector_s232 = Bytes.new(64)
+      Beryl::Crypto::V1::ChaCha20WithVectorInstructions.xor_keystream(s232_key, s232_nonce, 1_u32, Bytes.new(64), vector_s232)
+      vector_s232.should eq(portable_s232)
+    end
+
+    # Section 2.4.2: ChaCha20 encryption test vector ("Sunscreen")
+    s242_lines = RfcHexDump.section(rfc_text, /\A2\.4\.2\.  Example and Test Vector for the ChaCha20 Cipher/, /\A2\.5\.  /)
+    s242_key = Bytes.new(32, &.to_u8)
+    s242_nonce = "000000000000004a00000000".hexbytes
+    s242_plaintext = RfcHexDump.values_after(s242_lines, /\A\s+Plaintext Sunscreen:/).first
+    s242_expected = RfcHexDump.values_after(s242_lines, /\A\s+Ciphertext Sunscreen:/).first
+    s242_plaintext.size.should eq(114)
+    s242_expected.size.should eq(114)
+
+    portable_s242 = Bytes.new(s242_plaintext.size)
+    Beryl::Crypto::V1::ChaCha20StreamCipher.xor_keystream(s242_key, s242_nonce, 1_u32, s242_plaintext, portable_s242)
+    portable_s242.should eq(s242_expected)
+
+    if Beryl::Crypto::ProcessorFeatures::HAS_VECTOR_INSTRUCTIONS
+      vector_s242 = Bytes.new(s242_plaintext.size)
+      Beryl::Crypto::V1::ChaCha20WithVectorInstructions.xor_keystream(s242_key, s242_nonce, 1_u32, s242_plaintext, vector_s242)
+      vector_s242.should eq(portable_s242)
+    end
 
     # Appendix A.1: five keystream blocks
     a1_lines = RfcHexDump.section(rfc_text, /\AA\.1\.  The ChaCha20 Block Functions/, /\AA\.2\.  /)
