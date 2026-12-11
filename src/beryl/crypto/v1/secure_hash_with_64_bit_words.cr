@@ -77,6 +77,9 @@ module Beryl::Crypto::V1
       last_word = last_word_storage.to_slice
       IO::ByteFormat::BigEndian.encode(@state[dst.size // 8], last_word)
       last_word[0, tail_bytesize].copy_to(dst[dst.size - tail_bytesize, tail_bytesize])
+      # The low bytes are state the truncated digest leaves out on purpose
+      # (they would help extend the message); they do not stay on the stack.
+      SecretWiping.wipe(last_word)
     end
 
     # Whether `compress` runs the x86-64 assembly with the vector message
