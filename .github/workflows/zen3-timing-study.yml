@@ -57,12 +57,13 @@ jobs:
       - name: "CI's own timing step, then its three Zen 3 failures four more times each"
         run: |
           lscpu | sed -n 's/^Model name: *//p' > processor.txt
-          crystal build --release spec/constant_time/hmac_timing_spec.cr spec/constant_time/cipher_timing_spec.cr spec/constant_time/public_key_timing_spec.cr spec/constant_time/kem_timing_spec.cr spec/constant_time/signature_timing_spec.cr -o constant_time_specs
+          crystal build --release spec/constant_time/hmac_timing_spec.cr spec/constant_time/cipher_timing_spec.cr spec/constant_time/public_key_timing_spec.cr spec/constant_time/kem_timing_spec.cr spec/constant_time/signature_timing_spec.cr spec/constant_time/zen3_study_spec.cr -o constant_time_specs
           set +e
           taskset -c 1 ./constant_time_specs --tag constant_time > ci_step.log 2>&1
           echo "CI step exit status $?"
           for repeat in 1 2 3 4; do
             taskset -c 1 ./constant_time_specs --tag constant_time --example "response z = y" >> repeats.log 2>&1
+            taskset -c 1 ./constant_time_specs --tag constant_time --example "Zen 3 study" >> repeats.log 2>&1
             taskset -c 1 ./constant_time_specs --tag constant_time --example "P-256 signs in the same time" >> repeats.log 2>&1
             taskset -c 1 ./constant_time_specs --tag constant_time --example "P-256 multiplies the generator" >> repeats.log 2>&1
           done
@@ -78,7 +79,7 @@ jobs:
           taskset -c 1 ./zen3_timing_study ${{ env.STUDY_CYCLES }} > results.jsonl
           wc -l results.jsonl
         env:
-          STUDY_CYCLES: "1"
+          STUDY_CYCLES: "0"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
