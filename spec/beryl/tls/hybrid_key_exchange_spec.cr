@@ -8,46 +8,6 @@ private alias HybridExchange = Beryl::TLS::X25519MLKEM768Exchange
 
 private HYBRID = TLS::NamedGroup::X25519MLKEM768
 
-# Reads through *io* and counts the plaintext handshake records the peer
-# sent: before the handshake keys, each is one ClientHello.
-private class ClientHelloCountingIO < IO
-  getter received = IO::Memory.new
-
-  def initialize(@io : IO)
-  end
-
-  def read(slice : Bytes) : Int32
-    count = @io.read(slice)
-    @received.write(slice[0, count])
-    count
-  end
-
-  def write(slice : Bytes) : Nil
-    @io.write(slice)
-  end
-
-  def flush : Nil
-    @io.flush
-  end
-
-  def close : Nil
-    @io.close
-  end
-
-  # The number of ClientHello records read: plaintext handshake records
-  # (type 22) whose first message is a ClientHello (type 1).
-  def client_hello_count : Int32
-    bytes = @received.to_slice
-    count = 0
-    offset = 0
-    while offset + 5 <= bytes.size
-      count += 1 if bytes[offset] == 22 && offset + 5 < bytes.size && bytes[offset + 5] == 1
-      offset += 5 + ((bytes[offset + 3].to_i << 8) | bytes[offset + 4].to_i)
-    end
-    count
-  end
-end
-
 # The outcome of one Beryl-to-Beryl handshake on a socket pair.
 private record HandshakeResult, client_group : TLS::NamedGroup?, server_group : TLS::NamedGroup?, client_hello_count : Int32
 
@@ -56,7 +16,7 @@ private record HandshakeResult, client_group : TLS::NamedGroup?, server_group : 
 # report together with how many ClientHellos the server read.
 private def run_handshake(server_context : TLS::Context::Server, client_context : TLS::Context::Client) : HandshakeResult
   client_io, server_io = UNIXSocket.pair
-  counting_io = ClientHelloCountingIO.new(server_io)
+  counting_io = TlsHarness::ClientHelloCountingIO.new(server_io)
   server_result = Channel(TLS::Socket::Server | Exception).new(1)
   spawn do
     server_result.send(TLS::Socket::Server.new(counting_io, server_context, sync_close: true))
@@ -198,9 +158,10 @@ end
 
 describe "Beryl::TLS X25519MLKEM768" do
   context "defaults" do
-    it "lists X25519MLKEM768 first, then X25519 and secp256r1" do
-      TLS::Context::Server.new.list_of_groups.should eq([HYBRID, TLS::NamedGroup::X25519, TLS::NamedGroup::Secp256r1])
-      TLS::Context::Client.new.list_of_groups.should eq([HYBRID, TLS::NamedGroup::X25519, TLS::NamedGroup::Secp256r1])
+    it "lists X25519MLKEM768 first, then X25519, secp256r1 and secp384r1" do
+      list_of_default_groups = [HYBRID, TLS::NamedGroup::X25519, TLS::NamedGroup::Secp256r1, TLS::NamedGroup::Secp384r1]
+      TLS::Context::Server.new.list_of_groups.should eq(list_of_default_groups)
+      TLS::Context::Client.new.list_of_groups.should eq(list_of_default_groups)
     end
 
     it "sends key shares for X25519MLKEM768 and X25519 in the first ClientHello, after GREASE" do
@@ -215,7 +176,7 @@ describe "Beryl::TLS X25519MLKEM768" do
       list_of_shares[2].group_value.should eq(TLS::NamedGroup::X25519.value)
       list_of_shares[2].key_exchange.size.should eq(32)
       list_of_groups = ExtensionCodec.decode_u16_list(hello.extension(TLS::ExtensionType::SupportedGroups) || fail "no supported_groups")
-      list_of_groups[1..].should eq([HYBRID.value, TLS::NamedGroup::X25519.value, TLS::NamedGroup::Secp256r1.value])
+      list_of_groups[1..].should eq([HYBRID.value, TLS::NamedGroup::X25519.value, TLS::NamedGroup::Secp256r1.value, TLS::NamedGroup::Secp384r1.value])
     end
 
     it "keeps the ClientHello in one record, within the handshake limit" do
@@ -485,12 +446,13 @@ describe "Beryl::TLS X25519MLKEM768" do
 
   context "supported groups" do
     it "lists exactly the groups KeyExchange.generate has an exchange for" do
-      TLS::NamedGroup.values.select(&.supported?).should eq([TLS::NamedGroup::Secp256r1, TLS::NamedGroup::X25519, HYBRID, TLS::NamedGroup::MLKEM1024])
+      TLS::NamedGroup.values.select(&.supported?).should eq([TLS::NamedGroup::Secp256r1, TLS::NamedGroup::Secp384r1, TLS::NamedGroup::X25519, HYBRID, TLS::NamedGroup::MLKEM1024])
       TLS::NamedGroup.values.select(&.supported?).each do |group|
         TLS::NamedGroup.supported_value?(group.value).should be_true
         TLS::KeyExchange.generate(group, TLS::HandshakeRandomness.new).group.should eq(group)
       end
-      TLS::NamedGroup.supported_value?(TLS::NamedGroup::Secp384r1.value).should be_false
+      TLS::NamedGroup.supported_value?(TLS::NamedGroup::Secp521r1.value).should be_false
+      TLS::NamedGroup.supported_value?(TLS::NamedGroup::X448.value).should be_false
       TLS::NamedGroup.supported_value?(0x0A0A_u16).should be_false
     end
   end

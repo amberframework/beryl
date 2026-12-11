@@ -21,9 +21,29 @@ describe Beryl::Crypto::Compatibility::AdvancedEncryptionStandardInCipherBlockCh
 
   describe "#decrypt" do
     it "returns nil for an empty ciphertext and for one that is not whole blocks" do
-      cipher = AESCBC.new(Bytes.new(32))
-      cipher.decrypt(Bytes.empty, initialization_vector: Bytes.new(16)).should be_nil
-      cipher.decrypt(Bytes.new(17), initialization_vector: Bytes.new(16)).should be_nil
+      cipher = AESCBC.new(Bytes.new(32, 7_u8))
+      initialization_vector = Bytes.new(16, 3_u8)
+
+      # Smallest valid: 16 bytes (encryption of empty message) decrypts to Bytes.empty.
+      one_block = cipher.encrypt(Bytes.empty, initialization_vector: initialization_vector)
+      one_block.size.should eq(16)
+      cipher.decrypt(one_block, initialization_vector: initialization_vector).should eq(Bytes.empty)
+      cipher.decrypt(one_block, into: Bytes.new(16), initialization_vector: initialization_vector).should eq(0)
+
+      # Two whole blocks: 32 bytes (encryption of 16-byte message) decrypts back.
+      sixteen_bytes = Bytes.new(16, 0x41_u8)
+      two_blocks = cipher.encrypt(sixteen_bytes, initialization_vector: initialization_vector)
+      two_blocks.size.should eq(32)
+      cipher.decrypt(two_blocks, initialization_vector: initialization_vector).should eq(sixteen_bytes)
+      into_two_blocks = Bytes.new(32)
+      cipher.decrypt(two_blocks, into: into_two_blocks, initialization_vector: initialization_vector).should eq(16)
+      into_two_blocks[0, 16].should eq(sixteen_bytes)
+
+      # Below smallest valid (0, 15) and one step outside whole-block multiples (17, 31, 33).
+      {0, 15, 17, 31, 33}.each do |bytesize|
+        cipher.decrypt(Bytes.new(bytesize), initialization_vector: initialization_vector).should be_nil
+        cipher.decrypt(Bytes.new(bytesize), into: Bytes.new(bytesize), initialization_vector: initialization_vector).should be_nil
+      end
     end
 
     it "returns nil under another key" do
@@ -41,11 +61,31 @@ describe Beryl::Crypto::Compatibility::AdvancedEncryptionStandardInCipherBlockCh
 
     it "raises NonceSizeMismatch for an initialization vector that is not 16 bytes" do
       cipher = AESCBC.new(Bytes.new(16))
-      expect_raises(Beryl::Crypto::NonceSizeMismatch, "16 bytes, not 12") do
-        cipher.encrypt("message", initialization_vector: Bytes.new(12))
-      end
-      expect_raises(Beryl::Crypto::NonceSizeMismatch) do
-        cipher.decrypt(Bytes.new(16), initialization_vector: Bytes.new(15))
+      valid_iv = Bytes.new(16, 1_u8)
+      ciphertext = cipher.encrypt("message", initialization_vector: valid_iv)
+      cipher.decrypt(ciphertext, initialization_vector: valid_iv).should eq("message".to_slice)
+
+      {12, 15, 17}.each do |bytesize|
+        bad_iv = Bytes.new(bytesize)
+        exact_message = /\Aa CBC initialization vector is 16 bytes, not #{bytesize}\z/
+        expect_raises(Beryl::Crypto::NonceSizeMismatch, exact_message) do
+          cipher.encrypt("message", initialization_vector: bad_iv)
+        end
+        expect_raises(Beryl::Crypto::NonceSizeMismatch, exact_message) do
+          cipher.encrypt("message", into: Bytes.new(16), initialization_vector: bad_iv)
+        end
+        expect_raises(Beryl::Crypto::NonceSizeMismatch, exact_message) do
+          cipher.decrypt(ciphertext, initialization_vector: bad_iv)
+        end
+        expect_raises(Beryl::Crypto::NonceSizeMismatch, exact_message) do
+          cipher.decrypt(ciphertext, into: Bytes.new(16), initialization_vector: bad_iv)
+        end
+        expect_raises(Beryl::Crypto::NonceSizeMismatch, exact_message) do
+          cipher.start_encryption(initialization_vector: bad_iv)
+        end
+        expect_raises(Beryl::Crypto::NonceSizeMismatch, exact_message) do
+          cipher.start_decryption(initialization_vector: bad_iv)
+        end
       end
     end
   end
