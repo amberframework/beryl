@@ -128,15 +128,36 @@ describe Beryl::Crypto::V1::AuthenticatedEncryption do
 
   describe "key and nonce sizes" do
     it "ChaCha20-Poly1305 takes a 32-byte key and a 12-byte nonce" do
-      expect_raises(Beryl::Crypto::KeySizeMismatch, "32 bytes, not 16") do
-        Beryl::Crypto::V1::ChaCha20Poly1305.new(Bytes.new(16))
+      {16, 31, 33}.each do |key_bytesize|
+        expect_raises(Beryl::Crypto::KeySizeMismatch, /\Aa ChaCha20-Poly1305 key is 32 bytes, not #{key_bytesize}\z/) do
+          Beryl::Crypto::V1::ChaCha20Poly1305.new(Bytes.new(key_bytesize))
+        end
       end
-      cipher = Beryl::Crypto::V1::ChaCha20Poly1305.new(Bytes.new(32))
-      expect_raises(Beryl::Crypto::NonceSizeMismatch, "12 bytes, not 24") do
-        cipher.encrypt("message", nonce: Bytes.new(24))
-      end
-      expect_raises(Beryl::Crypto::NonceSizeMismatch) do
-        cipher.decrypt(Bytes.new(40), nonce: Bytes.new(8))
+
+      cipher = Beryl::Crypto::V1::ChaCha20Poly1305.new(Bytes.new(32, 1_u8))
+      valid_nonce = Bytes.new(12, 2_u8)
+      sealed = cipher.encrypt("message", nonce: valid_nonce)
+      cipher.decrypt(sealed, nonce: valid_nonce).should eq("message".to_slice)
+      cipher.authentic?(sealed, nonce: valid_nonce).should be_true
+
+      {8, 11, 13, 24}.each do |nonce_bytesize|
+        bad_nonce = Bytes.new(nonce_bytesize)
+        exact_message = /\Aa ChaCha20-Poly1305 nonce is 12 bytes, not #{nonce_bytesize}\z/
+        expect_raises(Beryl::Crypto::NonceSizeMismatch, exact_message) do
+          cipher.encrypt("message", nonce: bad_nonce)
+        end
+        expect_raises(Beryl::Crypto::NonceSizeMismatch, exact_message) do
+          cipher.encrypt("message", into: Bytes.new(7 + cipher.tag_bytesize), nonce: bad_nonce)
+        end
+        expect_raises(Beryl::Crypto::NonceSizeMismatch, exact_message) do
+          cipher.decrypt(sealed, nonce: bad_nonce)
+        end
+        expect_raises(Beryl::Crypto::NonceSizeMismatch, exact_message) do
+          cipher.decrypt(sealed, into: Bytes.new(7), nonce: bad_nonce)
+        end
+        expect_raises(Beryl::Crypto::NonceSizeMismatch, exact_message) do
+          cipher.authentic?(sealed, nonce: bad_nonce)
+        end
       end
     end
 
