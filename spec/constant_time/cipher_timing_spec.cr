@@ -13,13 +13,15 @@ require "./hmac_timing_spec"
 # for this check: the right one goes on to be decrypted, which takes longer
 # by design, and whether a message was accepted is what `decrypt` returns.
 module CipherTimingCheck
-  BATCH_SIZE        = TimingLeakMeasurement::BATCH_SIZE
-  MESSAGE_BYTESIZE  = 64
-  ROUND_KEY_WORDS   = Beryl::Crypto::V1::BitslicedAdvancedEncryptionStandard::ROUND_KEY_WORD_COUNT
-  HASH_STATE_WORDS  = Beryl::Crypto::V1::GaloisHash::STATE_WORD_COUNT
-  AES_KEY_BYTESIZE  = 32
-  AES_ROUND_COUNT   = 14
-  POLY_KEY_BYTESIZE = 32
+  BATCH_SIZE              = TimingLeakMeasurement::BATCH_SIZE
+  MESSAGE_BYTESIZE        = 64
+  ROUND_KEY_WORDS         = Beryl::Crypto::V1::BitslicedAdvancedEncryptionStandard::ROUND_KEY_WORD_COUNT
+  HASH_STATE_WORDS        = Beryl::Crypto::V1::GaloisHash::STATE_WORD_COUNT
+  AES_KEY_BYTESIZE        = 32
+  AES_ROUND_COUNT         = 14
+  POLY_KEY_BYTESIZE       = 32
+  CHACHA20_KEY_BYTESIZE   = Beryl::Crypto::V1::ChaCha20StreamCipher::KEY_BYTESIZE
+  CHACHA20_NONCE_BYTESIZE = Beryl::Crypto::V1::ChaCha20StreamCipher::NONCE_BYTESIZE
 
   # Long enough to reach the wide loops of the processor-instruction paths.
   LONG_MESSAGE_BYTESIZE = 1024
@@ -182,19 +184,34 @@ if RequestedSpecTag.includes?("constant_time")
       measurement.shows_no_leak?.should be_true
     end
 
+    # Each slot takes its own random nonce, alike for both classes, so the
+    # key is the only difference, as in use, where a nonce never repeats
+    # under one key. Under one nonce shared by every call, the all-zero key
+    # made the same keystream each time, and on AMD EPYC 7763 (Zen 3)
+    # runners that timed apart from random keys in about one process in
+    # three (|t| up to 32 at 8,000,000 per class), while a fixed random key
+    # under one nonce, and the all-zero key under a nonce per slot, passed
+    # every time on the same hosts (draft pull request #75). The code has no
+    # branch, index or variable-time instruction on the key, so that check
+    # read the processor, not the code.
     it "ChaCha20 takes the same time under an all-zero key and under random keys" do
       measurement, generator = CipherTimingCheck.new_measurement(17_u64)
-      list_of_keys = Bytes.new(CipherTimingCheck::BATCH_SIZE * 32)
-      nonce = Random::Secure.random_bytes(12)
+      list_of_keys = Bytes.new(CipherTimingCheck::BATCH_SIZE * CipherTimingCheck::CHACHA20_KEY_BYTESIZE)
+      list_of_nonces = Bytes.new(CipherTimingCheck::BATCH_SIZE * CipherTimingCheck::CHACHA20_NONCE_BYTESIZE)
       message = Random::Secure.random_bytes(CipherTimingCheck::MESSAGE_BYTESIZE)
       output = Bytes.new(CipherTimingCheck::MESSAGE_BYTESIZE)
 
       fill_batch = ->(list_of_classes : Array(Bool)) do
-        CipherTimingCheck.fill_fixed_against_random(list_of_keys, 32, list_of_classes, generator, 0_u8)
+        generator.random_bytes(list_of_nonces)
+        CipherTimingCheck.fill_fixed_against_random(list_of_keys, CipherTimingCheck::CHACHA20_KEY_BYTESIZE, list_of_classes, generator, 0_u8)
       end
       prepare = ->(slot : Int32) { nil }
       measurement.run(fill_batch, prepare) do |slot|
-        Beryl::Crypto::V1::ChaCha20StreamCipher.xor_keystream(HmacTimingCheck.slot_of(list_of_keys, slot, 32), nonce, 1_u32, message, output)
+        Beryl::Crypto::V1::ChaCha20StreamCipher.xor_keystream(
+          HmacTimingCheck.slot_of(list_of_keys, slot, CipherTimingCheck::CHACHA20_KEY_BYTESIZE),
+          HmacTimingCheck.slot_of(list_of_nonces, slot, CipherTimingCheck::CHACHA20_NONCE_BYTESIZE),
+          1_u32, message, output
+        )
       end
 
       HmacTimingCheck.report("ChaCha20 of 64 bytes, all-zero key against random keys", measurement)
@@ -297,6 +314,33 @@ if RequestedSpecTag.includes?("constant_time")
       measurement.shows_no_leak?.should be_true
     end
 
+    it "AES-256-CTR encrypts 1 KiB in the same time under one fixed key and under random keys" do
+      measurement, generator = CipherTimingCheck.new_measurement(39_u64)
+      list_of_keys = Bytes.new(CipherTimingCheck::BATCH_SIZE * CipherTimingCheck::AES_KEY_BYTESIZE)
+      random_source = Bytes.new(list_of_keys.size)
+      fixed_key = Random::Secure.random_bytes(CipherTimingCheck::AES_KEY_BYTESIZE)
+      cipher = Beryl::Crypto::Compatibility::AESCTR.new(fixed_key)
+      list_of_initial_counter_blocks = Bytes.new(CipherTimingCheck::BATCH_SIZE * 16)
+      message = Random::Secure.random_bytes(CipherTimingCheck::LONG_MESSAGE_BYTESIZE)
+      ciphertext = Bytes.new(CipherTimingCheck::LONG_MESSAGE_BYTESIZE)
+
+      fill_batch = ->(list_of_classes : Array(Bool)) do
+        generator.random_bytes(list_of_initial_counter_blocks)
+        CipherTimingCheck.fill_fixed_value_against_random(list_of_keys, fixed_key, random_source, list_of_classes, generator)
+      end
+      prepare = ->(slot : Int32) do
+        cipher = Beryl::Crypto::Compatibility::AESCTR.new(HmacTimingCheck.slot_of(list_of_keys, slot, CipherTimingCheck::AES_KEY_BYTESIZE))
+        nil
+      end
+      measurement.run(fill_batch, prepare) do |slot|
+        initial_counter_block = HmacTimingCheck.slot_of(list_of_initial_counter_blocks, slot, 16)
+        cipher.encrypt(message, into: ciphertext, initial_counter_block: initial_counter_block)
+      end
+
+      HmacTimingCheck.report("AES-256-CTR encrypt of 1 KiB, one fixed key against random keys", measurement)
+      measurement.shows_no_leak?.should be_true
+    end
+
     it "the CBC padding check takes the same time for well-formed padding and for random bytes" do
       measurement, generator = CipherTimingCheck.new_measurement(31_u64)
       list_of_blocks = Bytes.new(CipherTimingCheck::BATCH_SIZE * 16)
@@ -315,6 +359,37 @@ if RequestedSpecTag.includes?("constant_time")
       padding_bytesize_sum.should be > 0_u32
       HmacTimingCheck.report("CBC padding check, a block of padding against random bytes", measurement)
       measurement.shows_no_leak?.should be_true
+    end
+
+    # The ChaCha20 layout above (a nonce per slot) must still show a key
+    # that changes the running time: here a scan that stops at the first
+    # nonzero key byte runs to the end only for the all-zero key. The count
+    # of all-zero keys only keeps the scan from being optimized away.
+    it "the harness reports ChaCha20 followed by a key scan that stops at the first nonzero byte" do
+      generator = Random::PCG32.new(Random::Secure.rand(UInt64), 42_u64)
+      measurement = TimingLeakMeasurement.new(Math.min(HmacTimingCheck.measurements_per_class, 500_000), generator)
+      list_of_keys = Bytes.new(CipherTimingCheck::BATCH_SIZE * CipherTimingCheck::CHACHA20_KEY_BYTESIZE)
+      list_of_nonces = Bytes.new(CipherTimingCheck::BATCH_SIZE * CipherTimingCheck::CHACHA20_NONCE_BYTESIZE)
+      message = Random::Secure.random_bytes(CipherTimingCheck::MESSAGE_BYTESIZE)
+      output = Bytes.new(CipherTimingCheck::MESSAGE_BYTESIZE)
+      all_zero_key_count = 0
+
+      fill_batch = ->(list_of_classes : Array(Bool)) do
+        generator.random_bytes(list_of_nonces)
+        CipherTimingCheck.fill_fixed_against_random(list_of_keys, CipherTimingCheck::CHACHA20_KEY_BYTESIZE, list_of_classes, generator, 0_u8)
+      end
+      prepare = ->(slot : Int32) { nil }
+      measurement.run(fill_batch, prepare) do |slot|
+        key = HmacTimingCheck.slot_of(list_of_keys, slot, CipherTimingCheck::CHACHA20_KEY_BYTESIZE)
+        Beryl::Crypto::V1::ChaCha20StreamCipher.xor_keystream(
+          key, HmacTimingCheck.slot_of(list_of_nonces, slot, CipherTimingCheck::CHACHA20_NONCE_BYTESIZE), 1_u32, message, output
+        )
+        all_zero_key_count += key.all?(&.zero?) ? 1 : 0
+      end
+
+      all_zero_key_count.should be > 0
+      HmacTimingCheck.report("planted leak (ChaCha20, then a key scan with an early exit), all-zero key against random keys", measurement)
+      measurement.shows_no_leak?.should be_false
     end
 
     it "the harness reports a comparison that stops at the first wrong byte" do

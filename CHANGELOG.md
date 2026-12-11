@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- Hashes: SHA3-224 and SHA3-384 (FIPS 202, `V1::SHA3_224` and
+  `V1::SHA3_384`) and SHA-512/224 (FIPS 180-4 §6.6, `V1::SHA512_224`),
+  each a `::Digest`. They pass the NIST CAVP short-message, long-message
+  and Monte Carlo files, which are pinned by sha256 like the others, and
+  OpenSSL's digests at the lengths where their padding changes shape.
+  SHA-512/224 runs on the same SHA-512 instructions as SHA-512.
+- Ciphers: AES-CTR (`Compatibility::AESCTR`, SP 800-38A §6.5) under
+  16, 24 and 32-byte keys, counting a 16-byte initial counter block up
+  as one 128-bit number that wraps at 2^128 as OpenSSL does. It runs on
+  the counter-mode code AES-GCM already uses, cut where the counter's
+  last four bytes wrap.
+- Ciphers: AES-CBC takes `padding: :none` (a message of whole blocks,
+  `MessageNotWholeBlocks` otherwise), and AES-CBC and AES-CTR take a
+  message in parts with `start_encryption` and `start_decryption`
+  (`update`, then `final`). New errors `MessageNotWholeBlocks` and
+  `StreamEnded`. Both modes pass the SP 800-38A Appendix F examples,
+  whole and split at every byte, and the cipher differential against
+  libcrypto, which now covers them.
 - Certificates: `TrustStore.from_directory(path)` reads a directory of
   certificates as OpenSSL's `SSL_CERT_DIR` does: `*.pem`, `*.crt` and the
   hashed links `c_rehash` writes (`5ad8a5d6.0`), in order of file name.

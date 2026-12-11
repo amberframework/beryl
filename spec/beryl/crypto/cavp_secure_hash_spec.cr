@@ -8,6 +8,7 @@ private LIST_OF_SHAVS_ALGORITHMS = [
   {"SHA-256", "SHA256"},
   {"SHA-384", "SHA384"},
   {"SHA-512", "SHA512"},
+  {"SHA-512/224", "SHA512_224"},
   {"SHA-512/256", "SHA512_256"},
 ]
 
