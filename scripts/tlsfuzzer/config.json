@@ -154,21 +154,21 @@
       "script": "test-tls13-dhe-shared-secret-padding.py",
       "certificate": "rsa",
       "expected_failures": {
-        "x448|secp384r1|secp521r1|ffdhe2048|ffdhe3072": "Group not implemented; Beryl offers X25519MLKEM768, x25519 and secp256r1 (plan §2)."
+        "x448|secp521r1|ffdhe2048|ffdhe3072": "Group not implemented; Beryl offers X25519MLKEM768, x25519, secp256r1 and secp384r1 (plan §2)."
       }
     },
     {
       "script": "test-tls13-ecdhe-curves.py",
       "certificate": "rsa",
       "expected_failures": {
-        "secp384r1|secp521r1|x448": "Group not implemented; Beryl offers X25519MLKEM768, x25519 and secp256r1 (plan §2)."
+        "secp521r1|x448": "Group not implemented; Beryl offers X25519MLKEM768, x25519, secp256r1 and secp384r1 (plan §2)."
       }
     },
     {
       "script": "test-tls13-crfg-curves.py",
       "certificate": "rsa",
       "expected_failures": {
-        "x448|X448": "X448 is not implemented; Beryl offers X25519MLKEM768, x25519 and secp256r1 (plan §2).",
+        "x448|X448": "X448 is not implemented; Beryl offers X25519MLKEM768, x25519, secp256r1 and secp384r1 (plan §2).",
         "^empty x25519 key share$": "An empty key_exchange breaks KeyShareEntry's length bounds (opaque key_exchange<1..2^16-1>), which Beryl refuses with decode_error while decoding; tlsfuzzer expects illegal_parameter. Both refuse."
       }
     },
@@ -182,22 +182,22 @@
       ],
       "arguments_reason": "-a handshake_failure: with no group in common Beryl sends handshake_failure (RFC 9846 §4.1.1). --relaxed: a client that also speaks TLS 1.2 may list TLS 1.2 curves beside secp256r1, and Beryl negotiates secp256r1.",
       "expected_failures": {
-        "^(secp384r1|secp521r1|x448) in supported_groups and key_share$": "Group not implemented; Beryl offers X25519MLKEM768, x25519 and secp256r1 (plan §2)."
+        "^(secp521r1|x448) in supported_groups and key_share$": "Group not implemented; Beryl offers X25519MLKEM768, x25519, secp256r1 and secp384r1 (plan §2)."
       }
     },
     {
       "script": "test-tls13-unrecognised-groups.py",
       "certificate": "rsa",
       "expected_failures": {
-        "ffdhe": "FFDHE groups (RFC 7919) are not implemented; Beryl offers X25519MLKEM768, x25519 and secp256r1 (plan §2)."
+        "ffdhe": "FFDHE groups (RFC 7919) are not implemented; Beryl offers X25519MLKEM768, x25519, secp256r1 and secp384r1 (plan §2)."
       }
     },
     {
       "script": "test-tls13-serverhello-random.py",
       "certificate": "rsa",
       "expected_failures": {
-        "ffdhe": "FFDHE groups (RFC 7919) are not implemented; Beryl offers X25519MLKEM768, x25519 and secp256r1 (plan §2).",
-        "secp384r1|secp521r1|x448": "Group not implemented; Beryl offers X25519MLKEM768, x25519 and secp256r1 (plan §2)."
+        "ffdhe": "FFDHE groups (RFC 7919) are not implemented; Beryl offers X25519MLKEM768, x25519, secp256r1 and secp384r1 (plan §2).",
+        "secp521r1|x448": "Group not implemented; Beryl offers X25519MLKEM768, x25519, secp256r1 and secp384r1 (plan §2)."
       }
     },
     {
