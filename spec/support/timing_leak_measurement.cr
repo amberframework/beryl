@@ -78,7 +78,11 @@ class TimingLeakMeasurement
 
   # A measurement for the check numbered *stream*, with the generator it
   # draws every input from (`TimingCheckReplay`).
+  # Raises `TimingCheckReplay::StreamClaimed` when another check of this
+  # process already took *stream*: two checks on one stream would draw the
+  # same inputs.
   def self.for_stream(measurements_per_class : Int32, stream : UInt64) : {TimingLeakMeasurement, Random::PCG32}
+    TimingCheckReplay.claim(stream)
     generator = TimingCheckReplay.generator(stream)
     {new(measurements_per_class, generator, TimingCheckReplay.new(stream)), generator}
   end

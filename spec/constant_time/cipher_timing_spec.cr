@@ -341,7 +341,7 @@ if RequestedSpecTag.includes?("constant_time")
     end
 
     it "the CBC padding check takes the same time for well-formed padding and for random bytes" do
-      measurement, generator = CipherTimingCheck.new_measurement(31_u64)
+      measurement, generator = CipherTimingCheck.new_measurement(35_u64)
       list_of_blocks = Bytes.new(CipherTimingCheck::BATCH_SIZE * 16)
       padding_bytesize_sum = 0_u32
 

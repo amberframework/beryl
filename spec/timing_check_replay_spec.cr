@@ -22,6 +22,16 @@ describe TimingCheckReplay do
     end
   end
 
+  describe ".claim" do
+    it "takes a stream once and refuses it the second time" do
+      TimingCheckReplay.claim(9_001_u64)
+      TimingCheckReplay.claim(9_002_u64)
+      expect_raises(TimingCheckReplay::StreamClaimed, "timing-check stream 9001 is already taken by another check") do
+        TimingCheckReplay.claim(9_001_u64)
+      end
+    end
+  end
+
   describe ".seed_text" do
     it "writes 0x and sixteen hex digits" do
       TimingCheckReplay.seed_text(0_u64).should eq("0x0000000000000000")
