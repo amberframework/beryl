@@ -10,10 +10,12 @@ blocks without padding and a message in parts. The assembly macros build
 their text in linear time, so type inference of a program that uses the
 hashes and ciphers allocates a third to two thirds less. A certificate
 that carries a critical policyConstraints extension now fails
-verification. Update for the new algorithms or the faster builds, and
-check the certificate change if you verify chains that carry that
-extension. Constant-time checks now draw every input from a logged seed,
-and CI replays a failed check on a fresh runner before it fails the build.
+verification, and a TLS write longer than a key's remaining record limit
+now splits across KeyUpdates. Update for the new algorithms, the faster
+builds, or the TLS key-limit fix, and check the certificate change if you
+verify chains that carry that extension. Constant-time checks now draw
+every input from a logged seed, and CI replays a failed check on a fresh
+runner before it fails the build.
 
 - Constant-time checks: every timing check draws its key, fixed input and
   random inputs from one seed (`BERYL_CONSTANT_TIME_SEED`, printed on each
@@ -60,6 +62,21 @@ and CI replays a failed check on a fresh runner before it fails the build.
   `StreamEnded`. Both modes pass the SP 800-38A Appendix F examples,
   whole and split at every byte, and the cipher differential against
   libcrypto, which now covers them. (#214)
+- TLS: `TLS::Socket` now enforces `Limits#largest_record_count_per_key`
+  across a single long write instead of checking it once per write. A
+  write spanning more records than the sending key has left is sealed in
+  parts with a KeyUpdate between them, with the retiring KeyUpdate as the
+  one record sealed past the limit (RFC 8446 §5.5). Outgoing fragment
+  sizing from a peer's `record_size_limit` now goes through one method,
+  `RecordLayer.largest_fragment_bytesize_within`, shared by
+  `ServerHandshake` and `Socket`. New boundary specs cover the TLS 1.3
+  record layer (RFC 8446 §§5, 5.1, 5.2, 5.3, 5.5 and 6: content types,
+  plaintext, ciphertext and inner-plaintext length limits, the 2^64 - 2
+  sequence-number cap, per-key record limits and split long writes,
+  change_cipher_spec shape, and 2-byte alert records) and RFC 8449 §4
+  `record_size_limit` (accepted range 64..65,535 and outgoing fragment
+  caps), checking the error class, message and alert description on every
+  refusal. (#209)
 - Certificates: refuse a critical policyConstraints extension Beryl does
   not process (RFC 5280 §4.2). Beryl does not run the certificate policy
   processing of RFC 5280 §6.1 that acts on requireExplicitPolicy and
