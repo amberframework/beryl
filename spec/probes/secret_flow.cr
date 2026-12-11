@@ -183,6 +183,7 @@ module SecretFlowProbe
   alias X25519 = Beryl::Crypto::V1::X25519
   alias Ed25519 = Beryl::Crypto::V1::Ed25519
   alias P256 = Beryl::Crypto::V1::P256
+  alias P384 = Beryl::Crypto::V1::P384
 
   @[NoInline]
   def self.x25519_public_key(secret : Bytes) : X25519::PublicKey
@@ -212,6 +213,16 @@ module SecretFlowProbe
   @[NoInline]
   def self.p256_signing_in_der(scalar : Bytes, message : Bytes) : Bytes
     P256::PrivateKey.new(scalar).sign(message)
+  end
+
+  @[NoInline]
+  def self.p384_key_agreement(scalar : Bytes, peer : P384::PublicKey) : Bytes
+    P384::PrivateKey.new(scalar).shared_secret(peer)
+  end
+
+  @[NoInline]
+  def self.p384_signing(scalar : Bytes, message : Bytes) : Bytes
+    P384::PrivateKey.new(scalar).sign(message, format: Beryl::Crypto::V1::SignatureFormat::FixedWidth)
   end
 
   alias RSAPrivateKey = Beryl::Crypto::V1::RSA::PrivateKey
@@ -490,6 +501,10 @@ p256_signature_in_der = SecretFlowProbe.p256_signing_in_der(key, plaintext)
 is_verified &= SecretFlowProbe.leaky_limb_lookup(StaticArray(UInt64, 4).new { |index| key[index].to_u64 }) != 1_u64
 is_verified &= SecretFlowProbe.leaky_flags_clobber(key[0].to_u64, key[1].to_u64) != 0_u64
 is_verified &= ed25519_signature.size == 64 && p256_shared.size == 32 && p256_signature.size == 64 && p256_signature_in_der.size >= 8
+p384_scalar = Bytes.new(48) { |index| (index + 1).to_u8 }
+p384_peer = SecretFlowProbe::P384::PrivateKey.new(Bytes.new(48) { |index| (index + 9).to_u8 }).public_key
+is_verified &= SecretFlowProbe.p384_key_agreement(p384_scalar, p384_peer).size == 48
+is_verified &= SecretFlowProbe.p384_signing(p384_scalar, plaintext).size == 96
 
 encrypted_message = SecretFlowProbe.sealed_message(plaintext, key)
 is_verified &= SecretFlowProbe.opened_message(encrypted_message, key) == plaintext

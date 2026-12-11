@@ -5,7 +5,7 @@ require "./libcrypto_differential_spec"
 #     crystal-alpha spec --release --tag differential -e "curve X25519 "
 #
 # The names are `curve X25519`, `curve Ed25519`, `curve P-256 ECDH`,
-# `curve P-256 ECDSA` and `curve P-384 ECDSA`. Each case draws its inputs
+# `curve P-384 ECDH`, `curve P-256 ECDSA` and `curve P-384 ECDSA`. Each case draws its inputs
 # from a generator seeded by the run seed and the case number, so a failing
 # case replays alone (see `LibcryptoDifferential`). Without
 # BERYL_DIFFERENTIAL_CASE_COUNT, X25519 runs 1,000,000 cases and the others
@@ -370,49 +370,51 @@ if RequestedSpecTag.includes?("differential")
       STDOUT.puts "curve X25519 on Wycheproof: #{cases_run} cases, the same result as libcrypto on each"
     end
 
-    it "curve P-256 ECDH equals libcrypto on random key pairs and altered points" do
-      case_count = LibcryptoCurveDifferential.case_count(200_000)
-      LibcryptoDifferential.describe_run("curve P-256 ECDH", case_count)
-      settings = LibcryptoDifferential.settings
-      refused = 0
-      (settings.first_case...(settings.first_case + case_count)).each do |case_number|
-        generator = LibcryptoDifferential.generator_for(103, case_number)
-        own_key = LibcryptoCurveDifferential.generate_ec_key("prime256v1")
-        peer_key = LibcryptoCurveDifferential.generate_ec_key("prime256v1")
-        begin
-          private_key = Beryl::Crypto::V1::P256::PrivateKey.new(LibcryptoCurveDifferential.ec_private_scalar(own_key, 32))
-          own_point = LibcryptoCurveDifferential.ec_public_point(own_key)
-          LibcryptoDifferential.report_mismatch("curve P-256 ECDH", case_number, "public key") unless private_key.public_key.to_uncompressed == own_point
+    {% for curve in [{"P-256", "P256", "prime256v1", 32, 103}, {"P-384", "P384", "secp384r1", 48, 104}] %}
+      it "curve {{ curve[0].id }} ECDH equals libcrypto on random key pairs and altered points" do
+        case_count = LibcryptoCurveDifferential.case_count(200_000)
+        LibcryptoDifferential.describe_run("curve {{ curve[0].id }} ECDH", case_count)
+        settings = LibcryptoDifferential.settings
+        refused = 0
+        (settings.first_case...(settings.first_case + case_count)).each do |case_number|
+          generator = LibcryptoDifferential.generator_for({{ curve[4] }}, case_number)
+          own_key = LibcryptoCurveDifferential.generate_ec_key({{ curve[2] }})
+          peer_key = LibcryptoCurveDifferential.generate_ec_key({{ curve[2] }})
+          begin
+            private_key = Beryl::Crypto::V1::{{ curve[1].id }}::PrivateKey.new(LibcryptoCurveDifferential.ec_private_scalar(own_key, {{ curve[3] }}))
+            own_point = LibcryptoCurveDifferential.ec_public_point(own_key)
+            LibcryptoDifferential.report_mismatch("curve {{ curve[0].id }} ECDH", case_number, "public key") unless private_key.public_key.to_uncompressed == own_point
 
-          peer_point = LibcryptoCurveDifferential.ec_public_point(peer_key)
-          # One case in four sends an altered point: a flipped bit, or the
-          # compressed form.
-          case generator.rand(8)
-          when 0
-            peer_point[1 + generator.rand(64)] ^= (1_u8 << generator.rand(8))
-          when 1
-            peer_point = Beryl::Crypto::V1::P256::PublicKey.new(peer_point).to_compressed
+            peer_point = LibcryptoCurveDifferential.ec_public_point(peer_key)
+            # One case in four sends an altered point: a flipped bit, or the
+            # compressed form.
+            case generator.rand(8)
+            when 0
+              peer_point[1 + generator.rand(2 * {{ curve[3] }})] ^= (1_u8 << generator.rand(8))
+            when 1
+              peer_point = Beryl::Crypto::V1::{{ curve[1].id }}::PublicKey.new(peer_point).to_compressed
+            end
+            beryl_shared = begin
+              private_key.shared_secret(Beryl::Crypto::V1::{{ curve[1].id }}::PublicKey.new(peer_point))
+            rescue Beryl::Crypto::InvalidPublicKey
+              nil
+            end
+            libcrypto_peer = LibcryptoCurveDifferential.ec_public_key({{ curve[2] }}, peer_point)
+            libcrypto_shared = libcrypto_peer ? LibcryptoCurveDifferential.derive(own_key, libcrypto_peer, validate_peer: 1) : nil
+            LibCrypto.beryl_curve_evp_pkey_free(libcrypto_peer) if libcrypto_peer
+            refused += 1 if beryl_shared.nil?
+            unless beryl_shared == libcrypto_shared
+              LibcryptoDifferential.report_mismatch("curve {{ curve[0].id }} ECDH", case_number,
+                "shared secret #{beryl_shared.try(&.hexstring)} vs #{libcrypto_shared.try(&.hexstring)} for #{peer_point.hexstring}")
+            end
+          ensure
+            LibCrypto.beryl_curve_evp_pkey_free(own_key)
+            LibCrypto.beryl_curve_evp_pkey_free(peer_key)
           end
-          beryl_shared = begin
-            private_key.shared_secret(Beryl::Crypto::V1::P256::PublicKey.new(peer_point))
-          rescue Beryl::Crypto::InvalidPublicKey
-            nil
-          end
-          libcrypto_peer = LibcryptoCurveDifferential.ec_public_key("prime256v1", peer_point)
-          libcrypto_shared = libcrypto_peer ? LibcryptoCurveDifferential.derive(own_key, libcrypto_peer, validate_peer: 1) : nil
-          LibCrypto.beryl_curve_evp_pkey_free(libcrypto_peer) if libcrypto_peer
-          refused += 1 if beryl_shared.nil?
-          unless beryl_shared == libcrypto_shared
-            LibcryptoDifferential.report_mismatch("curve P-256 ECDH", case_number,
-              "shared secret #{beryl_shared.try(&.hexstring)} vs #{libcrypto_shared.try(&.hexstring)} for #{peer_point.hexstring}")
-          end
-        ensure
-          LibCrypto.beryl_curve_evp_pkey_free(own_key)
-          LibCrypto.beryl_curve_evp_pkey_free(peer_key)
         end
+        STDOUT.puts "curve {{ curve[0].id }} ECDH: #{case_count} cases, 0 mismatches (#{refused} altered points refused by both)"
       end
-      STDOUT.puts "curve P-256 ECDH: #{case_count} cases, 0 mismatches (#{refused} altered points refused by both)"
-    end
+    {% end %}
 
     {% for curve in [{"P-256", "P256", "prime256v1", 32, "SHA256"}, {"P-384", "P384", "secp384r1", 48, "SHA384"}] %}
       it "curve {{ curve[0].id }} ECDSA equals libcrypto on signatures and verdicts" do
@@ -432,13 +434,11 @@ if RequestedSpecTag.includes?("differential")
             libcrypto_signature = LibcryptoCurveDifferential.libcrypto_sign(libcrypto_key, digest.as(Void*), message)
             LibcryptoDifferential.report_mismatch("curve {{ curve[0].id }} ECDSA", case_number, "Beryl refused libcrypto's signature") unless public_key.verify(message, libcrypto_signature)
             signature = libcrypto_signature
-            {% if curve[1] == "P256" %}
-              private_key = Beryl::Crypto::V1::P256::PrivateKey.new(LibcryptoCurveDifferential.ec_private_scalar(libcrypto_key, 32))
-              signature = private_key.sign(message)
-              unless LibcryptoCurveDifferential.libcrypto_verify(libcrypto_key, digest.as(Void*), message, signature)
-                LibcryptoDifferential.report_mismatch("curve P-256 ECDSA", case_number, "libcrypto refused Beryl's signature #{signature.hexstring}")
-              end
-            {% end %}
+            private_key = Beryl::Crypto::V1::{{ curve[1].id }}::PrivateKey.new(LibcryptoCurveDifferential.ec_private_scalar(libcrypto_key, {{ curve[3] }}))
+            signature = private_key.sign(message)
+            unless LibcryptoCurveDifferential.libcrypto_verify(libcrypto_key, digest.as(Void*), message, signature)
+              LibcryptoDifferential.report_mismatch("curve {{ curve[0].id }} ECDSA", case_number, "libcrypto refused Beryl's signature #{signature.hexstring}")
+            end
 
             altered_signature, altered_message, altered_point = LibcryptoCurveDifferential.alter(generator, signature, message, point, nil)
             beryl_verdict = LibcryptoCurveDifferential.beryl_ecdsa_verdict(altered_point, altered_message, altered_signature) do |encoded|

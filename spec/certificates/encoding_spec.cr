@@ -45,26 +45,58 @@ describe Beryl::Encoding::DER do
   end
 
   it "refuses nesting deeper than its limit" do
-    bytes = Bytes[0x04, 0x00]
-    40.times { bytes = DerWriter.sequence(bytes) }
-    expect_raises(Beryl::Encoding::LimitExceeded) do
-      reader = Beryl::Encoding::DER::Reader.new(bytes)
-      descend = uninitialized Proc(Beryl::Encoding::DER::Reader, Nil)
-      descend = ->(current : Beryl::Encoding::DER::Reader) do
-        if current.next_is?(Beryl::Encoding::DER::SEQUENCE)
-          current.read_sequence { |inner| descend.call(inner) }
-        else
-          current.read_element
-        end
-        nil
+    descend = uninitialized Proc(Beryl::Encoding::DER::Reader, Int32)
+    descend = ->(current : Beryl::Encoding::DER::Reader) : Int32 do
+      if current.next_is?(Beryl::Encoding::DER::SEQUENCE)
+        current.read_sequence { |inner| descend.call(inner) }
+      else
+        current.read_element
+        current.depth
       end
-      descend.call(reader)
+    end
+
+    # Smallest valid: 0 nesting levels (a bare primitive element).
+    bare = Bytes[0x04, 0x00]
+    descend.call(Beryl::Encoding::DER::Reader.new(bare)).should eq(0)
+
+    # Largest valid: 32 nested SEQUENCEs (default largest_nesting_depth = 32).
+    at_limit = bare
+    32.times { at_limit = DerWriter.sequence(at_limit) }
+    descend.call(Beryl::Encoding::DER::Reader.new(at_limit)).should eq(32)
+
+    # One step above: 33 nested SEQUENCEs raises LimitExceeded with exact message.
+    one_too_deep = DerWriter.sequence(at_limit)
+    expect_raises(Beryl::Encoding::LimitExceeded, /\Aelements nest deeper than 32 levels\z/) do
+      descend.call(Beryl::Encoding::DER::Reader.new(one_too_deep))
     end
   end
 
   it "refuses an input larger than its limit" do
-    expect_raises(Beryl::Encoding::LimitExceeded) do
-      Beryl::Encoding::DER::Reader.new(Bytes.new(100), Beryl::Encoding::DER::Limits.new(largest_input_bytesize: 99))
+    Beryl::Encoding::DER::Limits.new.largest_input_bytesize.should eq(65_536)
+
+    # Smallest valid DER element (2-byte NULL) reads; empty input fails on read_element.
+    Beryl::Encoding::DER::Reader.new(Bytes[0x05, 0x00]).read_element.tag.should eq(Beryl::Encoding::DER::NULL)
+    expect_raises(Beryl::Encoding::MalformedEncoding, /\Aan element was expected, the input ended \(at byte 0\)\z/) do
+      Beryl::Encoding::DER::Reader.new(Bytes.empty).read_element
+    end
+
+    # Largest valid under the default limit: 65,536 bytes (4-byte OCTET STRING header + 65,532 content bytes).
+    at_default_limit = DerWriter.octet_string(Bytes.new(65_532))
+    at_default_limit.size.should eq(65_536)
+    reader = Beryl::Encoding::DER::Reader.new(at_default_limit)
+    reader.read_element(Beryl::Encoding::DER::OCTET_STRING).content.size.should eq(65_532)
+    reader.finish
+
+    # One step above default limit: 65,537 bytes raises LimitExceeded with exact message.
+    expect_raises(Beryl::Encoding::LimitExceeded, /\Athe input has 65537 bytes; the limit is 65536\z/) do
+      Beryl::Encoding::DER::Reader.new(Bytes.new(65_537))
+    end
+
+    # Custom limit: 99 accepted, 100 refused.
+    custom_limits = Beryl::Encoding::DER::Limits.new(largest_input_bytesize: 99)
+    Beryl::Encoding::DER::Reader.new(DerWriter.octet_string(Bytes.new(97)), custom_limits).read_element.content.size.should eq(97)
+    expect_raises(Beryl::Encoding::LimitExceeded, /\Athe input has 100 bytes; the limit is 99\z/) do
+      Beryl::Encoding::DER::Reader.new(Bytes.new(100), custom_limits)
     end
   end
 
@@ -260,6 +292,233 @@ describe Beryl::Certificates::ExtensionDecoding do
     bad = DerWriter.sequence(DerWriter.sequence(DerWriter.context(0, DerWriter.context(0, edi))))
     expect_raises(Beryl::Encoding::MalformedEncoding) do
       read_with(bad) { |reader| Beryl::Certificates::ExtensionDecoding.distribution_points(reader) }
+    end
+  end
+end
+
+# Builds a DER-encoded PKCS #8 PrivateKeyInfo / OneAsymmetricKey for an Ed25519
+# key, allowing each spec to vary the version, algorithm parameters, seed
+# length, and optional public key [1] field.
+private def build_ed25519_pkcs8(
+  *,
+  version_bytes : Bytes = Bytes[0],
+  seed : Bytes = Bytes.new(32, 0x42_u8),
+  algorithm_parameters : Bytes? = nil,
+  trailing_public_key : Bytes? = nil,
+) : Bytes
+  algorithm_parts = [DerWriter.object_identifier("1.3.101.112")]
+  algorithm_parts << algorithm_parameters if algorithm_parameters
+  algorithm = DerWriter.element(0x30_u8, DerWriter.concat(algorithm_parts))
+  private_key_octet = DerWriter.octet_string(DerWriter.octet_string(seed))
+
+  fields = [
+    DerWriter.element(0x02_u8, version_bytes),
+    algorithm,
+    private_key_octet,
+  ]
+  if public_key = trailing_public_key
+    fields << DerWriter.element(0x81_u8, Bytes[0] + public_key)
+  end
+  DerWriter.element(0x30_u8, DerWriter.concat(fields))
+end
+
+# Builds a DER-encoded SEC 1 ECPrivateKey for P-256 with the given *version*.
+private def build_sec1_ec_private_key(version : Int32, private_key : Beryl::Crypto::V1::P256::PrivateKey) : Bytes
+  DerWriter.sequence(
+    DerWriter.small_integer(version),
+    DerWriter.octet_string(private_key.to_slice),
+    DerWriter.context(0, DerWriter.object_identifier("1.2.840.10045.3.1.7")),
+  )
+end
+
+# Builds a DER-encoded PKCS #1 RSAPrivateKey from a 2048-bit Wycheproof key
+# with the given *version_bytes*.
+private def build_pkcs1_rsa_private_key(version_bytes : Bytes) : Bytes
+  test_file = Wycheproof::TestFile(Wycheproof::RsaSignatureTestGroup).from_json(
+    VectorFile.read("wycheproof/rsa_pkcs1_2048_sig_gen_test.json")
+  )
+  components = RsaKeyComponents.from_wycheproof(test_file.list_of_test_groups.first.private_key)
+  DerWriter.sequence(
+    DerWriter.element(0x02_u8, version_bytes),
+    DerWriter.integer(components.modulus),
+    DerWriter.integer(components.public_exponent),
+    DerWriter.integer(components.private_exponent),
+    DerWriter.integer(components.first_prime),
+    DerWriter.integer(components.second_prime),
+    DerWriter.integer(components.first_prime_exponent),
+    DerWriter.integer(components.second_prime_exponent),
+    DerWriter.integer(components.coefficient),
+  )
+end
+
+describe "Beryl::Certificates ServiceIdentity and PrivateKeyFile limits" do
+  describe "ServiceIdentity DNS name length limits (RFC 1035 §2.3.4, RFC 9525 §6.1, CERT-34)" do
+    it "accepts 1-byte and 253-byte names and refuses empty and 254-byte names" do
+      Beryl::Certificates::ServiceIdentity.new("a").domain_name.should eq("a")
+
+      # 63 + 1 + 63 + 1 + 63 + 1 + 61 = 253 bytes.
+      longest_valid = ("a" * 63) + "." + ("b" * 63) + "." + ("c" * 63) + "." + ("d" * 61)
+      longest_valid.bytesize.should eq(253)
+      Beryl::Certificates::ServiceIdentity.new(longest_valid).domain_name.should eq(longest_valid)
+      Beryl::Certificates::ServiceIdentity.new(longest_valid + ".").domain_name.should eq(longest_valid)
+
+      # One step below: empty string.
+      expect_raises(ArgumentError, /\A"" is neither an IP address nor a DNS name in A-label form\z/) do
+        Beryl::Certificates::ServiceIdentity.new("")
+      end
+
+      # One step above: 254 bytes.
+      too_long = ("a" * 63) + "." + ("b" * 63) + "." + ("c" * 63) + "." + ("d" * 62)
+      too_long.bytesize.should eq(254)
+      expect_raises(ArgumentError, /is neither an IP address nor a DNS name in A-label form\z/) do
+        Beryl::Certificates::ServiceIdentity.new(too_long)
+      end
+
+      Beryl::Certificates::ServiceIdentity.domain_name_matches?(longest_valid, longest_valid).should be_true
+      Beryl::Certificates::ServiceIdentity.domain_name_matches?(too_long, too_long).should be_false
+    end
+  end
+
+  describe "ServiceIdentity DNS label length and hyphen limits (RFC 1035 §2.3.4, RFC 9525 §6.1, CERT-35)" do
+    it "accepts 1-byte and 63-byte labels and refuses 64-byte, empty, leading-hyphen, and trailing-hyphen labels" do
+      Beryl::Certificates::ServiceIdentity.new("a.example").domain_name.should eq("a.example")
+
+      max_label = ("a" * 63) + ".example"
+      Beryl::Certificates::ServiceIdentity.new(max_label).domain_name.should eq(max_label)
+
+      too_long_label = ("a" * 64) + ".example"
+      [too_long_label, "a..b", "-a.example", "a-.example"].each do |invalid|
+        expect_raises(ArgumentError, /is neither an IP address nor a DNS name in A-label form\z/) do
+          Beryl::Certificates::ServiceIdentity.new(invalid)
+        end
+      end
+    end
+  end
+
+  describe "ServiceIdentity IPv4 octet range limits (RFC 9525 §6.4, CERT-36)" do
+    it "accepts 0.0.0.0 and 255.255.255.255 and refuses -1, 256, empty octets, wrong part counts, 4-digit octets, and leading zeros" do
+      Beryl::Certificates::ServiceIdentity.parse_ip_address("0.0.0.0").should eq(Bytes[0, 0, 0, 0])
+      Beryl::Certificates::ServiceIdentity.parse_ip_address("255.255.255.255").should eq(Bytes[255, 255, 255, 255])
+
+      ["-1.0.0.0", "1..2.3", "256.0.0.1", "1.2.3", "1.2.3.4.5", "1234.0.0.1", "01.2.3.4"].each do |invalid|
+        Beryl::Certificates::ServiceIdentity.parse_ip_address(invalid).should be_nil
+        expect_raises(ArgumentError, /is neither an IP address nor a DNS name in A-label form\z/) do
+          Beryl::Certificates::ServiceIdentity.new(invalid)
+        end
+      end
+    end
+  end
+
+  describe "ServiceIdentity IPv6 text length and hex-group limits (RFC 4291 §2.2, CERT-37)" do
+    it "accepts :: (2 chars) and the 45-char embedded-IPv4 form, and refuses 1-char, empty-group, 46-char, 5-hex-digit, and double :: forms" do
+      Beryl::Certificates::ServiceIdentity.parse_ip_address("::").should eq(Bytes.new(16, 0_u8))
+
+      longest_ipv6 = "0000:0000:0000:0000:0000:ffff:255.255.255.255"
+      longest_ipv6.size.should eq(45)
+      parsed = Beryl::Certificates::ServiceIdentity.parse_ip_address(longest_ipv6)
+      parsed.should eq(Bytes[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF, 255, 255, 255, 255])
+
+      # One step below 2 chars (1 char), empty hex groups without "::",
+      # one step above 45 chars (46 chars), 5-hex-digit group, and two "::" runs.
+      too_long = "00000:0000:0000:0000:0000:ffff:255.255.255.255"
+      too_long.size.should eq(46)
+      [":", ":1", "1:2:3:4:5:6:7:", too_long, "00001::1", "1::2::3"].each do |invalid|
+        Beryl::Certificates::ServiceIdentity.parse_ip_address(invalid).should be_nil
+        expect_raises(ArgumentError, /is neither an IP address nor a DNS name in A-label form\z/) do
+          Beryl::Certificates::ServiceIdentity.new(invalid)
+        end
+      end
+    end
+  end
+
+  describe "PrivateKeyFile PKCS #8 version limits (RFC 5208 §5, RFC 5958 §2, CERT-38)" do
+    it "accepts version 0 and version 1 (with public key [1]) and refuses version -1 and version 2" do
+      seed = Bytes.new(32) { |i| (i + 1).to_u8 }
+      expected = Beryl::Crypto::V1::Ed25519::SigningKey.new(seed)
+
+      key_v0 = Beryl::Certificates::PrivateKeyFile.read_der(build_ed25519_pkcs8(version_bytes: Bytes[0], seed: seed))
+      if key_v0.is_a?(Beryl::Crypto::V1::Ed25519::SigningKey)
+        key_v0.verification_key.to_slice.should eq(expected.verification_key.to_slice)
+      else
+        fail "expected Ed25519::SigningKey, got #{key_v0.class}"
+      end
+
+      key_v1 = Beryl::Certificates::PrivateKeyFile.read_der(build_ed25519_pkcs8(
+        version_bytes: Bytes[1], seed: seed, trailing_public_key: expected.verification_key.to_slice))
+      if key_v1.is_a?(Beryl::Crypto::V1::Ed25519::SigningKey)
+        key_v1.verification_key.to_slice.should eq(expected.verification_key.to_slice)
+      else
+        fail "expected Ed25519::SigningKey, got #{key_v1.class}"
+      end
+
+      # One step below: -1 (two's complement 0xFF).
+      expect_raises(Beryl::Certificates::UnsupportedKey, /\APKCS #8 version -1\z/) do
+        Beryl::Certificates::PrivateKeyFile.read_der(build_ed25519_pkcs8(version_bytes: Bytes[0xFF], seed: seed))
+      end
+
+      # One step above: 2.
+      expect_raises(Beryl::Certificates::UnsupportedKey, /\APKCS #8 version 2\z/) do
+        Beryl::Certificates::PrivateKeyFile.read_der(build_ed25519_pkcs8(version_bytes: Bytes[2], seed: seed))
+      end
+    end
+  end
+
+  describe "PrivateKeyFile SEC 1 ECPrivateKey version limits (RFC 5915 §3, CERT-39)" do
+    it "accepts version 1 and refuses version 0 and version 2" do
+      private_key = Beryl::Crypto::V1::P256::PrivateKey.generate
+
+      parsed = Beryl::Certificates::PrivateKeyFile.read_elliptic_curve_der(build_sec1_ec_private_key(1, private_key))
+      if parsed.is_a?(Beryl::Crypto::V1::P256::PrivateKey)
+        parsed.public_key.to_uncompressed.should eq(private_key.public_key.to_uncompressed)
+      else
+        fail "expected P256::PrivateKey, got #{parsed.class}"
+      end
+
+      expect_raises(Beryl::Certificates::UnsupportedKey, /\AECPrivateKey version 0\z/) do
+        Beryl::Certificates::PrivateKeyFile.read_elliptic_curve_der(build_sec1_ec_private_key(0, private_key))
+      end
+      expect_raises(Beryl::Certificates::UnsupportedKey, /\AECPrivateKey version 2\z/) do
+        Beryl::Certificates::PrivateKeyFile.read_elliptic_curve_der(build_sec1_ec_private_key(2, private_key))
+      end
+    end
+  end
+
+  describe "PrivateKeyFile Ed25519 seed length and parameters limits (RFC 8410 §7, CERT-40)" do
+    it "accepts a 32-byte seed without parameters and refuses 31-byte, 33-byte, and parameterized keys" do
+      valid = Beryl::Certificates::PrivateKeyFile.read_der(build_ed25519_pkcs8(seed: Bytes.new(32, 0x33_u8)))
+      valid.should be_a(Beryl::Crypto::V1::Ed25519::SigningKey)
+
+      expect_raises(Beryl::Certificates::UnsupportedKey, /\Aan Ed25519 key of 31 bytes\z/) do
+        Beryl::Certificates::PrivateKeyFile.read_der(build_ed25519_pkcs8(seed: Bytes.new(31, 0x33_u8)))
+      end
+      expect_raises(Beryl::Certificates::UnsupportedKey, /\Aan Ed25519 key of 33 bytes\z/) do
+        Beryl::Certificates::PrivateKeyFile.read_der(build_ed25519_pkcs8(seed: Bytes.new(33, 0x33_u8)))
+      end
+      expect_raises(Beryl::Certificates::UnsupportedKey, /\Aan Ed25519 key with algorithm parameters\z/) do
+        Beryl::Certificates::PrivateKeyFile.read_der(build_ed25519_pkcs8(
+          seed: Bytes.new(32, 0x33_u8), algorithm_parameters: Bytes[0x05, 0x00]))
+      end
+    end
+  end
+
+  describe "PrivateKeyFile RSA PKCS #1 version and trailing-byte limits (RFC 8017 Appendix A.1.2, CERT-41)" do
+    it "accepts version 0, refuses version -1 and version 1 (UnsupportedKey), and refuses trailing bytes (MalformedCertificate)" do
+      valid_der = build_pkcs1_rsa_private_key(Bytes[0])
+      Beryl::Certificates::PrivateKeyFile.read_rsa_der(valid_der).should be_a(Beryl::Crypto::V1::RSA::PrivateKey)
+
+      # One step below: -1 (two's complement 0xFF).
+      expect_raises(Beryl::Certificates::UnsupportedKey, /\Aan RSA key with more than two primes\z/) do
+        Beryl::Certificates::PrivateKeyFile.read_rsa_der(build_pkcs1_rsa_private_key(Bytes[0xFF]))
+      end
+
+      # One step above: 1.
+      expect_raises(Beryl::Certificates::UnsupportedKey, /\Aan RSA key with more than two primes\z/) do
+        Beryl::Certificates::PrivateKeyFile.read_rsa_der(build_pkcs1_rsa_private_key(Bytes[1]))
+      end
+
+      expect_raises(Beryl::Certificates::MalformedCertificate, /\Athe RSA key is malformed: 1 bytes follow the last element \(at byte #{valid_der.size}\)\z/) do
+        Beryl::Certificates::PrivateKeyFile.read_rsa_der(valid_der + Bytes[0x00])
+      end
     end
   end
 end
