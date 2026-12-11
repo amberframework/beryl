@@ -36,8 +36,11 @@ When the bytes must stay the same forever (a file format, a protocol, a stored s
 | `SHA256` | `SecureHashWith256BitDigest` | FIPS 180-4 | 32 bytes | 64 bytes |
 | `SHA384` | `SecureHashWith384BitDigest` | FIPS 180-4 | 48 bytes | 128 bytes |
 | `SHA512` | `SecureHashWith512BitDigest` | FIPS 180-4 | 64 bytes | 128 bytes |
+| `SHA512_224` | `SecureHashWith512BitStateAnd224BitDigest` | FIPS 180-4 | 28 bytes | 128 bytes |
 | `SHA512_256` | `SecureHashWith512BitStateAnd256BitDigest` | FIPS 180-4 | 32 bytes | 128 bytes |
+| `SHA3_224` | `SecureHash3With224BitDigest` | FIPS 202 | 28 bytes | 144 bytes |
 | `SHA3_256` | `SecureHash3With256BitDigest` | FIPS 202 | 32 bytes | 136 bytes |
+| `SHA3_384` | `SecureHash3With384BitDigest` | FIPS 202 | 48 bytes | 104 bytes |
 | `SHA3_512` | `SecureHash3With512BitDigest` | FIPS 202 | 64 bytes | 72 bytes |
 | `SHAKE128` | `ExtendableOutputFunctionWith128BitSecurity` | FIPS 202 | any length | 168 bytes |
 | `SHAKE256` | `ExtendableOutputFunctionWith256BitSecurity` | FIPS 202 | any length | 136 bytes |
@@ -81,7 +84,7 @@ key = hkdf.expand(pseudorandom_key, info: "tls13 key", bytesize: 16)
 
 ### SHA-3 and SHAKE
 
-SHA3-256 and SHA3-512 are `::Digest` subclasses like the SHA-2 hashes. SHAKE128 and SHAKE256 are extendable-output functions: absorb with `update`, then read as many bytes as wanted with `squeeze`, in as many calls as wanted. Successive reads continue one output stream, so reading 10 bytes and then 22 gives the same 32 bytes as reading 32 at once. Once output has been read, `update` raises `Beryl::Crypto::AbsorbAfterSqueeze` until `reset`.
+SHA3-224, SHA3-256, SHA3-384 and SHA3-512 are `::Digest` subclasses like the SHA-2 hashes. SHAKE128 and SHAKE256 are extendable-output functions: absorb with `update`, then read as many bytes as wanted with `squeeze`, in as many calls as wanted. Successive reads continue one output stream, so reading 10 bytes and then 22 gives the same 32 bytes as reading 32 at once. Once output has been read, `update` raises `Beryl::Crypto::AbsorbAfterSqueeze` until `reset`.
 
 ```crystal
 Beryl::Crypto::V1::SHA3_256.hexdigest("abc")
@@ -124,7 +127,7 @@ Every error descends from `Beryl::Error` through `Beryl::Crypto::Error`:
 
 Every SHA hash runs on the processor's own SHA instructions where the processor has them, and on portable Crystal everywhere else. `Beryl::Crypto::ProcessorFeatures` makes the choice once, when the program starts.
 
-| Platform | SHA-1, SHA-224, SHA-256 | SHA-384, SHA-512, SHA-512/256 | How the processor is asked |
+| Platform | SHA-1, SHA-224, SHA-256 | SHA-384, SHA-512, SHA-512/224, SHA-512/256 | How the processor is asked |
 |---|---|---|---|
 | Apple Silicon (macOS on AArch64) | ARMv8 SHA1 and SHA2 instructions | ARMv8.2 SHA512 instructions | Every Apple Silicon processor has them; known at compile time |
 | Linux on AArch64 | ARMv8 SHA1 and SHA2 instructions | ARMv8.2 SHA512 instructions | `getauxval(AT_HWCAP)`, each of the three on its own bit |
@@ -210,7 +213,7 @@ The compiled-code check is a taint analysis written for this code, one function 
 
 ### Published vectors
 
-8,949 cases in all (8,947 in the quick suite, 2 under `--tag slow`).
+9,956 cases in all (9,954 in the quick suite, 2 under `--tag slow`).
 
 | Algorithm | NIST CAVP | RFC | Wycheproof |
 |---|---|---|---|
@@ -219,10 +222,13 @@ The compiled-code check is a taint analysis written for this code, one function 
 | SHA-256 | 229 | | |
 | SHA-384 | 357 | | |
 | SHA-512 | 357 | | |
+| SHA-512/224 | 357 | | |
 | SHA-512/256 | 357 | | |
 | MD5 | | 7 (RFC 1321) | |
 | HMAC-MD5 | | 7 (RFC 2202) | |
+| SHA3-224 | 345 | | |
 | SHA3-256 | 337 | | |
+| SHA3-384 | 305 | | |
 | SHA3-512 | 273 | | |
 | SHAKE128 | 1,663 | | |
 | SHAKE256 | 1,719 | | |
@@ -242,7 +248,7 @@ The compiled-code check is a taint analysis written for this code, one function 
 
 Notes on the counts:
 
-- Each SHA row is the short-message file, the long-message file and the 100 Monte Carlo checkpoints. A checkpoint is the result of 1,000 chained digests, so the six Monte Carlo files stand for 600,000 digests.
+- Each SHA row is the short-message file, the long-message file and the 100 Monte Carlo checkpoints. A checkpoint is the result of 1,000 chained digests, so the seven Monte Carlo files stand for 700,000 digests.
 - The CAVP HMAC cases include tags cut to as few as half the digest; each is checked through `verify` at its stated length, and again with one bit changed, which must be refused.
 - Wycheproof: every case marked `valid` is accepted and every case marked `invalid` is rejected. The pinned files hold no case marked `acceptable`; if a later pin adds one, the suite prints Beryl's decision for it after the run.
 - The SHA-3 rows are the short- and long-message files and the 100 Monte Carlo checkpoints (each the last of 1,000 chained digests). The SHAKE rows add the variable-output file, read in two `squeeze` calls per case, and SHAKEVS Monte Carlo, whose output length changes with each output.

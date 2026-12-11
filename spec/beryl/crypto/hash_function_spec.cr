@@ -16,6 +16,8 @@ private LIST_OF_KNOWN_ANSWERS = [
    "cf83e1357eefb8bdf1542850d66d8007d620e4050b5715dc83f4a921d36ce9ce47d0d13c5d85f2b0ff8318d2877eec2f63b931bd47417a81a538327af927da3e"},
   {"SHA-512/256", 32, 128, "53048e2681941ef99b2e29b76b4c7dabe4c2d0c634fc6d46e0e2f13107e7af23",
    "c672b8d1ef56ed28ab87c3622c5114069bdd3ad7b8f9737498d0c01ecef0967a"},
+  {"SHA-512/224", 28, 128, "4634270f707b6a54daae7530460842e20e37ed265ceee9a43e8924aa",
+   "6ed0dd02806fa89e25de060c19d3ac86cabb87d6a0ddd05c333b84f4"},
 ]
 
 private def message_of_every_byte_value(bytesize : Int32) : Bytes
@@ -159,6 +161,7 @@ describe "Beryl hash functions" do
     Beryl::Crypto::V1::SHA224.hexdigest(&.update("a").update("bc")).should eq(LIST_OF_KNOWN_ANSWERS[2][3])
     Beryl::Crypto::V1::SHA384.hexdigest("abc").should eq(LIST_OF_KNOWN_ANSWERS[4][3])
     Beryl::Crypto::V1::SHA512_256.hexdigest("abc").should eq(LIST_OF_KNOWN_ANSWERS[6][3])
+    Beryl::Crypto::V1::SHA512_224.hexdigest("abc").should eq(LIST_OF_KNOWN_ANSWERS[7][3])
     Beryl::Crypto::Compatibility::SHA1.hexdigest("abc").should eq(LIST_OF_KNOWN_ANSWERS[1][3])
     Beryl::Crypto::Compatibility::MD5.hexdigest("abc").should eq(LIST_OF_KNOWN_ANSWERS[0][3])
   end
@@ -169,6 +172,9 @@ describe "Beryl hash functions" do
     Beryl::Crypto::V1::SHA384.should eq(Beryl::Crypto::V1::SecureHashWith384BitDigest)
     Beryl::Crypto::V1::SHA512.should eq(Beryl::Crypto::V1::SecureHashWith512BitDigest)
     Beryl::Crypto::V1::SHA512_256.should eq(Beryl::Crypto::V1::SecureHashWith512BitStateAnd256BitDigest)
+    Beryl::Crypto::V1::SHA512_224.should eq(Beryl::Crypto::V1::SecureHashWith512BitStateAnd224BitDigest)
+    Beryl::Crypto::V1::SHA3_224.should eq(Beryl::Crypto::V1::SecureHash3With224BitDigest)
+    Beryl::Crypto::V1::SHA3_384.should eq(Beryl::Crypto::V1::SecureHash3With384BitDigest)
     Beryl::Crypto::Compatibility::SHA1.should eq(Beryl::Crypto::Compatibility::SecureHashAlgorithm1)
     Beryl::Crypto::Compatibility::MD5.should eq(Beryl::Crypto::Compatibility::MessageDigest5)
   end
@@ -184,6 +190,10 @@ describe "Beryl hash functions" do
     Beryl::Crypto::V1::SHA512::BLOCK_SIZE.should eq(128)
     Beryl::Crypto::V1::SHA512_256::DIGEST_SIZE.should eq(32)
     Beryl::Crypto::V1::SHA512_256::BLOCK_SIZE.should eq(128)
+    Beryl::Crypto::V1::SHA512_224::DIGEST_SIZE.should eq(28)
+    Beryl::Crypto::V1::SHA512_224::BLOCK_SIZE.should eq(128)
+    Beryl::Crypto::V1::SHA3_224::DIGEST_SIZE.should eq(28)
+    Beryl::Crypto::V1::SHA3_384::DIGEST_SIZE.should eq(48)
     Beryl::Crypto::Compatibility::SHA1::DIGEST_SIZE.should eq(20)
     Beryl::Crypto::Compatibility::SHA1::BLOCK_SIZE.should eq(64)
     Beryl::Crypto::Compatibility::MD5::DIGEST_SIZE.should eq(16)

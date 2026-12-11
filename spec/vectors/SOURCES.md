@@ -25,6 +25,9 @@ License: Public domain (United States Government work, NIST)
   - `spec/vectors/nist-cavp/shs/SHA512ShortMsg.rsp` sha256 `e53a36c03609e5a3e3cc4b6e117a499db7864c23ec825c6cec99503a45f40764`
   - `spec/vectors/nist-cavp/shs/SHA512LongMsg.rsp` sha256 `b1f3f05d5c209777954d49521d7ea1349447c36a0c52849e044bc397a27dd410`
   - `spec/vectors/nist-cavp/shs/SHA512Monte.rsp` sha256 `8ca78659286c2f01667a98fc7accd32fc171ae7b24ac00f1a8ce6b77770247fa`
+  - `spec/vectors/nist-cavp/shs/SHA512_224ShortMsg.rsp` sha256 `9b11fb25ff08d8c708e098a22d013c5d38c068d1e398eb573d2055c053bffe75`
+  - `spec/vectors/nist-cavp/shs/SHA512_224LongMsg.rsp` sha256 `fb578ff1f68713e7dbcfac052bd641a948002b15c7dccb008e5ef1dba9f8a47d`
+  - `spec/vectors/nist-cavp/shs/SHA512_224Monte.rsp` sha256 `91564691e14d32fc9dda7fb58cc8ae12914dc4ff3e260fd0b88e441c6962dd2f`
   - `spec/vectors/nist-cavp/shs/SHA512_256ShortMsg.rsp` sha256 `d8d5008b73f90cb92a8f8d4d9af745809ceef47af4cbeb2ee245cc6b153f5223`
   - `spec/vectors/nist-cavp/shs/SHA512_256LongMsg.rsp` sha256 `d2454ce8dfcd7ea9b9ffbe44d35564ca82d2d6744fb4b36f5e056c6064fb0792`
   - `spec/vectors/nist-cavp/shs/SHA512_256Monte.rsp` sha256 `f84e3c0296202e06a5c9654df94f89b62906fcf16f7e1a640c28d838353b0a42`
@@ -98,9 +101,15 @@ License: Public domain (United States Government work, NIST)
 - Download: https://csrc.nist.gov/CSRC/media/Projects/Cryptographic-Algorithm-Validation-Program/documents/sha3/sha-3bytetestvectors.zip
   - Pinned at: retrieved 2026-12-04; server Last-Modified 2024-09-29
   - Download sha256: `cd07701af2e47f5cc889d642528b4bf11f8b6eb55797c7307a96828ed8d8fc8c`
+  - `spec/vectors/nist-cavp/sha3/SHA3_224ShortMsg.rsp` sha256 `c2c57e8090b270a7ca154602803c8a30859e737ca65729701df02080dd6c75fd`
+  - `spec/vectors/nist-cavp/sha3/SHA3_224LongMsg.rsp` sha256 `8b70888c4b0936ec4232e14b448a06b3b5d2461c25de3da84e9e270d957efc0f`
+  - `spec/vectors/nist-cavp/sha3/SHA3_224Monte.rsp` sha256 `d6b61e4fabc9b5f12770b2a6060915086b4f8814ef0ba594bbc1ef56f7a993c3`
   - `spec/vectors/nist-cavp/sha3/SHA3_256ShortMsg.rsp` sha256 `e75b1ded16e9862eaaef9ad9b89402b9832f86fe818292634b2e54dc6b3540ff`
   - `spec/vectors/nist-cavp/sha3/SHA3_256LongMsg.rsp` sha256 `741b75d093aeb1de3536681b5e7e65090a5eca8015eb75c5f9be0feda47660d5`
   - `spec/vectors/nist-cavp/sha3/SHA3_256Monte.rsp` sha256 `0b387d75eb7bb96070007ae570601675d4527f50295f41c9d0fbc6c03ec48ca4`
+  - `spec/vectors/nist-cavp/sha3/SHA3_384ShortMsg.rsp` sha256 `0e15aa35474c85084a0a1682c28ae9d4ebde61daa130ea0b408f51a1e9ec3150`
+  - `spec/vectors/nist-cavp/sha3/SHA3_384LongMsg.rsp` sha256 `d7e1e35d90c46617869b7819a8c1ebc113f583dd4de63f6ee2f97f0d98f80531`
+  - `spec/vectors/nist-cavp/sha3/SHA3_384Monte.rsp` sha256 `1de2e1a352d4f53412bd2236c39125da802ec3f4f89f65cef1837e7e3ff6a5c9`
   - `spec/vectors/nist-cavp/sha3/SHA3_512ShortMsg.rsp` sha256 `f73a39d8091d58c9225cfad8e6d8cfa3e8d67532c7029bf376baef0d0d86d5b6`
   - `spec/vectors/nist-cavp/sha3/SHA3_512LongMsg.rsp` sha256 `142aab2fc0fd41809b1efdf48819e4f863985fb8d5cb30694acf7c8e7080d20e`
   - `spec/vectors/nist-cavp/sha3/SHA3_512Monte.rsp` sha256 `2e07ae80620d566a77f4c3cb2d5b465454100b3984e7e661030c942db9804c89`

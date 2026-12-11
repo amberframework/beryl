@@ -222,8 +222,18 @@ module SecretFlowProbe
   alias MLKEM1024 = Beryl::Crypto::V1::MLKEM1024
 
   @[NoInline]
+  def self.sha3_224_digest(message : Bytes) : Bytes
+    Beryl::Crypto::V1::SHA3_224.digest(message)
+  end
+
+  @[NoInline]
   def self.sha3_256_digest(message : Bytes) : Bytes
     Beryl::Crypto::V1::SHA3_256.digest(message)
+  end
+
+  @[NoInline]
+  def self.sha3_384_digest(message : Bytes) : Bytes
+    Beryl::Crypto::V1::SHA3_384.digest(message)
   end
 
   @[NoInline]
@@ -467,7 +477,9 @@ is_verified &= SecretFlowProbe.rsa_oaep_decryption(rsa_private_key, rsa_cipherte
 is_verified &= SecretFlowProbe.rsa_oaep_decryption_with_label(rsa_private_key, rsa_ciphertext, key).nil?
 
 # SHA-3, SHAKE, ML-KEM-768 and ML-KEM-1024.
+is_verified &= SecretFlowProbe.sha3_224_digest(plaintext).size == 28
 is_verified &= SecretFlowProbe.sha3_256_digest(plaintext).size == 32
+is_verified &= SecretFlowProbe.sha3_384_digest(plaintext).size == 48
 is_verified &= SecretFlowProbe.sha3_512_digest(plaintext).size == 64
 is_verified &= SecretFlowProbe.shake128_output(plaintext).size == 300
 is_verified &= SecretFlowProbe.shake256_output(plaintext).size == 300
@@ -492,7 +504,7 @@ list_of_digests = [
   Beryl::Crypto::Compatibility::MD5.digest(key), Beryl::Crypto::Compatibility::SHA1.digest(key),
   Beryl::Crypto::V1::SHA224.digest(key), Beryl::Crypto::V1::SHA256.digest(key),
   Beryl::Crypto::V1::SHA384.digest(key), Beryl::Crypto::V1::SHA512.digest(key),
-  Beryl::Crypto::V1::SHA512_256.digest(key),
+  Beryl::Crypto::V1::SHA512_224.digest(key), Beryl::Crypto::V1::SHA512_256.digest(key),
 ]
 STDOUT.puts "#{is_verified} #{derived_key.hexstring} #{stretched_key.hexstring} #{list_of_digests.map(&.hexstring).join(' ')}"
 exit(is_verified ? 0 : 1)
