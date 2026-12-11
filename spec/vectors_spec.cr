@@ -43,3 +43,5 @@ describe VectorFile do
     end
   end
 end
+
+# Verification probe comment for #253.
