@@ -173,8 +173,56 @@ describe "SHA-3 and SHAKE streaming" do
     reader.reset.update("abc").squeeze(32).should eq(Beryl::Crypto::V1::SHAKE256.digest("abc", 32))
   end
 
-  it "refuses a negative output size with a Beryl::Crypto::Error" do
-    expect_raises(Beryl::Crypto::OutputSizeMismatch) { Beryl::Crypto::V1::SHAKE128.new.squeeze(-1) }
+  it "writes a SHA-3 digest only into a buffer of exactly the digest size (FIPS 202 section 6.1)" do
+    {
+      {Beryl::Crypto::V1::SHA3_224, 28},
+      {Beryl::Crypto::V1::SHA3_256, 32},
+      {Beryl::Crypto::V1::SHA3_384, 48},
+      {Beryl::Crypto::V1::SHA3_512, 64},
+    }.each do |hash_class, digest_bytesize|
+      expected = hash_class.digest("abc")
+      expected.size.should eq(digest_bytesize)
+
+      # Exact digest size (smallest and largest valid).
+      exact_buffer = Bytes.new(digest_bytesize)
+      hash_class.new.update("abc").final(exact_buffer)
+      exact_buffer.should eq(expected)
+
+      # One step below and one step above.
+      expect_raises(Beryl::Crypto::OutputSizeMismatch, /\Athe digest is #{digest_bytesize} bytes, the buffer holds #{digest_bytesize - 1}\z/) do
+        hash_class.new.update("abc").final(Bytes.new(digest_bytesize - 1))
+      end
+      expect_raises(Beryl::Crypto::OutputSizeMismatch, /\Athe digest is #{digest_bytesize} bytes, the buffer holds #{digest_bytesize + 1}\z/) do
+        hash_class.new.update("abc").final(Bytes.new(digest_bytesize + 1))
+      end
+    end
+  end
+
+  it "accepts a 0-byte SHAKE output and refuses a negative output size (FIPS 202 section 6.2)" do
+    {Beryl::Crypto::V1::SHAKE128, Beryl::Crypto::V1::SHAKE256}.each do |xof_class|
+      expected = xof_class.digest("abc", 32)
+
+      # Smallest valid: 0 bytes leaves the output stream at byte 0.
+      xof_class.digest("abc", 0).should eq(Bytes.empty)
+
+      reader = xof_class.new.update("abc")
+      reader.squeeze(0).should eq(Bytes.empty)
+      reader.squeezing?.should be_true
+      reader.squeeze(32).should eq(expected)
+
+      slice_reader = xof_class.new.update("abc")
+      slice_reader.squeeze(Bytes.empty)
+      slice_reader.squeezing?.should be_true
+      slice_reader.squeeze(32).should eq(expected)
+
+      # One step below: -1 raises OutputSizeMismatch with the exact message.
+      expect_raises(Beryl::Crypto::OutputSizeMismatch, /\Acannot read -1 bytes of output\z/) do
+        xof_class.new.squeeze(-1)
+      end
+      expect_raises(Beryl::Crypto::OutputSizeMismatch, /\Acannot read -1 bytes of output\z/) do
+        xof_class.digest("abc", -1)
+      end
+    end
   end
 
   it "resets a SHA-3 digest to start again" do
