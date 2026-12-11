@@ -66,17 +66,19 @@ self_signed_count = list_of_roots.count do |root|
 end
 STDOUT.puts "Mozilla roots, self-signatures    #{self_signed_count} of #{list_of_roots.size} verified"
 
-# Exercise TrustStore.from_directory on a *.pem file, a hashed file, and a
-# hashed symlink so any accidental OpenSSL or PCRE2 linkage is caught here.
+# Exercise TrustStore.from_directory on a hashed file, a hashed symlink, and an
+# ignored stray *.pem so any accidental OpenSSL or PCRE2 linkage is caught here.
 probe_directory = File.tempname("beryl-no-libcrypto-certs")
 Dir.mkdir(probe_directory)
 directory_anchor_count = begin
   File.write(Path[probe_directory, "first.pem"], list_of_roots[0].to_pem)
+  File.write(Path[probe_directory, "retired.pem"], list_of_roots[2].to_pem)
   File.write(Path[probe_directory, "5ad8a5d6.0"], list_of_roots[1].to_pem)
   File.symlink("first.pem", Path[probe_directory, "5ad8a5d6.1"])
   Beryl::Certificates::TrustStore.from_directory(probe_directory).size
 ensure
   File.delete?(Path[probe_directory, "first.pem"])
+  File.delete?(Path[probe_directory, "retired.pem"])
   File.delete?(Path[probe_directory, "5ad8a5d6.0"])
   File.delete?(Path[probe_directory, "5ad8a5d6.1"])
   Dir.delete(probe_directory) if Dir.exists?(probe_directory)

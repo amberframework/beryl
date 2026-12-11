@@ -97,6 +97,45 @@ describe Beryl::Certificates::TrustStore do
       end
     end
   end
+
+  describe ".from_pem" do
+    it "reads valid PEM certificates and skips duplicate anchors" do
+      root = Beryl::Certificates::TrustStore.mozilla.list_of_certificates.first.to_pem
+      store = Beryl::Certificates::TrustStore.from_pem(root + root)
+      store.size.should eq(1)
+    end
+
+    context "at the boundary: largest_text_bytesize" do
+      it "reads PEM text at the exact limit and past the 4 MiB default when raised" do
+        root = Beryl::Certificates::TrustStore.mozilla.list_of_certificates.first.to_pem
+        Beryl::Certificates::TrustStore.from_pem(root, largest_text_bytesize: root.bytesize).size.should eq(1)
+        Beryl::Certificates::TrustStore.from_pem("#", largest_text_bytesize: 1).size.should eq(0)
+
+        above_default = Beryl::Encoding::PEM::LARGEST_TEXT_BYTESIZE + 1
+        padded = root + ("#" * (above_default - root.bytesize))
+        Beryl::Certificates::TrustStore.from_pem(padded, largest_text_bytesize: above_default).size.should eq(1)
+      end
+    end
+
+    context "just past the boundary: largest_text_bytesize" do
+      it "refuses limits below 1 and text one byte past largest_text_bytesize" do
+        root = Beryl::Certificates::TrustStore.mozilla.list_of_certificates.first.to_pem
+        {0, -1}.each do |limit|
+          expect_raises(Beryl::Certificates::Error, "largest_text_bytesize must be at least 1, not #{limit}") do
+            Beryl::Certificates::TrustStore.from_pem(root, largest_text_bytesize: limit)
+          end
+        end
+        expect_raises(Beryl::Certificates::MalformedCertificate, /the limit is #{root.bytesize - 1}/) do
+          Beryl::Certificates::TrustStore.from_pem(root, largest_text_bytesize: root.bytesize - 1)
+        end
+        above_default = Beryl::Encoding::PEM::LARGEST_TEXT_BYTESIZE + 1
+        padded = root + ("#" * (above_default - root.bytesize))
+        expect_raises(Beryl::Certificates::MalformedCertificate, /the limit is #{Beryl::Encoding::PEM::LARGEST_TEXT_BYTESIZE}/) do
+          Beryl::Certificates::TrustStore.from_pem(padded)
+        end
+      end
+    end
+  end
 end
 
 private def with_ssl_cert_file(value : String, &)

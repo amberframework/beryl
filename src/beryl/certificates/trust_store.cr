@@ -90,24 +90,20 @@ module Beryl::Certificates
       path
     end
 
-    # The certificates in the PEM *text*. A block that is not a certificate
-    # Beryl can read is skipped (system bundles hold a few with old
-    # encodings), and logged at debug level.
-    def self.from_pem(text : String) : TrustStore
-      list_of_certificates = [] of Certificate
-      Encoding::PEM.decode(text, label: "CERTIFICATE").each do |der|
-        list_of_certificates << Certificate.new(der)
-      rescue error : MalformedCertificate
-        Log.debug { "skipped a trust anchor that does not parse: #{error.message}" }
-      end
-      TrustStore.new(list_of_certificates)
-    rescue error : Encoding::Error
-      raise MalformedCertificate.new("the PEM text is malformed: #{error.message}")
+    # The certificates in the PEM *text*, up to *largest_text_bytesize* bytes
+    # (defaults to `Encoding::PEM::LARGEST_TEXT_BYTESIZE`, 4 MiB). A block
+    # that is not a certificate Beryl can read is skipped (system bundles hold
+    # a few with old encodings), and logged at debug level. Raises `Error`
+    # when *largest_text_bytesize* is below 1, and `MalformedCertificate` when
+    # the PEM text is malformed or exceeds *largest_text_bytesize*.
+    def self.from_pem(text : String, *, largest_text_bytesize : Int32 = Encoding::PEM::LARGEST_TEXT_BYTESIZE) : TrustStore
+      raise Error.new("largest_text_bytesize must be at least 1, not #{largest_text_bytesize}") if largest_text_bytesize < 1
+      TrustStore.new(certificates_from_pem(text, largest_text_bytesize))
     end
 
-    # The most certificate files `from_directory` reads from one directory.
-    # Debian's `/etc/ssl/certs` holds about 300 (a `*.pem` and a hashed link
-    # per root) and Android's `/system/etc/security/cacerts` about 150.
+    # The most hashed certificate entries `from_directory` reads from one
+    # directory. Debian's `/etc/ssl/certs` and Android's
+    # `/system/etc/security/cacerts` each hold about 150 hashed entries.
     LARGEST_DIRECTORY_FILE_COUNT = 1_024
     # The largest certificate file `from_directory` reads, 1 MiB: a bundle
     # of every root, such as Debian's `ca-certificates.crt`, is about 250 KB.
@@ -115,36 +111,45 @@ module Beryl::Certificates
     # The most bytes `from_directory` reads from one directory, 16 MiB.
     LARGEST_DIRECTORY_TOTAL_BYTESIZE = 16 * 1024 * 1024
 
-    # The certificates in the directory at *path*, as OpenSSL's
-    # `SSL_CERT_DIR` and `ca_certificates_path=` read one: the files named
-    # `*.pem` or `*.crt`, and the hashed links (`5ad8a5d6.0`) that
-    # `c_rehash` writes, in order of file name. Other files, such as a
-    # README, are not opened.
+    # The certificates in the OpenSSL-style hashed directory at *path*, as
+    # OpenSSL's `SSL_CERT_DIR` / `CApath` (`c_rehash` and `openssl rehash`)
+    # lays one out: only the hashed entries (`5ad8a5d6.0`, eight lowercase hex
+    # digits, a dot, and one or more decimal digits), in order of file name.
+    # Unhashed files such as stray `*.pem` or `*.crt` files, a `README`, or a
+    # CRL (`5ad8a5d6.r0`) are not opened, so a retired unhashed `.pem` left in
+    # the directory is never trusted. Unlike OpenSSL's on-demand lookup by
+    # legacy subject-name hash, Beryl loads every hashed entry up front and
+    # indexes trust anchors by their full DER subject `DistinguishedName`.
     #
-    # Each file is read as `from_pem` reads its text. When every file is
-    # well-formed PEM, the store equals `from_pem` of the files joined in
-    # that order; an anchor named by both a file and its hashed link is held
-    # once. A file whose PEM is malformed (a bad block, a block never
-    # closed) is skipped whole, the certificates before its bad block
-    # included, as `from_pem` refuses the whole text. A link is followed
-    # wherever it leads, as OpenSSL follows it: Debian's `/etc/ssl/certs`
-    # is links into `/usr/share/ca-certificates`, and whoever can place a
-    # link in the directory can as well place a certificate there.
+    # Each entry is parsed with the same PEM decoder as `from_pem`. When every
+    # entry is well-formed PEM, the store equals
+    # `from_pem(joined, largest_text_bytesize: joined.bytesize)` of those
+    # entries joined with `"\n"` in name order (and equals `from_pem(joined)`
+    # under its default 4 MiB cap whenever the joined text is at most
+    # `Encoding::PEM::LARGEST_TEXT_BYTESIZE`). An anchor named by more than
+    # one hashed link is held once. A file whose PEM is malformed (a bad
+    # block, a block never closed) is skipped whole, the certificates before
+    # its bad block included, as `from_pem` refuses the whole text. A symlink
+    # from a hashed name is followed wherever it leads, as OpenSSL follows it:
+    # Debian's `/etc/ssl/certs` links hashed names into
+    # `/usr/share/ca-certificates`, and whoever can place a hashed link in the
+    # directory can as well place a certificate there.
     #
-    # Each name is opened before it is examined, without waiting (so a FIFO
-    # swapped in after the directory was listed cannot hang the reader),
+    # Each hashed entry is opened before it is examined, without waiting (so a
+    # FIFO swapped in after the directory was listed cannot hang the reader),
     # and the type is taken from the open file. Logged at debug level and
-    # skipped: a name that cannot be opened (a link that dangles or loops,
-    # a file this process may not read), one that leads to something other
-    # than a regular file (a directory, a device, a FIFO), and a file whose
-    # PEM is malformed.
+    # skipped: an entry that cannot be opened (a link that dangles or loops, a
+    # file this process may not read), one that leads to something other than
+    # a regular file (a directory, a device, a FIFO), and a file whose PEM is
+    # malformed.
     #
     # Raises `Error` when a limit is below 1, when *path* is not a readable
-    # directory, when it holds more than *largest_file_count* certificate
-    # files, when one of them is larger than *largest_file_bytesize* (by
-    # its size, or by what is read from it, for a file whose size is not
-    # its length, such as one in `/proc`), or when together they pass
-    # *largest_total_bytesize*.
+    # directory, when it holds more than *largest_file_count* hashed entries,
+    # when one of them is larger than *largest_file_bytesize* (checked before
+    # reading and bounded while reading, for files such as `/proc` entries
+    # whose reported size is not their length), or when together they pass
+    # *largest_total_bytesize* (also checked before reading and bounded while
+    # reading against the remaining aggregate allowance).
     def self.from_directory(path : Path | String, *,
                             largest_file_count : Int32 = LARGEST_DIRECTORY_FILE_COUNT,
                             largest_file_bytesize : Int32 = LARGEST_DIRECTORY_FILE_BYTESIZE,
@@ -159,12 +164,10 @@ module Beryl::Certificates
       # Int64: the sum of many files of up to Int32::MAX bytes each.
       total_bytesize = 0_i64
       list_of_names.each do |name|
-        text = read_certificate_file(directory / name, largest_file_bytesize)
+        remaining_total_bytesize = largest_total_bytesize.to_i64 - total_bytesize
+        text = read_certificate_file(directory, name, largest_file_bytesize, remaining_total_bytesize, largest_total_bytesize)
         next unless text
         total_bytesize += text.bytesize
-        if total_bytesize > largest_total_bytesize
-          raise Error.new("the certificate files in #{directory} pass #{largest_total_bytesize} bytes together")
-        end
         begin
           list_of_certificates.concat(certificates_from_pem(text, largest_file_bytesize))
         rescue error : MalformedCertificate
@@ -209,10 +212,10 @@ module Beryl::Certificates
     end
 
     private def self.certificate_file_name?(name : String) : Bool
-      name.ends_with?(".pem") || name.ends_with?(".crt") || hashed_certificate_name?(name)
+      hashed_certificate_name?(name)
     end
 
-    # Whether *name* is a hashed link `c_rehash` and `openssl rehash` write:
+    # Whether *name* is a hashed entry `c_rehash` and `openssl rehash` write:
     # eight lowercase hex digits of the subject hash, a dot, and one or more
     # decimal digits (`*.r0` names are CRLs and are not read). Checked on raw
     # bytes so `Beryl::Certificates` stays free of `Regex` and PCRE2.
@@ -232,12 +235,18 @@ module Beryl::Certificates
       true
     end
 
-    # The text of the file at *path*, following links, or nil (logged) when
-    # it cannot be opened or is not a regular file. Raises `Error` when it
-    # is larger than *largest_file_bytesize*: by the size the open file
-    # reports, and again by reading at most one byte past the limit, for a
-    # file that grows or whose size is not its length.
-    private def self.read_certificate_file(path : Path, largest_file_bytesize : Int32) : String?
+    # The text of *name* in *directory*, following links, or nil (logged) when
+    # it cannot be opened or is not a regular file. Enforces both
+    # *largest_file_bytesize* and *remaining_total_bytesize* before reading
+    # (from the open descriptor's reported size) and again while reading (at
+    # most one byte past the smaller applicable allowance), so a large or
+    # growing file cannot allocate past either limit.
+    private def self.read_certificate_file(directory : Path,
+                                           name : String,
+                                           largest_file_bytesize : Int32,
+                                           remaining_total_bytesize : Int64,
+                                           largest_total_bytesize : Int32) : String?
+      path = directory / name
       file = open_without_waiting(path)
       return nil unless file
       begin
@@ -249,9 +258,16 @@ module Beryl::Certificates
         if file_status.size > largest_file_bytesize
           raise Error.new("#{path} has #{file_status.size} bytes; the limit for a certificate file is #{largest_file_bytesize}")
         end
-        text = IO::Sized.new(file, read_size: largest_file_bytesize.to_u64 + 1).gets_to_end
+        if file_status.size > remaining_total_bytesize
+          raise Error.new("the certificate files in #{directory} pass #{largest_total_bytesize} bytes together")
+        end
+        read_limit = Math.min(largest_file_bytesize.to_i64, remaining_total_bytesize)
+        text = IO::Sized.new(file, read_size: read_limit.to_u64 + 1).gets_to_end
         if text.bytesize > largest_file_bytesize
           raise Error.new("#{path} grew past #{largest_file_bytesize} bytes while it was read")
+        end
+        if text.bytesize > remaining_total_bytesize
+          raise Error.new("the certificate files in #{directory} pass #{largest_total_bytesize} bytes together")
         end
         text
       rescue error : IO::Error
