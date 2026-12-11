@@ -319,6 +319,13 @@ keep(result_storage, p256_key.shared_secret(p256_peer))
 keep(result_storage, p256_key.sign(public_message))
 keep(result_storage, p256_key.sign(secret_bytes(100), format: Beryl::Crypto::V1::SignatureFormat::FixedWidth))
 
+p384_peer = Beryl::Crypto::V1::P384::PrivateKey.new(Bytes.new(48) { |index| (index + 9).to_u8 }).public_key
+p384_key = Beryl::Crypto::V1::P384::PrivateKey.new(secret_copy_of(Bytes.new(48) { |index| (index * 5 + 3).to_u8 }))
+keep(result_storage, p384_key.public_key.to_uncompressed)
+keep(result_storage, p384_key.shared_secret(p384_peer))
+keep(result_storage, p384_key.sign(public_message))
+keep(result_storage, p384_key.sign(secret_bytes(100), format: Beryl::Crypto::V1::SignatureFormat::FixedWidth))
+
 # SHA-3 and SHAKE over secret messages, at lengths on both sides of each
 # rate (72, 104, 136, 144 and 168 bytes).
 {0, 1, 71, 72, 103, 104, 135, 136, 143, 144, 167, 168, 300}.each do |bytesize|
