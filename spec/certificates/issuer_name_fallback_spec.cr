@@ -161,3 +161,94 @@ describe Beryl::TLS::Socket::Client do
     end
   end
 end
+
+describe "Beryl::Certificates::ChainVerification issuer profile reasons (RFC 5280 §4.2.1.3, §4.2.1.9, CERT-44)" do
+  it "enforces issuer profile reasons: critical basicConstraints, cA TRUE, and keyCertSign (CERT-44)" do
+    root_key = Beryl::Crypto::V1::P256::PrivateKey.generate
+    int_key = Beryl::Crypto::V1::P256::PrivateKey.generate
+    root_spki = TestCertificateAuthority.p256_public_key_info(root_key.public_key)
+    root = TestCertificateAuthority.build(
+      issuer_name: "Issuer Profile Root", subject_name: "Issuer Profile Root",
+      subject_public_key_info: root_spki,
+      extensions: [
+        TestCertificateAuthority.extension("2.5.29.19", true, DerWriter.sequence(DerWriter.element(0x01_u8, Bytes[0xFF]))),
+        TestCertificateAuthority.extension("2.5.29.15", true, DerWriter.element(0x03_u8, Bytes[1, 0x06])),
+        TestCertificateAuthority.extension("2.5.29.14", false, DerWriter.octet_string(TestCertificateAuthority.key_identifier(root_spki))),
+      ],
+      not_before: Time.utc - 1.day, not_after: Time.utc + 30.days, signer: root_key,
+    )
+
+    int_spki = TestCertificateAuthority.p256_public_key_info(int_key.public_key)
+    ski_ext = TestCertificateAuthority.extension("2.5.29.14", false, DerWriter.octet_string(TestCertificateAuthority.key_identifier(int_spki)))
+    aki_ext = TestCertificateAuthority.extension("2.5.29.35", false, DerWriter.sequence(DerWriter.element(0x80_u8, TestCertificateAuthority.key_identifier(root_spki))))
+
+    bc_ca_true = DerWriter.sequence(DerWriter.element(0x01_u8, Bytes[0xFF]))
+    bc_ca_false = DerWriter.element(0x30_u8, Bytes.empty)
+    ku_key_cert_sign = DerWriter.element(0x03_u8, Bytes[1, 0x06])
+    ku_digital_sig_only = DerWriter.element(0x03_u8, Bytes[7, 0x80])
+
+    build_int = ->(exts : Array(Bytes)) do
+      TestCertificateAuthority.build(
+        issuer_name: "Issuer Profile Root", subject_name: "Valid Int",
+        subject_public_key_info: int_spki, extensions: exts,
+        not_before: Time.utc - 1.day, not_after: Time.utc + 30.days, signer: root_key,
+      )
+    end
+
+    leaf_key = Beryl::Crypto::V1::P256::PrivateKey.generate
+    leaf_spki = TestCertificateAuthority.p256_public_key_info(leaf_key.public_key)
+    leaf = TestCertificateAuthority.build(
+      issuer_name: "Valid Int", subject_name: "issuer.example.com",
+      subject_public_key_info: leaf_spki,
+      extensions: [
+        TestCertificateAuthority.extension("2.5.29.19", true, DerWriter.element(0x30_u8, Bytes.empty)),
+        TestCertificateAuthority.extension("2.5.29.15", true, DerWriter.element(0x03_u8, Bytes[7, 0x80])),
+        TestCertificateAuthority.extension("2.5.29.37", false, DerWriter.sequence(DerWriter.object_identifier(TestCertificateAuthority::SERVER_AUTHENTICATION))),
+        TestCertificateAuthority.extension("2.5.29.17", false, DerWriter.sequence(DerWriter.element(0x82_u8, "issuer.example.com".to_slice))),
+        TestCertificateAuthority.extension("2.5.29.14", false, DerWriter.octet_string(TestCertificateAuthority.key_identifier(leaf_spki))),
+        TestCertificateAuthority.extension("2.5.29.35", false, DerWriter.sequence(DerWriter.element(0x80_u8, TestCertificateAuthority.key_identifier(int_spki)))),
+      ],
+      not_before: Time.utc - 1.day, not_after: Time.utc + 30.days, signer: int_key,
+    )
+
+    verifier = Beryl::Certificates::ChainVerification.new(Beryl::Certificates::TrustStore.new([root]))
+    identity = Beryl::Certificates::ServiceIdentity.new("issuer.example.com")
+
+    valid_int = build_int.call([
+      TestCertificateAuthority.extension("2.5.29.19", true, bc_ca_true),
+      TestCertificateAuthority.extension("2.5.29.15", true, ku_key_cert_sign),
+      ski_ext, aki_ext,
+    ])
+    Beryl::Certificates::ChainVerification.issuer_profile_violation(valid_int).should be_nil
+    verifier.verify(leaf, [valid_int], identity: identity).size.should eq(3)
+
+    {
+      {
+        [TestCertificateAuthority.extension("2.5.29.19", false, bc_ca_true),
+         TestCertificateAuthority.extension("2.5.29.15", true, ku_key_cert_sign), ski_ext, aki_ext],
+        "basic constraints not marked critical",
+      },
+      {
+        [TestCertificateAuthority.extension("2.5.29.19", true, bc_ca_false),
+         TestCertificateAuthority.extension("2.5.29.15", true, ku_key_cert_sign), ski_ext, aki_ext],
+        "basic constraints without cA",
+      },
+      {
+        [TestCertificateAuthority.extension("2.5.29.15", true, ku_key_cert_sign), ski_ext, aki_ext],
+        "no basic constraints; an issuer needs cA set",
+      },
+      {
+        [TestCertificateAuthority.extension("2.5.29.19", true, bc_ca_true),
+         TestCertificateAuthority.extension("2.5.29.15", true, ku_digital_sig_only), ski_ext, aki_ext],
+        "a key usage without keyCertSign",
+      },
+    }.each do |exts, expected_reason|
+      bad_int = build_int.call(exts)
+      Beryl::Certificates::ChainVerification.issuer_profile_violation(bad_int).should eq(expected_reason)
+      error = expect_raises(Beryl::Certificates::VerificationFailed, /#{Regex.escape(expected_reason)}/) do
+        verifier.verify(leaf, [bad_int], identity: identity)
+      end
+      error.reason.should eq(Beryl::Certificates::FailureReason::NoTrustedPath)
+    end
+  end
+end

@@ -263,3 +263,44 @@ describe Beryl::Certificates::ExtensionDecoding do
     end
   end
 end
+
+private def build_raw_alg_mismatch_certificate(inner_algorithm : Bytes, outer_algorithm : Bytes) : Bytes
+  key = Beryl::Crypto::V1::P256::PrivateKey.generate
+  spki = TestCertificateAuthority.p256_public_key_info(key.public_key)
+  now = Time.unix(Time.utc.to_unix)
+  tbs = DerWriter.sequence(
+    DerWriter.context(0, DerWriter.small_integer(2)),
+    DerWriter.small_integer(1),
+    inner_algorithm,
+    TestCertificateAuthority.name("Alg Match CA"),
+    DerWriter.sequence(TestCertificateAuthority.time(now - 1.hour), TestCertificateAuthority.time(now + 1.day)),
+    TestCertificateAuthority.name("alg.example.com"),
+    spki,
+  )
+  signature = key.sign(tbs)
+  DerWriter.sequence(tbs, outer_algorithm, DerWriter.element(0x03_u8, Bytes[0_u8] + signature))
+end
+
+describe "Beryl::Certificates::Certificate signature algorithm match (RFC 5280 §4.1.1.2, CERT-42)" do
+  it "requires identical inner and outer signature AlgorithmIdentifier bytes (CERT-42)" do
+    ecdsa_sha256 = DerWriter.sequence(DerWriter.object_identifier("1.2.840.10045.4.3.2"))
+    ecdsa_sha384 = DerWriter.sequence(DerWriter.object_identifier("1.2.840.10045.4.3.3"))
+    rsa_sha256_null = DerWriter.sequence(DerWriter.object_identifier("1.2.840.113549.1.1.11"), DerWriter.element(0x05_u8, Bytes.empty))
+    rsa_sha256_bare = DerWriter.sequence(DerWriter.object_identifier("1.2.840.113549.1.1.11"))
+
+    Beryl::Certificates::Certificate.new(build_raw_alg_mismatch_certificate(ecdsa_sha256, ecdsa_sha256))
+      .signature_algorithm.encoded.should eq(ecdsa_sha256)
+    Beryl::Certificates::Certificate.new(build_raw_alg_mismatch_certificate(rsa_sha256_null, rsa_sha256_null))
+      .signature_algorithm.encoded.should eq(rsa_sha256_null)
+
+    expected_error = "the signature algorithm differs inside and outside the signed part (RFC 5280 §4.1.1.2)"
+
+    expect_raises(Beryl::Certificates::MalformedCertificate, expected_error) do
+      Beryl::Certificates::Certificate.new(build_raw_alg_mismatch_certificate(ecdsa_sha256, ecdsa_sha384))
+    end
+
+    expect_raises(Beryl::Certificates::MalformedCertificate, expected_error) do
+      Beryl::Certificates::Certificate.new(build_raw_alg_mismatch_certificate(rsa_sha256_null, rsa_sha256_bare))
+    end
+  end
+end
