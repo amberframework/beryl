@@ -109,8 +109,10 @@ module Beryl::Certificates
     # :nodoc:
     getter instant_source : Proc(Time::Instant)
 
+    # Creates a verifier against *trust_store* with optional *limits* and
+    # monotonic clock *instant_source* (for tests).
     def initialize(@trust_store : TrustStore, *, @limits : Limits = Limits.new,
-                   @instant_source : Proc(Time::Instant) = -> { Time.instant })
+                   @instant_source : Proc(Time::Instant) = -> : Time::Instant { Time.instant })
     end
 
     # Verifies *leaf* through *list_of_intermediates* to an anchor of the

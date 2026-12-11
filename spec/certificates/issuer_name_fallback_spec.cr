@@ -142,6 +142,28 @@ describe Beryl::Certificates::ChainVerification do
 
       path.should eq([leaf, intermediate, root.certificate])
     end
+
+    it "verifies when exact N signature checks suffice and raises BudgetExceeded on N + 1" do
+      Beryl::Certificates::ChainVerification::Limits.new.largest_signature_check_count.should eq(100)
+      root = TestCertificateAuthority::Authority.new("Signature Budget Root CA")
+      decoy1, _ = Fixture.intermediate("Signature Budget Root CA", root.private_key)
+      decoy2, _ = Fixture.intermediate("Signature Budget Root CA", root.private_key)
+      real_int, real_key = Fixture.intermediate("Signature Budget Root CA", root.private_key)
+      leaf, _ = Fixture.leaf("Database Intermediate CA", real_key)
+      intermediates = [decoy1, decoy2, real_int]
+
+      # PathSearch checks leaf against decoy1 (#1 fail), decoy2 (#2 fail),
+      # real_int (#3 pass), and real_int against root (#4 pass) => 4 checks.
+      exact_limits = Beryl::Certificates::ChainVerification::Limits.new(largest_signature_check_count: 4)
+      Fixture.verification([root.certificate], exact_limits)
+        .verify(leaf, intermediates).size.should eq(3)
+
+      short_limits = Beryl::Certificates::ChainVerification::Limits.new(largest_signature_check_count: 3)
+      error = expect_raises(Beryl::Certificates::VerificationFailed, /\Apath building stopped at its budget: 3 signatures checked\z/) do
+        Fixture.verification([root.certificate], short_limits).verify(leaf, intermediates)
+      end
+      error.reason.should eq(Beryl::Certificates::FailureReason::BudgetExceeded)
+    end
   end
 end
 

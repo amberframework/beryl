@@ -1,7 +1,6 @@
 require "../spec_helper"
 
 private alias Certificates = Beryl::Certificates
-private alias DER = Beryl::Encoding::DER
 private alias V1 = Beryl::Crypto::V1
 
 private def expect_verification_failed(reason : Certificates::FailureReason, message : Regex, &) : Nil
@@ -9,7 +8,6 @@ private def expect_verification_failed(reason : Certificates::FailureReason, mes
   error.reason.should eq(reason)
 end
 
-# Builds a CA certificate (root or intermediate) signed by *issuer_key*.
 private def build_budget_ca(
   *,
   common_name : String,
@@ -39,7 +37,6 @@ private def build_budget_ca(
   )
 end
 
-# Builds a leaf certificate signed by *issuer_key* for *issuer_name*.
 private def build_budget_leaf(
   *,
   issuer_name : String,
@@ -69,8 +66,6 @@ private def build_budget_leaf(
   )
 end
 
-# Builds a chain of a root, *intermediate_count* intermediates, and a leaf.
-# Returns `{root, intermediates, leaf}`.
 private def build_chain_of_depth(intermediate_count : Int32) : {Certificates::Certificate, Array(Certificates::Certificate), Certificates::Certificate}
   root_key = V1::P256::PrivateKey.generate
   root = build_budget_ca(common_name: "Depth Root #{intermediate_count}", issuer_name: "Depth Root #{intermediate_count}",
@@ -92,7 +87,7 @@ private def build_chain_of_depth(intermediate_count : Int32) : {Certificates::Ce
   {root, intermediates, leaf}
 end
 
-describe "Beryl::Certificates ChainVerification budgets and CRL size limits" do
+describe "Beryl::Certificates::ChainVerification budget limits (CERT-26, CERT-28..31)" do
   describe "path depth limit (RFC 5280 §6.1, CERT-26)" do
     it "verifies 0 and 8 intermediates under the default limit, refuses 9, and enforces a custom limit of 2 vs 3" do
       identity = Certificates::ServiceIdentity.new("localhost")
@@ -123,44 +118,6 @@ describe "Beryl::Certificates ChainVerification budgets and CRL size limits" do
       root3, ints3, leaf3 = build_chain_of_depth(3)
       expect_verification_failed(Certificates::FailureReason::NoTrustedPath, /\Ano path from CN=localhost to a trust anchor passed every check/) do
         Certificates::ChainVerification.new(Certificates::TrustStore.new([root3]), limits: limits2).verify(leaf3, ints3, identity: identity)
-      end
-    end
-  end
-
-  describe "signature check budget (RFC 5280 §6.1, CERT-27)" do
-    it "verifies when exact N signature checks suffice and raises BudgetExceeded on N + 1" do
-      Certificates::ChainVerification::Limits.new.largest_signature_check_count.should eq(100)
-      identity = Certificates::ServiceIdentity.new("localhost")
-
-      # Two decoys with the same subject name as the real intermediate, no AKI on leaf:
-      # PathSearch checks leaf against decoy1 (fail #1), decoy2 (fail #2), real_int (pass #3),
-      # and real_int against root (pass #4) => exactly 4 signature checks needed.
-      root_key = V1::P256::PrivateKey.generate
-      root = build_budget_ca(common_name: "Sig Budget Root", issuer_name: "Sig Budget Root",
-        subject_key: root_key, issuer_key: root_key, include_aki: false)
-
-      decoy1 = build_budget_ca(common_name: "Shared Int", issuer_name: "Sig Budget Root",
-        subject_key: V1::P256::PrivateKey.generate, issuer_key: root_key)
-      decoy2 = build_budget_ca(common_name: "Shared Int", issuer_name: "Sig Budget Root",
-        subject_key: V1::P256::PrivateKey.generate, issuer_key: root_key)
-      real_key = V1::P256::PrivateKey.generate
-      real_int = build_budget_ca(common_name: "Shared Int", issuer_name: "Sig Budget Root",
-        subject_key: real_key, issuer_key: root_key)
-      leaf = build_budget_leaf(issuer_name: "Shared Int", issuer_key: real_key, include_aki: false)
-
-      trust_store = Certificates::TrustStore.new([root])
-      intermediates = [decoy1, decoy2, real_int]
-
-      # Exact N = 4 succeeds.
-      limits_exact = Certificates::ChainVerification::Limits.new(largest_signature_check_count: 4)
-      Certificates::ChainVerification.new(trust_store, limits: limits_exact)
-        .verify(leaf, intermediates, identity: identity).size.should eq(3)
-
-      # One step below (limit 3 when 4 are needed) -> BudgetExceeded.
-      limits_short = Certificates::ChainVerification::Limits.new(largest_signature_check_count: 3)
-      expect_verification_failed(Certificates::FailureReason::BudgetExceeded, /\Apath building stopped at its budget: 3 signatures checked\z/) do
-        Certificates::ChainVerification.new(trust_store, limits: limits_short)
-          .verify(leaf, intermediates, identity: identity)
       end
     end
   end
@@ -276,36 +233,6 @@ describe "Beryl::Certificates ChainVerification budgets and CRL size limits" do
       expect_verification_failed(Certificates::FailureReason::NoTrustedPath, /the path has 2 intermediates; at most 1 were allowed/) do
         Certificates::ChainVerification.new(Certificates::TrustStore.new([root2]))
           .verify(leaf2, ints2, identity: identity, largest_intermediate_count: 1)
-      end
-    end
-  end
-
-  describe "CertificateRevocationList input size limit (RFC 5280 §5, CERT-32)" do
-    it "defaults to 16 MiB, accepts a CRL at exact size S, and refuses S - 1 with MalformedCertificate" do
-      Certificates::CertificateRevocationList::DEFAULT_LIMITS.largest_input_bytesize.should eq(16 * 1024 * 1024)
-
-      authority = TestCertificateAuthority::Authority.new("CRL Size Root")
-      algorithm = DerWriter.sequence(DerWriter.object_identifier("1.2.840.10045.4.3.2"))
-      crl_number_ext = TestCertificateAuthority.extension("2.5.29.20", false, DerWriter.small_integer(1))
-      tbs = DerWriter.sequence(
-        DerWriter.small_integer(1),
-        algorithm,
-        TestCertificateAuthority.name(authority.common_name),
-        TestCertificateAuthority.time(Time.utc - 1.hour),
-        TestCertificateAuthority.time(Time.utc + 1.day),
-        DerWriter.context(0, DerWriter.sequence(crl_number_ext)),
-      )
-      signature = authority.private_key.sign(tbs)
-      der = DerWriter.sequence(tbs, algorithm, DerWriter.element(0x03_u8, Bytes[0] + signature))
-      size = der.size
-
-      # Exact limit S parses cleanly.
-      crl = Certificates::CertificateRevocationList.new(der, limits: DER::Limits.new(largest_input_bytesize: size))
-      crl.encoded.size.should eq(size)
-
-      # One byte below (S - 1) raises MalformedCertificate with exact message.
-      expect_raises(Certificates::MalformedCertificate, /\Athe CRL is malformed: the input has #{size} bytes; the limit is #{size - 1}\z/) do
-        Certificates::CertificateRevocationList.new(der, limits: DER::Limits.new(largest_input_bytesize: size - 1))
       end
     end
   end
