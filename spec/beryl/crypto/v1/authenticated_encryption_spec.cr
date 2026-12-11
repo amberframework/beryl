@@ -72,6 +72,26 @@ describe Beryl::Crypto::V1::AuthenticatedEncryption do
       end
     end
 
+    it "accepts a sealed empty message of tag_bytesize bytes and refuses tag_bytesize - 1 bytes (RFC 5116 section 2.2)" do
+      each_cipher do |_, cipher, nonce|
+        # Smallest valid: exactly tag_bytesize bytes (empty plaintext).
+        sealed_empty = cipher.encrypt(Bytes.empty, nonce: nonce, associated_data: "header")
+        sealed_empty.size.should eq(cipher.tag_bytesize)
+        cipher.decrypt(sealed_empty, nonce: nonce, associated_data: "header").should eq(Bytes.empty)
+        cipher.decrypt(sealed_empty, into: Bytes.empty, nonce: nonce, associated_data: "header").should be_true
+        cipher.authentic?(sealed_empty, nonce: nonce, associated_data: "header").should be_true
+
+        # One step below: tag_bytesize - 1 bytes returns nil / false and wipes into: buffer.
+        one_byte_short = sealed_empty[0, cipher.tag_bytesize - 1]
+        cipher.decrypt(one_byte_short, nonce: nonce, associated_data: "header").should be_nil
+        cipher.decrypt(one_byte_short, into: Bytes.empty, nonce: nonce, associated_data: "header").should be_false
+        buffer = Bytes.new(8, MARKER_BYTE)
+        cipher.decrypt(one_byte_short, into: buffer, nonce: nonce, associated_data: "header").should be_false
+        buffer.all?(0_u8).should be_true
+        cipher.authentic?(one_byte_short, nonce: nonce, associated_data: "header").should be_false
+      end
+    end
+
     it "overwrites the caller's buffer with zeros when the tag is wrong" do
       each_cipher do |name, cipher, nonce|
         {1, 15, 16, 17, 64, 65, 1000}.each do |bytesize|
