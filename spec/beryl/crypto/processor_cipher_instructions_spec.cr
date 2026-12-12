@@ -199,15 +199,27 @@ describe "Beryl ciphers on the processor's instructions" do
     generator = Random.new(0x7772_6170)
     key = generator.random_bytes(32)
     nonce = generator.random_bytes(12)
-    [0xffffff00_u32, 0xffffffe0_u32, 0xfffffff9_u32].each do |initial_counter|
+    [0xffffff00_u32, 0xffffffe0_u32, 0xfffffff9_u32, 0xffffffff_u32].each do |initial_counter|
       blocks_left = ((1_u64 << 32) - initial_counter).to_i32
-      [1, 64 * blocks_left - 1, 64 * blocks_left].each do |message_bytesize|
+      # Smallest valid (0 bytes) through largest valid (64 * blocks_left bytes).
+      [0, 1, 64 * blocks_left - 1, 64 * blocks_left].each do |message_bytesize|
         message = generator.random_bytes(message_bytesize)
         expected = Bytes.new(message_bytesize)
         Beryl::Crypto::V1::ChaCha20StreamCipher.xor_keystream(key, nonce, initial_counter, message, expected)
         written = Bytes.new(message_bytesize)
         Beryl::Crypto::V1::ChaCha20WithVectorInstructions.xor_keystream(key, nonce, initial_counter, message, written)
         written.should eq(expected)
+      end
+
+      # One step above: one byte past the remaining 32-bit block counter space.
+      too_long = Bytes.new(64 * blocks_left + 1)
+      output = Bytes.new(too_long.size)
+      exact_message = /\AChaCha20 counts #{blocks_left} blocks from block #{initial_counter}, the message needs more\z/
+      expect_raises(Beryl::Crypto::MessageTooLong, exact_message) do
+        Beryl::Crypto::V1::ChaCha20StreamCipher.xor_keystream(key, nonce, initial_counter, too_long, output)
+      end
+      expect_raises(Beryl::Crypto::MessageTooLong, exact_message) do
+        Beryl::Crypto::V1::ChaCha20WithVectorInstructions.xor_keystream(key, nonce, initial_counter, too_long, output)
       end
     end
   end

@@ -132,29 +132,30 @@ describe "RFC 6979 deterministic ECDSA vectors" do
     end
   end
 
-  it "derives every P-384 nonce of appendix A.2.6 and verifies each signature" do
+  it "signs every P-384 case of appendix A.2.6 with the published nonce and signature" do
     vectors = RfcTextVectors.rfc6979_cases(rfc_text, /\AA\.2\.6\.\s+ECDSA, 384 Bits/, /\AA\.2\.7\./)
     vectors.list_of_cases.size.should eq(10)
-    private_scalar = vectors.private_key.hexbytes
-    P384::Arithmetic.encode_uncompressed(P384::Arithmetic.multiply_generator(private_scalar)).hexstring.should eq("04" + vectors.public_x + vectors.public_y)
-    public_key = P384::PublicKey.new(("04" + vectors.public_x + vectors.public_y).hexbytes)
+    private_key = P384::PrivateKey.new(vectors.private_key.hexbytes)
+    private_key.public_key.to_uncompressed.hexstring.should eq("04" + vectors.public_x + vectors.public_y)
     vectors.list_of_cases.each do |test_case|
       digest = digest_named(test_case.hash, test_case.message.to_slice)
       reduced = P384::Arithmetic.limbs_to_big_endian(P384::Arithmetic.reduce_once_modulo_order(P384::Arithmetic.digest_to_integer(digest)))
-      nonce = {% begin %}
+      signature = {% begin %}
         case test_case.hash
         {% for name in [{"SHA-1", "Beryl::Crypto::Compatibility::SHA1"}, {"SHA-224", "Beryl::Crypto::V1::SHA224"},
                         {"SHA-256", "Beryl::Crypto::V1::SHA256"}, {"SHA-384", "Beryl::Crypto::V1::SHA384"},
                         {"SHA-512", "Beryl::Crypto::V1::SHA512"}] %}
           when {{ name[0] }}
-            Beryl::Crypto::V1::DeterministicSignatureNonce({{ name[1].id }}).generate(private_scalar, reduced, P384::Arithmetic::GROUP_ORDER)
+            nonce = Beryl::Crypto::V1::DeterministicSignatureNonce({{ name[1].id }}).generate(private_key.to_slice, reduced, P384::Arithmetic::GROUP_ORDER)
+            nonce.hexstring.should eq(test_case.k)
+            private_key.sign_digest(digest, {{ name[1].id }}, format: SignatureFormat::FixedWidth)
         {% end %}
         else
           raise "unexpected hash #{test_case.hash}"
         end
       {% end %}
-      nonce.hexstring.should eq(test_case.k)
-      public_key.verify_digest(digest, (test_case.r + test_case.s).hexbytes, format: SignatureFormat::FixedWidth).should be_true
+      signature.hexstring.should eq(test_case.r + test_case.s)
+      private_key.public_key.verify_digest(digest, signature, format: SignatureFormat::FixedWidth).should be_true
       VectorCaseCount.record("P-384 ECDSA", "RFC")
     end
   end
@@ -241,14 +242,18 @@ describe "NIST CAVP 186-4 ECDSA vectors" do
     VectorCaseCount.record("P-256 ECDSA", "CAVP", cases_run)
   end
 
-  it "P-384: verifies every SigGen.txt signature" do
+  it "P-384: reproduces every SigGen.txt signature from its key and nonce, and verifies it" do
     cases_run = 0
     CavpEcdsaFile.parse(VectorFile.read("nist-cavp/ecdsa/SigGen.txt")).each do |test_case|
       next unless test_case.curve == "P-384"
       fields = test_case.fields
-      public_key = P384::PublicKey.new(("04" + fields["Qx"] + fields["Qy"]).hexbytes)
+      private_key = P384::PrivateKey.new(CavpEcdsaFile.fixed_width(fields["d"], 48) || raise "d is longer than 48 bytes")
+      private_key.public_key.to_uncompressed.hexstring.should eq("04" + fields["Qx"] + fields["Qy"])
       digest = digest_named(test_case.hash.not_nil!, fields["Msg"].hexbytes)
-      public_key.verify_digest(digest, (fields["R"] + fields["S"]).hexbytes, format: SignatureFormat::FixedWidth).should be_true
+      nonce = CavpEcdsaFile.fixed_width(fields["k"], 48) || raise "k is longer than 48 bytes"
+      signature = private_key.sign_with_nonce(digest, nonce, format: SignatureFormat::FixedWidth)
+      signature.hexstring.should eq(fields["R"] + fields["S"])
+      private_key.public_key.verify_digest(digest, signature, format: SignatureFormat::FixedWidth).should be_true
       cases_run += 1
     end
     cases_run.should eq(60)

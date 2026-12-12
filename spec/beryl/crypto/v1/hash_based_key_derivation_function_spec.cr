@@ -1,5 +1,6 @@
 require "../../../spec_helper"
 
+private alias HKDFSHA1 = Beryl::Crypto::V1::HKDF(Beryl::Crypto::Compatibility::SHA1)
 private alias HKDFSHA256 = Beryl::Crypto::V1::HKDF(Beryl::Crypto::V1::SHA256)
 private alias HKDFSHA384 = Beryl::Crypto::V1::HKDF(Beryl::Crypto::V1::SHA384)
 private alias HKDFSHA512 = Beryl::Crypto::V1::HKDF(Beryl::Crypto::V1::SHA512)
@@ -49,6 +50,37 @@ describe Beryl::Crypto::V1::HashBasedKeyDerivationFunction do
         .should_not eq(HKDFSHA256.expand(PSEUDORANDOM_KEY, info: "sessions", bytesize: 32))
     end
 
+    it "accepts 0 through 255 hash outputs and refuses -1 and 255 * HashLen + 1 (RFC 5869 section 2.3)" do
+      {
+        {HKDFSHA1, 20},
+        {HKDFSHA256, 32},
+        {HKDFSHA384, 48},
+        {HKDFSHA512, 64},
+      }.each do |hkdf, digest_bytesize|
+        maximum_bytesize = 255 * digest_bytesize
+
+        # Smallest valid: 0 bytes returns Bytes.empty.
+        hkdf.expand(PSEUDORANDOM_KEY, info: INFO, bytesize: 0).should eq(Bytes.empty)
+        hkdf.derive_key(INPUT_KEY_MATERIAL, salt: SALT, info: INFO, bytesize: 0).should eq(Bytes.empty)
+
+        # Largest valid: 255 * HashLen bytes.
+        hkdf.expand(PSEUDORANDOM_KEY, bytesize: maximum_bytesize).size.should eq(maximum_bytesize)
+
+        # One step below: -1 raises DerivedKeySizeIsNegative with the exact message.
+        expect_raises(Beryl::Crypto::DerivedKeySizeIsNegative, /\AHKDF was asked for -1 bytes\z/) do
+          hkdf.expand(PSEUDORANDOM_KEY, bytesize: -1)
+        end
+
+        # One step above: 255 * HashLen + 1 raises DerivedKeyTooLong with the exact message.
+        expect_raises(
+          Beryl::Crypto::DerivedKeyTooLong,
+          /\AHKDF on this hash gives at most #{maximum_bytesize} bytes, not #{maximum_bytesize + 1}\z/
+        ) do
+          hkdf.expand(PSEUDORANDOM_KEY, bytesize: maximum_bytesize + 1)
+        end
+      end
+    end
+
     it "refuses more than 255 hash outputs with DerivedKeyTooLong" do
       HKDFSHA256.expand(PSEUDORANDOM_KEY, bytesize: 255 * 32).size.should eq(8160)
       expect_raises(Beryl::Crypto::DerivedKeyTooLong, "at most 8160 bytes, not 8161") do
@@ -63,7 +95,7 @@ describe Beryl::Crypto::V1::HashBasedKeyDerivationFunction do
     end
 
     it "refuses a negative size" do
-      expect_raises(Beryl::Crypto::DerivedKeySizeIsNegative) do
+      expect_raises(Beryl::Crypto::DerivedKeySizeIsNegative, /\AHKDF was asked for -1 bytes\z/) do
         HKDFSHA256.expand(PSEUDORANDOM_KEY, bytesize: -1)
       end
     end
