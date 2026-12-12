@@ -25,9 +25,7 @@ private def concat_bytes(first : Bytes, second : Bytes) : Bytes
 end
 
 private def big_endian_padded(value : BigInt, bytesize : Int32) : Bytes
-  hex = value.to_s(16)
-  hex = "0" * (bytesize * 2 - hex.bytesize) + hex
-  hex.hexbytes
+  value.to_s(16).rjust(bytesize * 2, '0').hexbytes
 end
 
 private def p256_high_bit_fixture : {Beryl::Crypto::V1::P256::PublicKey, String, Bytes, Bytes, Bytes}
