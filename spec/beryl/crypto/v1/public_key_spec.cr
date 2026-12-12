@@ -31,11 +31,6 @@ describe Beryl::Crypto::V1::X25519 do
     private_key.shared_secret(X25519::PublicKey.new(Bytes.new(32))).should be_nil
   end
 
-  it "refuses keys of the wrong length" do
-    expect_raises(Beryl::Crypto::KeySizeMismatch) { X25519::PrivateKey.new(Bytes.new(31)) }
-    expect_raises(Beryl::Crypto::KeySizeMismatch) { X25519::PublicKey.new(Bytes.new(33)) }
-  end
-
   it "derives the public key through edwards25519 as the ladder does" do
     100.times do
       secret = Random::Secure.random_bytes(32)
@@ -47,6 +42,77 @@ describe Beryl::Crypto::V1::X25519 do
   it "keeps the private key it was given" do
     secret = Bytes.new(32) { |index| index.to_u8 }
     X25519::PrivateKey.new(secret).to_slice.should eq(secret)
+  end
+end
+
+describe Beryl::Crypto::V1::X25519::PublicKey do
+  describe ".new" do
+    it "accepts a valid 32-byte peer public key for key agreement" do
+      alice = X25519::PrivateKey.generate
+      bob = X25519::PrivateKey.generate
+      decoded_bob_public = X25519::PublicKey.new(bob.public_key.to_slice)
+      shared = alice.shared_secret(decoded_bob_public)
+      shared.should_not be_nil
+      shared.should eq(bob.shared_secret(alice.public_key))
+    end
+
+    context "at the boundary: exact 32-byte all-zero and all-0xff public keys" do
+      it "accepts 32-byte all-zero and all-0xff public keys" do
+        all_zero = Bytes.new(32, 0x00_u8)
+        all_ones = Bytes.new(32, 0xff_u8)
+        X25519::PublicKey.new(all_zero).to_slice.should eq(all_zero)
+        X25519::PublicKey.new(all_ones).to_slice.should eq(all_ones)
+      end
+    end
+
+    context "just past the boundary: 0, 31, and 33-byte public keys" do
+      it "refuses 0, 31, and 33-byte public keys with KeySizeMismatch and the exact error message" do
+        {0, 31, 33}.each do |bad_size|
+          error = expect_raises(Beryl::Crypto::KeySizeMismatch) do
+            X25519::PublicKey.new(Bytes.new(bad_size, 0x09_u8))
+          end
+          error.message.should eq("an X25519 public key is 32 bytes, not #{bad_size}")
+        end
+      end
+    end
+  end
+end
+
+describe Beryl::Crypto::V1::X25519::PrivateKey do
+  describe ".new" do
+    it "accepts a valid 32-byte private key for key agreement" do
+      alice = X25519::PrivateKey.new(Bytes.new(32) { |index| (index + 1).to_u8 })
+      bob = X25519::PrivateKey.new(Bytes.new(32) { |index| (index + 0x41).to_u8 })
+      shared = alice.shared_secret(bob.public_key)
+      shared.should_not be_nil
+      shared.should eq(bob.shared_secret(alice.public_key))
+    end
+
+    context "at the boundary: exact 32-byte all-zero and all-0xff private keys" do
+      it "accepts 32-byte all-zero and all-0xff private keys and derives a matching shared secret" do
+        all_zero = Bytes.new(32, 0x00_u8)
+        all_ones = Bytes.new(32, 0xff_u8)
+        alice = X25519::PrivateKey.new(all_zero)
+        bob = X25519::PrivateKey.new(all_ones)
+        alice.to_slice.should eq(all_zero)
+        bob.to_slice.should eq(all_ones)
+
+        shared = alice.shared_secret(bob.public_key)
+        shared.should_not be_nil
+        shared.should eq(bob.shared_secret(alice.public_key))
+      end
+    end
+
+    context "just past the boundary: 0, 31, and 33-byte private keys" do
+      it "refuses 0, 31, and 33-byte private keys with KeySizeMismatch and the exact error message" do
+        {0, 31, 33}.each do |bad_size|
+          error = expect_raises(Beryl::Crypto::KeySizeMismatch) do
+            X25519::PrivateKey.new(Bytes.new(bad_size, 0x01_u8))
+          end
+          error.message.should eq("an X25519 private key is 32 bytes, not #{bad_size}")
+        end
+      end
+    end
   end
 end
 
