@@ -801,6 +801,10 @@ end
 
 describe Beryl::Encoding::DER::Reader do
   describe "#read_octet_string" do
+    it "reads a short-form OCTET STRING" do
+      Beryl::Encoding::DER::Reader.new(Bytes[0x04_u8, 0x03_u8, 0x01_u8, 0x02_u8, 0x03_u8]).read_octet_string.should eq(Bytes[0x01_u8, 0x02_u8, 0x03_u8])
+    end
+
     context "at the boundary: DER length encoding (X.690 §8.1.3.5, §10.1, CERT-3, CERT-4)" do
       it "accepts 1-byte and 4-byte long-form lengths up to Int32::MAX (CERT-3)" do
         # Smallest valid long-form length: 1 length byte (0x81 0x80) with 128 content bytes.
@@ -890,6 +894,12 @@ describe Beryl::Encoding::DER::Reader do
   end
 
   describe "#read_element" do
+    it "reads a low-form context-specific primitive element" do
+      element = Beryl::Encoding::DER::Reader.new(Bytes[0x80_u8, 0x01_u8, 0x2a_u8]).read_element
+      element.tag.number.should eq(0_u32)
+      element.content.should eq(Bytes[0x2a_u8])
+    end
+
     context "at the boundary: DER tag numbers (X.690 §8.1.2.4, CERT-5)" do
       it "accepts low-form tag 30 and high-tag form from 31 up to 4 base-128 groups (CERT-5)" do
         # Largest low-form tag number: 30 (context-specific primitive 0x9e).
@@ -930,6 +940,10 @@ describe Beryl::Encoding::DER::Reader do
   end
 
   describe "#read_small_integer" do
+    it "reads a minimal positive integer" do
+      Beryl::Encoding::DER::Reader.new(Bytes[0x02_u8, 0x01_u8, 0x2a_u8]).read_small_integer.should eq(42_i64)
+    end
+
     context "at the boundary: DER INTEGER length (X.690 §8.3.1, §8.3.2, CERT-6)" do
       it "accepts 1-byte and 8-byte minimal integers (CERT-6)" do
         # Smallest valid: 1 byte (0x00 -> 0).
@@ -969,6 +983,10 @@ describe Beryl::Encoding::DER::Reader do
   end
 
   describe "#read_boolean" do
+    it "reads a DER BOOLEAN element" do
+      Beryl::Encoding::DER::Reader.new(Bytes[0x01_u8, 0x01_u8, 0xff_u8]).read_boolean.should be_true
+    end
+
     context "at the boundary: DER BOOLEAN length and value (X.690 §8.2.1, §11.1, CERT-7)" do
       it "accepts 1-byte 0x00 and 0xFF booleans (CERT-7)" do
         Beryl::Encoding::DER::Reader.new(Bytes[0x01_u8, 0x01_u8, 0x00_u8]).read_boolean.should be_false
@@ -1000,6 +1018,10 @@ describe Beryl::Encoding::DER::Reader do
   end
 
   describe "#read_object_identifier" do
+    it "reads a standard DER OBJECT IDENTIFIER" do
+      Beryl::Encoding::DER::Reader.new(DerWriter.object_identifier("1.2.840.113549.1.1.11")).read_object_identifier.to_s.should eq("1.2.840.113549.1.1.11")
+    end
+
     context "at the boundary: DER OBJECT IDENTIFIER arcs (X.690 §8.19.2, CERT-8)" do
       it "accepts 1-byte and 9-group OID arcs (CERT-8)" do
         # Smallest valid: 1 content byte (0x2a = 1.2).
@@ -1042,6 +1064,12 @@ describe Beryl::Encoding::DER::Reader do
   end
 
   describe "#read_bit_string" do
+    it "reads a byte-aligned DER BIT STRING" do
+      bit_string = Beryl::Encoding::DER::Reader.new(Bytes[0x03_u8, 0x02_u8, 0x00_u8, 0xab_u8]).read_bit_string
+      bit_string.unused_bit_count.should eq(0)
+      bit_string.bytes.should eq(Bytes[0xab_u8])
+    end
+
     context "at the boundary: DER BIT STRING unused bits (X.690 §8.6.2.2, §11.2.1, CERT-9)" do
       it "accepts 0 and 7 unused bits and an empty BIT STRING with 0 unused bits (CERT-9)" do
         # Smallest valid unused count: 0.
@@ -1091,6 +1119,10 @@ describe Beryl::Encoding::DER::Reader do
   end
 
   describe "#read_time" do
+    it "reads a DER UTCTime value in UTC" do
+      Beryl::Encoding::DER::Reader.new(encode_der_time_element(0x17_u8, "260615120000Z")).read_time.should eq(Time.utc(2026, 6, 15, 12, 0, 0))
+    end
+
     context "at the boundary: UTCTime and GeneralizedTime rules (RFC 5280 §4.1.2.5, CERT-10, CERT-11)" do
       it "enforces the UTCTime two-digit year pivot at 49 / 50 (CERT-10)" do
         Beryl::Encoding::DER::Reader.new(encode_der_time_element(0x17_u8, "000101000000Z")).read_time.should eq(Time.utc(2000, 1, 1, 0, 0, 0))
@@ -1159,6 +1191,13 @@ end
 
 describe Beryl::Encoding::PEM do
   describe ".decode_blocks" do
+    it "decodes a canonical PEM block" do
+      blocks = Beryl::Encoding::PEM.decode_blocks("-----BEGIN CERTIFICATE-----\nAQID\n-----END CERTIFICATE-----\n")
+      blocks.size.should eq(1)
+      blocks.first.label.should eq("CERTIFICATE")
+      blocks.first.bytes.should eq(Bytes[1_u8, 2_u8, 3_u8])
+    end
+
     context "at the boundary: PEM text size, labels, and base64 padding (RFC 7468 §2-3, RFC 4648 §3.5, CERT-12, CERT-13, CERT-14)" do
       it "accepts empty text and text of exactly 4,194,304 bytes (CERT-12)" do
         Beryl::Encoding::PEM::LARGEST_TEXT_BYTESIZE.should eq(4 * 1024 * 1024)
