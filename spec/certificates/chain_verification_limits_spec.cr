@@ -700,5 +700,69 @@ describe Beryl::Certificates::ChainVerification do
         end
       end
     end
+
+    context "at the boundary: name constraint comparison budget (RFC 5280 §6.1.4(g), CERT-25)" do
+      it "defaults to 250,000 comparisons and verifies a chain at exact budget N (4 comparisons)" do
+        Certificates::ChainVerification::Limits.new.largest_name_constraint_comparison_count.should eq(250_000)
+
+        root_key = V1::P256::PrivateKey.generate
+        int_key = V1::P256::PrivateKey.generate
+        root = build_ca_certificate(common_name: "NC Budget Root", issuer_name: "NC Budget Root",
+          subject_key: root_key, issuer_key: root_key, is_self_signed: true)
+        permitted = DerWriter.element(0xa0_u8,
+          DerWriter.sequence(DerWriter.element(0x82_u8, "example.org".to_slice)) +
+          DerWriter.sequence(DerWriter.element(0x82_u8, "example.com".to_slice)))
+        intermediate = build_ca_certificate(common_name: "NC Budget Int", issuer_name: "NC Budget Root",
+          subject_key: int_key, issuer_key: root_key, name_constraints_value: DerWriter.sequence(permitted))
+
+        san_entries = ["a.example.com", "b.example.com"].map { |name| DerWriter.element(0x82_u8, name.to_slice) }
+        san_body = DerWriter.element(0x30_u8, IO::Memory.new.tap { |io| san_entries.each { |entry| io.write(entry) } }.to_slice)
+        leaf = build_leaf_certificate(issuer_name: "NC Budget Int", issuer_key: int_key,
+          san_extension: TestCertificateAuthority.extension("2.5.29.17", false, san_body))
+
+        store = Certificates::TrustStore.new([root])
+        identity = Certificates::ServiceIdentity.new("a.example.com")
+
+        # Default limit with 1 comparison (single name against single subtree) also passes.
+        single_permitted = DerWriter.element(0xa0_u8, DerWriter.sequence(DerWriter.element(0x82_u8, "example.com".to_slice)))
+        single_int = build_ca_certificate(common_name: "NC Single Int", issuer_name: "NC Budget Root",
+          subject_key: int_key, issuer_key: root_key, name_constraints_value: DerWriter.sequence(single_permitted))
+        single_leaf = build_leaf_certificate(issuer_name: "NC Single Int", issuer_key: int_key,
+          san_extension: TestCertificateAuthority.extension("2.5.29.17", false, DerWriter.sequence(DerWriter.element(0x82_u8, "a.example.com".to_slice))))
+        Certificates::ChainVerification.new(store).verify(single_leaf, [single_int], identity: identity).size.should eq(3)
+
+        # Exact custom budget N = 4 (2 leaf names x 2 subtrees) passes.
+        exact_limits = Certificates::ChainVerification::Limits.new(largest_name_constraint_comparison_count: 4)
+        Certificates::ChainVerification.new(store, limits: exact_limits)
+          .verify(leaf, [intermediate], identity: identity).size.should eq(3)
+      end
+    end
+
+    context "just past the boundary: name constraint comparison budget (RFC 5280 §6.1.4(g), CERT-25)" do
+      it "raises VerificationFailed with BudgetExceeded when 1 more comparison is needed (N = 3 for 4 comparisons)" do
+        root_key = V1::P256::PrivateKey.generate
+        int_key = V1::P256::PrivateKey.generate
+        root = build_ca_certificate(common_name: "NC Budget Root", issuer_name: "NC Budget Root",
+          subject_key: root_key, issuer_key: root_key, is_self_signed: true)
+        permitted = DerWriter.element(0xa0_u8,
+          DerWriter.sequence(DerWriter.element(0x82_u8, "example.org".to_slice)) +
+          DerWriter.sequence(DerWriter.element(0x82_u8, "example.com".to_slice)))
+        intermediate = build_ca_certificate(common_name: "NC Budget Int", issuer_name: "NC Budget Root",
+          subject_key: int_key, issuer_key: root_key, name_constraints_value: DerWriter.sequence(permitted))
+
+        san_entries = ["a.example.com", "b.example.com"].map { |name| DerWriter.element(0x82_u8, name.to_slice) }
+        san_body = DerWriter.element(0x30_u8, IO::Memory.new.tap { |io| san_entries.each { |entry| io.write(entry) } }.to_slice)
+        leaf = build_leaf_certificate(issuer_name: "NC Budget Int", issuer_key: int_key,
+          san_extension: TestCertificateAuthority.extension("2.5.29.17", false, san_body))
+
+        tight_limits = Certificates::ChainVerification::Limits.new(largest_name_constraint_comparison_count: 3)
+        error = expect_raises(Certificates::VerificationFailed) do
+          Certificates::ChainVerification.new(Certificates::TrustStore.new([root]), limits: tight_limits)
+            .verify(leaf, [intermediate], identity: Certificates::ServiceIdentity.new("a.example.com"))
+        end
+        error.reason.should eq(Certificates::FailureReason::BudgetExceeded)
+        error.message.should eq("path building stopped at its budget: name constraint comparisons")
+      end
+    end
   end
 end
