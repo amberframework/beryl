@@ -300,13 +300,13 @@ The DER reader every certificate, CRL and key file goes through (`Beryl::Encodin
 |---|---|---|---|---|---|---|
 | Refuses an input larger than the reader's limit before reading it | X.690 (no limit set); Beryl plan §4 untrusted-input bound | `src/beryl/encoding/distinguished_encoding_rules.cr:27-33`, `src/beryl/encoding/distinguished_encoding_rules.cr:190-197` | `spec/certificates/encoding_spec.cr`: "refuses an input larger than its limit" | 65,536 bytes (`DER::Limits#largest_input_bytesize`, default); raises `Encoding::LimitExceeded` | yes (2-byte NULL and 65,536-byte element accepted, empty fails `read_element`, 65,537 refused with exact `Encoding::LimitExceeded` message; custom 99/100 also asserted) | [#188](https://github.com/amberframework/beryl/issues/188) (CERT-1) |
 | Refuses elements nested deeper than the limit | X.690 (no limit set); Beryl plan §4 | `src/beryl/encoding/distinguished_encoding_rules.cr:27-33`, `src/beryl/encoding/distinguished_encoding_rules.cr:200-209` | `spec/certificates/encoding_spec.cr`: "refuses nesting deeper than its limit" | 32 levels (`DER::Limits#largest_nesting_depth`); raises `Encoding::LimitExceeded` "elements nest deeper than 32 levels" | yes (0 levels and 32 nested SEQUENCEs read to leaf, 33 refused with exact `Encoding::LimitExceeded` message) | [#189](https://github.com/amberframework/beryl/issues/189) (CERT-2) |
-| Definite lengths only, in their shortest form | X.690 8.1.3, 10.1 (DER definite, minimal length) | `src/beryl/encoding/distinguished_encoding_rules.cr:449-465` | `spec/certificates/encoding_spec.cr`: "refuses #{description}" (an indefinite length), "refuses #{description}" (a long-form length under 128), "refuses #{description}" (a length with a leading zero), "refuses #{description}" (a length past the input) | short form 0..127; long form 128 and up with 1 to 4 length bytes (literal `4`), no leading zero byte; no indefinite form (0x80); at most `Int32::MAX` | partial: indefinite, leading zero, long form of 1 and overrun refused; 4 length bytes accepted / 5 refused not asserted; long form 128 accepted / 127 refused asserted only on the refused side (value 1, not 127) | [CERT-3](#cert-3) in [#190](https://github.com/amberframework/beryl/issues/190), [CERT-4](#cert-4) in [#190](https://github.com/amberframework/beryl/issues/190) |
-| Tag numbers: low form below 31, high-tag form of at most 4 base-128 groups with no leading zero group | X.690 8.1.2.4 | `src/beryl/encoding/distinguished_encoding_rules.cr:426-447` | `spec/certificates/encoding_spec.cr`: "refuses #{description}" (a tag number below 31 in the long form) | high-tag form numbers 31 and up; at most 4 groups (literal `4`); first group never 0x80 | partial: 5 in the long form refused; 30 / 31 and 4 / 5 groups not asserted | [CERT-5](#cert-5) in [#190](https://github.com/amberframework/beryl/issues/190) |
-| INTEGER in its shortest form, and small integers of at most 8 bytes | X.690 8.3.2 | `src/beryl/encoding/distinguished_encoding_rules.cr:480-488`, `src/beryl/encoding/distinguished_encoding_rules.cr:383-391` | `spec/certificates/encoding_spec.cr`: "refuses #{description}" (a non-minimal integer), "refuses a certificate whose explicit version is #{description}" (an INTEGER longer than 8 bytes), "refuses a certificate whose explicit version is #{description}" (a version of 64 bits) | at least 1 content byte; at most 8 bytes for `read_small_integer` | partial: 8 bytes read and 9 refused with the exact message; an INTEGER with no contents ("an INTEGER has no contents") is not asserted | [CERT-6](#cert-6) in [#190](https://github.com/amberframework/beryl/issues/190) |
-| BOOLEAN is one byte, 0x00 or 0xFF | X.690 11.1 | `src/beryl/encoding/distinguished_encoding_rules.cr:321`, `src/beryl/encoding/distinguished_encoding_rules.cr:346-356` | `spec/certificates/encoding_spec.cr`: "refuses #{description}" (a BOOLEAN that is neither 0 nor FF), "reads a sequence of an integer, a boolean and an object identifier" | exactly 1 content byte | partial: value rule asserted; 0 and 2 content bytes ("a BOOLEAN has one content byte") not asserted | [CERT-7](#cert-7) in [#190](https://github.com/amberframework/beryl/issues/190) |
-| OBJECT IDENTIFIER arcs: no leading zero group, last byte ends an arc, at most 9 groups per arc | X.690 8.19.2 | `src/beryl/encoding/distinguished_encoding_rules.cr:491-507` | `spec/certificates/encoding_spec.cr`: "refuses #{description}" (an OID arc with a leading zero group) | at least 1 content byte; at most 9 base-128 groups (63 bits) per arc | partial: leading zero group refused; 9 / 10 groups, empty contents and an unterminated arc not asserted | [CERT-8](#cert-8) in [#190](https://github.com/amberframework/beryl/issues/190) |
-| BIT STRING: 0 to 7 unused bits, unused bits zero, none on an empty string | X.690 8.6.2, 11.2 | `src/beryl/encoding/distinguished_encoding_rules.cr:511-525` | `spec/certificates/encoding_spec.cr`: "refuses #{description}" (a BIT STRING with unused bits set) | unused-bit count 0..7 | partial: unused bits set refused; 7 accepted / 8 refused not asserted | [CERT-9](#cert-9) in [#190](https://github.com/amberframework/beryl/issues/190) |
-| UTCTime and GeneralizedTime in their DER form, UTC, whole seconds | X.690 11.7, 11.8; RFC 5280 4.1.2.5.1, 4.1.2.5.2 | `src/beryl/encoding/distinguished_encoding_rules.cr:528-563` | `spec/certificates/encoding_spec.cr`: "reads both time forms and refuses others" | UTCTime 13 characters ending `Z`, years 50..99 are 19YY and 00..49 are 20YY; GeneralizedTime 15 characters ending `Z`; month 1..12, day 1..days in month, hour 0..23, minute 0..59, second 0..59 | partial: 491231235959Z (2049) and 20500101000000Z read, an 11-character UTCTime and February 30 refused; the 49 / 50 pivot and the hour, minute, second and month edges are not asserted | [CERT-10](#cert-10) in [#190](https://github.com/amberframework/beryl/issues/190), [CERT-11](#cert-11) in [#190](https://github.com/amberframework/beryl/issues/190) |
+| Definite lengths only, in their shortest form | X.690 8.1.3, 10.1 (DER definite, minimal length) | `src/beryl/encoding/distinguished_encoding_rules.cr:449-465` | `spec/certificates/encoding_spec.cr`: "refuses #{description}"; `Beryl::Encoding::DER::Reader#read_octet_string`: "accepts 1-byte and 4-byte long-form lengths up to Int32::MAX (CERT-3)", "refuses 5-byte lengths, lengths above Int32::MAX, and leading zero bytes (CERT-3)", "accepts short-form 0 and 127 and long-form 128 lengths (CERT-4)", "refuses long-form 127 and indefinite lengths (CERT-4)" | short form 0..127; long form 128 and up with 1 to 4 length bytes (literal `4`), no leading zero byte; no indefinite form (0x80); at most `Int32::MAX` | yes (1..4 length bytes up to `Int32::MAX` accepted, 5 and `Int32::MAX + 1` refused; short 0/127 and long 128 accepted, long 127, leading zero and indefinite refused with exact `MalformedEncoding`) | |
+| Tag numbers: low form below 31, high-tag form of at most 4 base-128 groups with no leading zero group | X.690 8.1.2.4 | `src/beryl/encoding/distinguished_encoding_rules.cr:426-447` | `spec/certificates/encoding_spec.cr`: "refuses #{description}" (a tag number below 31 in the long form); `Beryl::Encoding::DER::Reader#read_element`: "accepts low-form tag 30 and high-tag form from 31 up to 4 base-128 groups (CERT-5)", "refuses high-tag 30, leading 0x80, and 5 base-128 groups (CERT-5)" | high-tag form numbers 31 and up; at most 4 groups (literal `4`); first group never 0x80 | yes (low 30, high 31 and 4 groups accepted; high 30, leading 0x80 and 5 groups refused with exact `MalformedEncoding`) | |
+| INTEGER in its shortest form, and small integers of at most 8 bytes | X.690 8.3.2 | `src/beryl/encoding/distinguished_encoding_rules.cr:480-488`, `src/beryl/encoding/distinguished_encoding_rules.cr:383-391` | `spec/certificates/encoding_spec.cr`: "refuses #{description}" (a non-minimal integer), "refuses a certificate whose explicit version is #{description}"; `Beryl::Encoding::DER::Reader#read_small_integer`: "accepts 1-byte and 8-byte minimal integers (CERT-6)", "refuses 0-byte and 9-byte integers (CERT-6)" | at least 1 content byte; at most 8 bytes for `read_small_integer` | yes (1 and 8 bytes accepted; 0 and 9 bytes refused with exact `MalformedEncoding`) | |
+| BOOLEAN is one byte, 0x00 or 0xFF | X.690 11.1 | `src/beryl/encoding/distinguished_encoding_rules.cr:321`, `src/beryl/encoding/distinguished_encoding_rules.cr:346-356` | `spec/certificates/encoding_spec.cr`: "refuses #{description}" (a BOOLEAN that is neither 0 nor FF), "reads a sequence of an integer, a boolean and an object identifier"; `Beryl::Encoding::DER::Reader#read_boolean`: "accepts 1-byte 0x00 and 0xFF booleans (CERT-7)", "refuses 0-byte, 2-byte, and non-DER boolean values (CERT-7)" | exactly 1 content byte | yes (1 byte 0x00/0xFF accepted; 0 bytes, 2 bytes and 0x01 refused with exact `MalformedEncoding`) | |
+| OBJECT IDENTIFIER arcs: no leading zero group, last byte ends an arc, at most 9 groups per arc | X.690 8.19.2 | `src/beryl/encoding/distinguished_encoding_rules.cr:491-507` | `spec/certificates/encoding_spec.cr`: "refuses #{description}" (an OID arc with a leading zero group); `Beryl::Encoding::DER::Reader#read_object_identifier`: "accepts 1-byte and 9-group OID arcs (CERT-8)", "refuses empty, 10-group, leading-zero, and unterminated OIDs (CERT-8)" | at least 1 content byte; at most 9 base-128 groups (63 bits) per arc | yes (1 byte and 9-group arc accepted; 0 bytes, 10 groups, leading 0x80 and unterminated arc refused with exact `MalformedEncoding`) | |
+| BIT STRING: 0 to 7 unused bits, unused bits zero, none on an empty string | X.690 8.6.2, 11.2 | `src/beryl/encoding/distinguished_encoding_rules.cr:511-525` | `spec/certificates/encoding_spec.cr`: "refuses #{description}" (a BIT STRING with unused bits set); `Beryl::Encoding::DER::Reader#read_bit_string`: "accepts 0 and 7 unused bits and an empty BIT STRING with 0 unused bits (CERT-9)", "refuses 8 unused bits, non-zero unused bits, empty with unused bits, and 0 content bytes (CERT-9)" | unused-bit count 0..7 | yes (0 and 7 accepted, empty with 0 accepted; 8, non-zero unused bits, empty with 1, and 0 content bytes refused with exact `MalformedEncoding`) | |
+| UTCTime and GeneralizedTime in their DER form, UTC, whole seconds | X.690 11.7, 11.8; RFC 5280 4.1.2.5.1, 4.1.2.5.2 | `src/beryl/encoding/distinguished_encoding_rules.cr:528-563` | `spec/certificates/encoding_spec.cr`: "reads both time forms and refuses others"; `Beryl::Encoding::DER::Reader#read_time`: "enforces the UTCTime two-digit year pivot at 49 / 50 (CERT-10)", "accepts valid UTCTime and GeneralizedTime field boundaries (CERT-11)", "refuses out-of-range fields, wrong lengths, missing Z, and non-digits (CERT-11)" | UTCTime 13 characters ending `Z`, years 50..99 are 19YY and 00..49 are 20YY; GeneralizedTime 15 characters ending `Z`; month 1..12, day 1..days in month, hour 0..23, minute 0..59, second 0..59 | yes (00/49/50/99 pivot, year/month/day/leap-day/hour/minute/second edges, 12/14/16-char lengths, fractional seconds, missing Z and non-digits asserted with exact `MalformedEncoding`) | |
 
 ## RFC 7468: Textual encodings (PEM)
 
@@ -314,9 +314,9 @@ The PEM reader for certificates, CRLs and key files (`Beryl::Encoding::PEM`).
 
 | Feature | RFC section | Source | Specs | Limits | Boundary-tested | Gap issue |
 |---|---|---|---|---|---|---|
-| Refuses PEM text over the size limit | RFC 7468 (no limit set) | `src/beryl/encoding/privacy_enhanced_mail.cr:22-32` | `spec/certificates/module_lattice_signature_certificate_spec.cr`: reads RFC 9881 text with `largest_text_bytesize` equal to its own size (helper at line 19) | 4 MiB (`PEM::LARGEST_TEXT_BYTESIZE`, `largest_text_bytesize:`); raises `Encoding::LimitExceeded` | partial: text at exactly a custom limit accepted; one byte over not asserted | [CERT-12](#cert-12) in [#190](https://github.com/amberframework/beryl/issues/190) |
-| Encapsulation boundaries and labels | RFC 7468 2, 3 | `src/beryl/encoding/privacy_enhanced_mail.cr:34-57`, `src/beryl/encoding/privacy_enhanced_mail.cr:78-89` | `spec/certificates/encoding_spec.cr`: "reads blocks and ignores text around them", "refuses a block whose END label differs, or that never ends" | label characters A-Z, a-z, 0-9, space, `-`, `#` (stricter than RFC 7468's printable ASCII); BEGIN and END labels equal | no: no spec asserts the allowed label characters or one outside them | [CERT-13](#cert-13) in [#190](https://github.com/amberframework/beryl/issues/190) |
-| Base64 body: base64 alphabet, padded to whole groups, canonical | RFC 7468 3 (strict parser) | `src/beryl/encoding/privacy_enhanced_mail.cr:91-107` | `spec/certificates/encoding_spec.cr`: "refuses a block whose END label differs, or that never ends" (a `*` in the body) | length a multiple of 4; at most 2 `=` and only at the end; padding bits zero | partial: a character outside the alphabet refused; padding and canonical-form rules not asserted | [CERT-14](#cert-14) in [#190](https://github.com/amberframework/beryl/issues/190) |
+| Refuses PEM text over the size limit | RFC 7468 (no limit set) | `src/beryl/encoding/privacy_enhanced_mail.cr:22-32` | `spec/certificates/module_lattice_signature_certificate_spec.cr`: reads RFC 9881 text with `largest_text_bytesize` equal to its own size (helper at line 19); `spec/certificates/encoding_spec.cr`: `Beryl::Encoding::PEM.decode_blocks`: "accepts empty text and text of exactly 4,194,304 bytes (CERT-12)", "refuses text of 4,194,305 bytes with LimitExceeded (CERT-12)" | 4 MiB (`PEM::LARGEST_TEXT_BYTESIZE`, `largest_text_bytesize:`); raises `Encoding::LimitExceeded` | yes (0 and 4,194,304 bytes accepted; 4,194,305 bytes refused with exact `LimitExceeded`) | |
+| Encapsulation boundaries and labels | RFC 7468 2, 3 | `src/beryl/encoding/privacy_enhanced_mail.cr:34-57`, `src/beryl/encoding/privacy_enhanced_mail.cr:78-89` | `spec/certificates/encoding_spec.cr`: "reads blocks and ignores text around them", "refuses a block whose END label differs, or that never ends"; `Beryl::Encoding::PEM.decode_blocks`: "accepts allowed label characters and an empty label (CERT-13)", "refuses disallowed label characters and malformed encapsulation boundaries (CERT-13)" | label characters A-Z, a-z, 0-9, space, `-`, `#` (stricter than RFC 7468's printable ASCII); BEGIN and END labels equal | yes (allowed label chars and empty label accepted; `_`, `.`, `@` and malformed boundaries refused with exact `MalformedEncoding`) | |
+| Base64 body: base64 alphabet, padded to whole groups, canonical | RFC 7468 3 (strict parser) | `src/beryl/encoding/privacy_enhanced_mail.cr:91-107` | `spec/certificates/encoding_spec.cr`: "refuses a block whose END label differs, or that never ends" (a `*` in the body); `Beryl::Encoding::PEM.decode_blocks`: "accepts empty bodies and 0, 1, or 2 canonical base64 padding characters (CERT-14)", "refuses unpadded groups, extra or misplaced '=', and non-canonical padding bits (CERT-14)" | length a multiple of 4; at most 2 `=` and only at the end; padding bits zero | yes (empty body and 0, 1, 2 `=` accepted; 3 chars, 3 `=`, misplaced `=` and non-canonical padding bits refused with exact `MalformedEncoding`) | |
 
 ## RFC 5280: X.509 certificates, CRLs and path validation
 
@@ -372,138 +372,6 @@ The reference identity a TLS client checks the leaf against, and the CA/Browser 
 ## Boundary gaps tracked in one issue
 
 These gaps have no issue of their own; [#190](https://github.com/amberframework/beryl/issues/190) tracks them together. Each entry is complete enough to write its spec from: the limit, the source, the standard's value, the code's value and the boundary table the spec should assert (smallest valid, largest valid, one step outside each, with the exact error). When a spec lands, change its row's verdict and delete its entry here.
-
-### CERT-3
-
-**DER long-form length of at most 4 length bytes (X.690 8.1.3.5)**
-
-- Feature and source: `read_length`. `src/beryl/encoding/distinguished_encoding_rules.cr:449-465`.
-- Standard: X.690 8.1.3.5 allows 1 to 126 length bytes; DER (10.1) requires the shortest form.
-- Code today: at most 4 length bytes (literal `4` at line 455), and the value at most `Int32::MAX`.
-- Spec goes in: spec/certificates/encoding_spec.cr
-
-smallest valid 1 length byte (`0x81 0x80` with 128 content bytes) reads; largest valid 4 length bytes (`0x84 0x00 ...` is a leading zero, so use `0x84 0x01 0x00 0x00 0x00` against an input that is short: expect "the length 16777216 runs past the N bytes left", proving the header was accepted); one step above 5 length bytes (`0x85 ...`) raises MalformedEncoding "a length of 5 bytes"; below n/a (0x80 is the indefinite form, already asserted).
-
-### CERT-4
-
-**DER long-form length of at least 128 (X.690 10.1)**
-
-- Feature and source: `read_length` refuses a long form for a value the short form holds. Same source.
-- Standard: X.690 10.1, shortest form.
-- Code today: long form value at least `0x80`.
-- Spec goes in: spec/certificates/encoding_spec.cr
-
-short form 127 (`0x04 0x7f` + 127 bytes) reads; long form 128 (`0x04 0x81 0x80` + 128 bytes) reads; long form 127 (`0x04 0x81 0x7f` + 127 bytes) raises MalformedEncoding "a length under 128 in the long form"; short form 128 is not expressible (0x80 is indefinite: "an indefinite length (BER, not DER)").
-
-### CERT-5
-
-**DER high-tag-number form, 31 and up in at most 4 groups (X.690 8.1.2.4)**
-
-- Feature and source: `read_tag`. `src/beryl/encoding/distinguished_encoding_rules.cr:426-447`.
-- Standard: X.690 8.1.2.4: high-tag form only for numbers 31 and up, first group not 0x80.
-- Code today: at least 31; at most 4 base-128 groups (literal `4`).
-- Spec goes in: spec/certificates/encoding_spec.cr
-
-smallest valid 31 (`0x9f 0x1f 0x00`, context class) reads; one below 30 (`0x9f 0x1e 0x00`) raises "a tag number below 31 in the long form"; largest valid 4 groups (`0x9f 0xff 0xff 0xff 0x7f 0x00`) reads; 5 groups (`0x9f 0x81 0x80 0x80 0x80 0x00 0x00`) raises "a tag number longer than 4 groups".
-
-### CERT-6
-
-**DER INTEGER of at least one content byte (X.690 8.3.1)**
-
-- Feature and source: `check_minimal_integer`, `read_small_integer`. `src/beryl/encoding/distinguished_encoding_rules.cr:480-488`, `:383-391`.
-- Standard: X.690 8.3.1: one or more octets.
-- Code today: refuses empty contents; `read_small_integer` at most 8 bytes (8 and 9 already asserted).
-- Spec goes in: spec/certificates/encoding_spec.cr
-
-smallest valid 1 byte (`0x02 0x01 0x00`) reads 0; one below 0 bytes (`0x02 0x00`) raises MalformedEncoding "an INTEGER has no contents"; largest valid 8 bytes reads (asserted); 9 bytes "the INTEGER does not fit in 64 bits" (asserted).
-
-### CERT-7
-
-**DER BOOLEAN of exactly one content byte (X.690 8.2.1)**
-
-- Feature and source: `read_boolean`, `check_universal_contents`. `src/beryl/encoding/distinguished_encoding_rules.cr:346-356`, `:321`.
-- Standard: X.690 8.2.1: a single octet; 11.1: 0x00 or 0xFF.
-- Code today: exactly 1.
-- Spec goes in: spec/certificates/encoding_spec.cr
-
-valid 1 byte (`0x01 0x01 0xff`) reads true; 0 bytes (`0x01 0x00`) raises "a BOOLEAN has one content byte"; 2 bytes (`0x01 0x02 0xff 0xff`) raises "a BOOLEAN has one content byte".
-
-### CERT-8
-
-**OBJECT IDENTIFIER arc of at most 9 base-128 groups (X.690 8.19.2)**
-
-- Feature and source: `check_object_identifier`. `src/beryl/encoding/distinguished_encoding_rules.cr:491-507`.
-- Standard: X.690 8.19.2 sets no arc bound; Beryl caps an arc at 63 bits.
-- Code today: 9 groups per arc (literal `9`), at least 1 content byte, last byte ends an arc.
-- Spec goes in: spec/certificates/encoding_spec.cr
-
-smallest valid 1 byte (`0x06 0x01 0x2a`) passes; 0 bytes (`0x06 0x00`) raises "an OBJECT IDENTIFIER has no contents"; an arc of 9 groups (`0x2a` then `0xff x8, 0x7f`) passes; 10 groups raises "an OBJECT IDENTIFIER arc longer than 63 bits"; a final byte with the high bit set (`0x06 0x02 0x2a 0x81`) raises "an OBJECT IDENTIFIER ends inside an arc".
-
-### CERT-9
-
-**BIT STRING unused-bit count of 0 to 7 (X.690 8.6.2.2)**
-
-- Feature and source: `decode_bit_string`. `src/beryl/encoding/distinguished_encoding_rules.cr:511-525`.
-- Standard: X.690 8.6.2.2: 0 to 7; 8.6.2.3: 0 when empty; 11.2.1: unused bits zero.
-- Code today: same.
-- Spec goes in: spec/certificates/encoding_spec.cr
-
-0 (`0x03 0x02 0x00 0xff`) reads; 7 (`0x03 0x02 0x07 0x80`) reads; 8 (`0x03 0x02 0x08 0x00`) raises "a BIT STRING with more than 7 unused bits"; empty with 0 (`0x03 0x01 0x00`) reads; empty with 1 (`0x03 0x01 0x01`) raises "an empty BIT STRING with unused bits"; no contents (`0x03 0x00`) raises "a BIT STRING has no contents".
-
-### CERT-10
-
-**UTCTime two-digit year pivot at 50 (RFC 5280 4.1.2.5.1)**
-
-- Feature and source: `decode_time`. `src/beryl/encoding/distinguished_encoding_rules.cr:528-553`.
-- Standard: RFC 5280 4.1.2.5.1: YY 50 and up is 19YY, below 50 is 20YY.
-- Code today: same (line 533).
-- Spec goes in: spec/certificates/encoding_spec.cr
-
-`000101000000Z` reads 2000-01-01; `491231235959Z` reads 2049 (asserted); `500101000000Z` reads 1950-01-01; `991231235959Z` reads 1999-12-31.
-
-### CERT-11
-
-**certificate time field ranges and lengths (RFC 5280 4.1.2.5)**
-
-- Feature and source: `decode_time`, `decimal`. `src/beryl/encoding/distinguished_encoding_rules.cr:528-563`.
-- Standard: RFC 5280 4.1.2.5.1/4.1.2.5.2: YYMMDDHHMMSSZ and YYYYMMDDHHMMSSZ, seconds present, Z.
-- Code today: UTCTime 13 characters, GeneralizedTime 15; month 1..12, day 1..days in month, hour 0..23, minute 0..59, second 0..59.
-- Spec goes in: spec/certificates/encoding_spec.cr
-
-(each raises MalformedEncoding "a time field is out of range" unless noted) month 01 and 12 read, 00 and 13 refused; day 01 and the month's last day read, 00 and last+1 refused (Feb 30 asserted); hour 00 and 23 read, 24 refused; minute 59 read, 60 refused; second 59 read, 60 refused; UTCTime of 12 and 14 characters raise "a UTCTime is YYMMDDHHMMSSZ"; GeneralizedTime of 14 and 16 characters (and a fractional second) raise "a GeneralizedTime is YYYYMMDDHHMMSSZ"; a letter in a digit place raises "a time has a character that is not a digit".
-
-### CERT-12
-
-**PEM text limit of 4 MiB (RFC 7468)**
-
-- Feature and source: `PEM.decode_blocks`. `src/beryl/encoding/privacy_enhanced_mail.cr:22-32`.
-- Standard: RFC 7468 sets none; Beryl bound.
-- Code today: 4,194,304 bytes (`PEM::LARGEST_TEXT_BYTESIZE`).
-- Spec goes in: spec/certificates/encoding_spec.cr
-
-smallest valid empty text returns no blocks; largest valid 4,194,304 bytes accepted (a block padded with surrounding text); below n/a; 4,194,305 bytes raises `Encoding::LimitExceeded` "the PEM text has 4194305 bytes; the limit is 4194304".
-
-### CERT-13
-
-**PEM label characters (RFC 7468 3)**
-
-- Feature and source: `encapsulation_label`. `src/beryl/encoding/privacy_enhanced_mail.cr:78-89`.
-- Standard: RFC 7468 3: label is printable ASCII other than `-`, words separated by one space or hyphen.
-- Code today: A-Z, a-z, 0-9, space, `-`, `#`; boundary line ends in `-----`.
-- Spec goes in: spec/certificates/encoding_spec.cr
-
-BEGIN lines with the labels `X509 CRL` and `RSA PRIVATE KEY` (five hyphens, BEGIN, a space, the label, five hyphens) read; a BEGIN line with an empty label reads with label "" (pin today's behavior or refuse it); a label with `_` or `.` raises MalformedEncoding "a label with characters RFC 7468 does not allow (line 1)"; a line not ending in five hyphens raises "a malformed encapsulation boundary (line 1)".
-
-### CERT-14
-
-**PEM base64 padding and canonical form (RFC 7468 3, RFC 4648 4)**
-
-- Feature and source: `decode_base64`. `src/beryl/encoding/privacy_enhanced_mail.cr:91-107`.
-- Standard: RFC 7468 3 (strict parsers), RFC 4648 3.5 canonical encoding.
-- Code today: body length a multiple of 4, `=` only in the last 2 places, padding bits zero.
-- Spec goes in: spec/certificates/encoding_spec.cr
-
-`AQID` (no padding) and `AQ==` (two) read; `AQI=` (one) reads; `AQ=` (3 characters) raises "a block's base64 is not padded to whole groups (before line N)"; `A===` raises the same; `AR==` (padding bits set) raises "a block's base64 is not in its canonical form (before line N)".
 
 ### CERT-25
 

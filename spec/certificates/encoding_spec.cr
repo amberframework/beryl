@@ -789,3 +789,498 @@ describe Beryl::Certificates::Certificate do
     end
   end
 end
+
+private def encode_der_time_element(tag_byte : UInt8, text : String) : Bytes
+  bytes = text.to_slice
+  encoded = Bytes.new(2 + bytes.size)
+  encoded[0] = tag_byte
+  encoded[1] = bytes.size.to_u8
+  bytes.copy_to(encoded[2, bytes.size])
+  encoded
+end
+
+describe Beryl::Encoding::DER::Reader do
+  describe "#read_octet_string" do
+    it "reads a short-form OCTET STRING" do
+      Beryl::Encoding::DER::Reader.new(Bytes[0x04_u8, 0x03_u8, 0x01_u8, 0x02_u8, 0x03_u8]).read_octet_string.should eq(Bytes[0x01_u8, 0x02_u8, 0x03_u8])
+    end
+
+    context "at the boundary: DER length encoding (X.690 §8.1.3.5, §10.1, CERT-3, CERT-4)" do
+      it "accepts 1-byte and 4-byte long-form lengths up to Int32::MAX (CERT-3)" do
+        # Smallest valid long-form length: 1 length byte (0x81 0x80) with 128 content bytes.
+        one_len_byte = Bytes.new(3 + 128, 0xaa_u8)
+        one_len_byte[0] = 0x04_u8
+        one_len_byte[1] = 0x81_u8
+        one_len_byte[2] = 0x80_u8
+        Beryl::Encoding::DER::Reader.new(one_len_byte).read_octet_string.size.should eq(128)
+
+        # Largest valid length byte count: 4 length bytes (0x84 0x01 0x00 0x00 0x00) and
+        # largest valid value Int32::MAX (0x84 0x7f 0xff 0xff 0xff). Both headers are accepted
+        # and fail only on remaining input length.
+        four_len_bytes = Bytes[0x04_u8, 0x84_u8, 0x01_u8, 0x00_u8, 0x00_u8, 0x00_u8]
+        error = expect_raises(Beryl::Encoding::MalformedEncoding) do
+          Beryl::Encoding::DER::Reader.new(four_len_bytes).read_octet_string
+        end
+        error.message.should eq("the length 16777216 runs past the 0 bytes left (at byte 0)")
+
+        max_int32 = Bytes[0x04_u8, 0x84_u8, 0x7f_u8, 0xff_u8, 0xff_u8, 0xff_u8]
+        error = expect_raises(Beryl::Encoding::MalformedEncoding) do
+          Beryl::Encoding::DER::Reader.new(max_int32).read_octet_string
+        end
+        error.message.should eq("the length 2147483647 runs past the 0 bytes left (at byte 0)")
+      end
+
+      it "accepts short-form 0 and 127 and long-form 128 lengths (CERT-4)" do
+        Beryl::Encoding::DER::Reader.new(Bytes[0x04_u8, 0x00_u8]).read_octet_string.should be_empty
+
+        # Largest short-form length: 127 (0x7f).
+        short_127 = Bytes.new(2 + 127, 0x11_u8)
+        short_127[0] = 0x04_u8
+        short_127[1] = 0x7f_u8
+        Beryl::Encoding::DER::Reader.new(short_127).read_octet_string.size.should eq(127)
+
+        # Smallest long-form length: 128 (0x81 0x80).
+        long_128 = Bytes.new(3 + 128, 0x22_u8)
+        long_128[0] = 0x04_u8
+        long_128[1] = 0x81_u8
+        long_128[2] = 0x80_u8
+        Beryl::Encoding::DER::Reader.new(long_128).read_octet_string.size.should eq(128)
+      end
+    end
+
+    context "just past the boundary: DER length encoding (X.690 §8.1.3.5, §10.1, CERT-3, CERT-4)" do
+      it "refuses 5-byte lengths, lengths above Int32::MAX, and leading zero bytes (CERT-3)" do
+        # 4 length bytes exceeding Int32::MAX (0x80000000 = 2^31) -> refused before overrun check.
+        over_int32 = Bytes[0x04_u8, 0x84_u8, 0x80_u8, 0x00_u8, 0x00_u8, 0x00_u8]
+        error = expect_raises(Beryl::Encoding::MalformedEncoding) do
+          Beryl::Encoding::DER::Reader.new(over_int32).read_octet_string
+        end
+        error.message.should eq("a length past the input (at byte 6)")
+
+        # One step above 4 length bytes: 5 length bytes (0x85 ...) -> refused.
+        five_len_bytes = Bytes[0x04_u8, 0x85_u8, 0x01_u8, 0x00_u8, 0x00_u8, 0x00_u8, 0x00_u8]
+        error = expect_raises(Beryl::Encoding::MalformedEncoding) do
+          Beryl::Encoding::DER::Reader.new(five_len_bytes).read_octet_string
+        end
+        error.message.should eq("a length of 5 bytes (at byte 2)")
+
+        # Leading zero byte in long-form length (0x82 0x00 0x80) -> refused.
+        leading_zero = Bytes[0x04_u8, 0x82_u8, 0x00_u8, 0x80_u8]
+        error = expect_raises(Beryl::Encoding::MalformedEncoding) do
+          Beryl::Encoding::DER::Reader.new(leading_zero).read_octet_string
+        end
+        error.message.should eq("a length with a leading zero byte (at byte 3)")
+      end
+
+      it "refuses long-form 127 and indefinite lengths (CERT-4)" do
+        # One step below long-form minimum: 127 in long form (0x81 0x7f) -> refused.
+        long_127 = Bytes.new(3 + 127, 0x33_u8)
+        long_127[0] = 0x04_u8
+        long_127[1] = 0x81_u8
+        long_127[2] = 0x7f_u8
+        error = expect_raises(Beryl::Encoding::MalformedEncoding) do
+          Beryl::Encoding::DER::Reader.new(long_127).read_octet_string
+        end
+        error.message.should eq("a length under 128 in the long form (at byte 3)")
+
+        # Indefinite length (0x80) -> refused.
+        indefinite = Bytes[0x30_u8, 0x80_u8, 0x00_u8, 0x00_u8]
+        error = expect_raises(Beryl::Encoding::MalformedEncoding) do
+          Beryl::Encoding::DER::Reader.new(indefinite).read_element
+        end
+        error.message.should eq("an indefinite length (BER, not DER) (at byte 2)")
+      end
+    end
+  end
+
+  describe "#read_element" do
+    it "reads a low-form context-specific primitive element" do
+      element = Beryl::Encoding::DER::Reader.new(Bytes[0x80_u8, 0x01_u8, 0x2a_u8]).read_element
+      element.tag.number.should eq(0_u32)
+      element.content.should eq(Bytes[0x2a_u8])
+    end
+
+    context "at the boundary: DER tag numbers (X.690 §8.1.2.4, CERT-5)" do
+      it "accepts low-form tag 30 and high-tag form from 31 up to 4 base-128 groups (CERT-5)" do
+        # Largest low-form tag number: 30 (context-specific primitive 0x9e).
+        tag_30 = Beryl::Encoding::DER::Reader.new(Bytes[0x9e_u8, 0x00_u8]).read_element
+        tag_30.tag.number.should eq(30_u32)
+
+        # Smallest valid high-tag number: 31 (context-specific primitive 0x9f 0x1f).
+        tag_31 = Beryl::Encoding::DER::Reader.new(Bytes[0x9f_u8, 0x1f_u8, 0x00_u8]).read_element
+        tag_31.tag.number.should eq(31_u32)
+
+        # Largest valid group count: 4 base-128 groups (28 bits = 0x0fff_ffff).
+        tag_4_groups = Beryl::Encoding::DER::Reader.new(Bytes[0x9f_u8, 0xff_u8, 0xff_u8, 0xff_u8, 0x7f_u8, 0x00_u8]).read_element
+        tag_4_groups.tag.number.should eq(0x0fff_ffff_u32)
+      end
+    end
+
+    context "just past the boundary: DER tag numbers (X.690 §8.1.2.4, CERT-5)" do
+      it "refuses high-tag 30, leading 0x80, and 5 base-128 groups (CERT-5)" do
+        # One step below: 30 in long form (0x9f 0x1e) -> refused.
+        error = expect_raises(Beryl::Encoding::MalformedEncoding) do
+          Beryl::Encoding::DER::Reader.new(Bytes[0x9f_u8, 0x1e_u8, 0x00_u8]).read_element
+        end
+        error.message.should eq("a tag number below 31 in the long form (at byte 2)")
+
+        # Leading zero group (0x80) -> refused.
+        error = expect_raises(Beryl::Encoding::MalformedEncoding) do
+          Beryl::Encoding::DER::Reader.new(Bytes[0x9f_u8, 0x80_u8, 0x1f_u8, 0x00_u8]).read_element
+        end
+        error.message.should eq("a tag number has a leading zero group (at byte 2)")
+
+        # One step above: 5 base-128 groups -> refused.
+        error = expect_raises(Beryl::Encoding::MalformedEncoding) do
+          Beryl::Encoding::DER::Reader.new(Bytes[0x9f_u8, 0x81_u8, 0x80_u8, 0x80_u8, 0x80_u8, 0x00_u8, 0x00_u8]).read_element
+        end
+        error.message.should eq("a tag number longer than 4 groups (at byte 6)")
+      end
+    end
+  end
+
+  describe "#read_small_integer" do
+    it "reads a minimal positive integer" do
+      Beryl::Encoding::DER::Reader.new(Bytes[0x02_u8, 0x01_u8, 0x2a_u8]).read_small_integer.should eq(42_i64)
+    end
+
+    context "at the boundary: DER INTEGER length (X.690 §8.3.1, §8.3.2, CERT-6)" do
+      it "accepts 1-byte and 8-byte minimal integers (CERT-6)" do
+        # Smallest valid: 1 byte (0x00 -> 0).
+        Beryl::Encoding::DER::Reader.new(Bytes[0x02_u8, 0x01_u8, 0x00_u8]).read_small_integer.should eq(0_i64)
+        Beryl::Encoding::DER::Reader.new(Bytes[0x02_u8, 0x01_u8, 0x00_u8]).read_integer_bytes.should eq(Bytes[0x00_u8])
+
+        # Largest valid small integer: 8 bytes (Int64::MAX and Int64::MIN).
+        max_int64 = Bytes[0x02_u8, 0x08_u8, 0x7f_u8, 0xff_u8, 0xff_u8, 0xff_u8, 0xff_u8, 0xff_u8, 0xff_u8, 0xff_u8]
+        Beryl::Encoding::DER::Reader.new(max_int64).read_small_integer.should eq(Int64::MAX)
+
+        min_int64 = Bytes[0x02_u8, 0x08_u8, 0x80_u8, 0x00_u8, 0x00_u8, 0x00_u8, 0x00_u8, 0x00_u8, 0x00_u8, 0x00_u8]
+        Beryl::Encoding::DER::Reader.new(min_int64).read_small_integer.should eq(Int64::MIN)
+      end
+    end
+
+    context "just past the boundary: DER INTEGER length (X.690 §8.3.1, §8.3.2, CERT-6)" do
+      it "refuses 0-byte and 9-byte integers (CERT-6)" do
+        # One step below: 0 content bytes -> refused.
+        error = expect_raises(Beryl::Encoding::MalformedEncoding) do
+          Beryl::Encoding::DER::Reader.new(Bytes[0x02_u8, 0x00_u8]).read_small_integer
+        end
+        error.message.should eq("an INTEGER has no contents (at byte 0)")
+
+        error = expect_raises(Beryl::Encoding::MalformedEncoding) do
+          Beryl::Encoding::DER::Reader.new(Bytes[0x02_u8, 0x00_u8]).read_integer_bytes
+        end
+        error.message.should eq("an INTEGER has no contents (at byte 0)")
+
+        # One step above: 9 bytes -> refused.
+        nine_bytes = Bytes[0x02_u8, 0x09_u8, 0x00_u8, 0x80_u8, 0x00_u8, 0x00_u8, 0x00_u8, 0x00_u8, 0x00_u8, 0x00_u8, 0x00_u8]
+        error = expect_raises(Beryl::Encoding::MalformedEncoding) do
+          Beryl::Encoding::DER::Reader.new(nine_bytes).read_small_integer
+        end
+        error.message.should eq("the INTEGER does not fit in 64 bits (at byte 0)")
+      end
+    end
+  end
+
+  describe "#read_boolean" do
+    it "reads a DER BOOLEAN element" do
+      Beryl::Encoding::DER::Reader.new(Bytes[0x01_u8, 0x01_u8, 0xff_u8]).read_boolean.should be_true
+    end
+
+    context "at the boundary: DER BOOLEAN length and value (X.690 §8.2.1, §11.1, CERT-7)" do
+      it "accepts 1-byte 0x00 and 0xFF booleans (CERT-7)" do
+        Beryl::Encoding::DER::Reader.new(Bytes[0x01_u8, 0x01_u8, 0x00_u8]).read_boolean.should be_false
+        Beryl::Encoding::DER::Reader.new(Bytes[0x01_u8, 0x01_u8, 0xff_u8]).read_boolean.should be_true
+      end
+    end
+
+    context "just past the boundary: DER BOOLEAN length and value (X.690 §8.2.1, §11.1, CERT-7)" do
+      it "refuses 0-byte, 2-byte, and non-DER boolean values (CERT-7)" do
+        # One step below: 0 bytes -> refused.
+        error = expect_raises(Beryl::Encoding::MalformedEncoding) do
+          Beryl::Encoding::DER::Reader.new(Bytes[0x01_u8, 0x00_u8]).read_boolean
+        end
+        error.message.should eq("a BOOLEAN has one content byte (at byte 0)")
+
+        # One step above: 2 bytes -> refused.
+        error = expect_raises(Beryl::Encoding::MalformedEncoding) do
+          Beryl::Encoding::DER::Reader.new(Bytes[0x01_u8, 0x02_u8, 0xff_u8, 0xff_u8]).read_boolean
+        end
+        error.message.should eq("a BOOLEAN has one content byte (at byte 0)")
+
+        # Non-DER value (0x01) -> refused.
+        error = expect_raises(Beryl::Encoding::MalformedEncoding) do
+          Beryl::Encoding::DER::Reader.new(Bytes[0x01_u8, 0x01_u8, 0x01_u8]).read_boolean
+        end
+        error.message.should eq("a DER BOOLEAN is 0x00 or 0xFF (at byte 0)")
+      end
+    end
+  end
+
+  describe "#read_object_identifier" do
+    it "reads a standard DER OBJECT IDENTIFIER" do
+      Beryl::Encoding::DER::Reader.new(DerWriter.object_identifier("1.2.840.113549.1.1.11")).read_object_identifier.to_s.should eq("1.2.840.113549.1.1.11")
+    end
+
+    context "at the boundary: DER OBJECT IDENTIFIER arcs (X.690 §8.19.2, CERT-8)" do
+      it "accepts 1-byte and 9-group OID arcs (CERT-8)" do
+        # Smallest valid: 1 content byte (0x2a = 1.2).
+        Beryl::Encoding::DER::Reader.new(Bytes[0x06_u8, 0x01_u8, 0x2a_u8]).read_object_identifier.encoded.should eq(Bytes[0x2a_u8])
+
+        # Largest valid arc: 9 base-128 groups (63 bits).
+        nine_groups = Bytes[0x06_u8, 0x0a_u8, 0x2a_u8, 0xff_u8, 0xff_u8, 0xff_u8, 0xff_u8, 0xff_u8, 0xff_u8, 0xff_u8, 0xff_u8, 0x7f_u8]
+        Beryl::Encoding::DER::Reader.new(nine_groups).read_object_identifier.encoded.size.should eq(10)
+      end
+    end
+
+    context "just past the boundary: DER OBJECT IDENTIFIER arcs (X.690 §8.19.2, CERT-8)" do
+      it "refuses empty, 10-group, leading-zero, and unterminated OIDs (CERT-8)" do
+        # One step below: 0 content bytes -> refused.
+        error = expect_raises(Beryl::Encoding::MalformedEncoding) do
+          Beryl::Encoding::DER::Reader.new(Bytes[0x06_u8, 0x00_u8]).read_object_identifier
+        end
+        error.message.should eq("an OBJECT IDENTIFIER has no contents (at byte 0)")
+
+        # One step above: 10 base-128 groups -> refused.
+        ten_groups = Bytes[0x06_u8, 0x0b_u8, 0x2a_u8, 0x81_u8, 0x80_u8, 0x80_u8, 0x80_u8, 0x80_u8, 0x80_u8, 0x80_u8, 0x80_u8, 0x80_u8, 0x00_u8]
+        error = expect_raises(Beryl::Encoding::MalformedEncoding) do
+          Beryl::Encoding::DER::Reader.new(ten_groups).read_object_identifier
+        end
+        error.message.should eq("an OBJECT IDENTIFIER arc longer than 63 bits (at byte 0)")
+
+        # Leading zero group (0x80) -> refused.
+        error = expect_raises(Beryl::Encoding::MalformedEncoding) do
+          Beryl::Encoding::DER::Reader.new(Bytes[0x06_u8, 0x03_u8, 0x2a_u8, 0x80_u8, 0x01_u8]).read_object_identifier
+        end
+        error.message.should eq("an OBJECT IDENTIFIER arc has a leading zero group (at byte 0)")
+
+        # Final byte with continuation bit set -> refused.
+        error = expect_raises(Beryl::Encoding::MalformedEncoding) do
+          Beryl::Encoding::DER::Reader.new(Bytes[0x06_u8, 0x02_u8, 0x2a_u8, 0x81_u8]).read_object_identifier
+        end
+        error.message.should eq("an OBJECT IDENTIFIER ends inside an arc (at byte 0)")
+      end
+    end
+  end
+
+  describe "#read_bit_string" do
+    it "reads a byte-aligned DER BIT STRING" do
+      bit_string = Beryl::Encoding::DER::Reader.new(Bytes[0x03_u8, 0x02_u8, 0x00_u8, 0xab_u8]).read_bit_string
+      bit_string.unused_bit_count.should eq(0)
+      bit_string.bytes.should eq(Bytes[0xab_u8])
+    end
+
+    context "at the boundary: DER BIT STRING unused bits (X.690 §8.6.2.2, §11.2.1, CERT-9)" do
+      it "accepts 0 and 7 unused bits and an empty BIT STRING with 0 unused bits (CERT-9)" do
+        # Smallest valid unused count: 0.
+        zero_unused = Beryl::Encoding::DER::Reader.new(Bytes[0x03_u8, 0x02_u8, 0x00_u8, 0xff_u8]).read_bit_string
+        zero_unused.unused_bit_count.should eq(0)
+        zero_unused.bytes.should eq(Bytes[0xff_u8])
+
+        # Largest valid unused count: 7 (low 7 bits zero -> 0x80).
+        seven_unused = Beryl::Encoding::DER::Reader.new(Bytes[0x03_u8, 0x02_u8, 0x07_u8, 0x80_u8]).read_bit_string
+        seven_unused.unused_bit_count.should eq(7)
+        seven_unused.bytes.should eq(Bytes[0x80_u8])
+
+        # Empty BIT STRING with 0 unused bits -> accepted.
+        empty_bit_string = Beryl::Encoding::DER::Reader.new(Bytes[0x03_u8, 0x01_u8, 0x00_u8]).read_bit_string
+        empty_bit_string.bytes.should be_empty
+        empty_bit_string.unused_bit_count.should eq(0)
+      end
+    end
+
+    context "just past the boundary: DER BIT STRING unused bits (X.690 §8.6.2.2, §11.2.1, CERT-9)" do
+      it "refuses 8 unused bits, non-zero unused bits, empty with unused bits, and 0 content bytes (CERT-9)" do
+        # One step above: 8 unused bits -> refused.
+        error = expect_raises(Beryl::Encoding::MalformedEncoding) do
+          Beryl::Encoding::DER::Reader.new(Bytes[0x03_u8, 0x02_u8, 0x08_u8, 0x00_u8]).read_bit_string
+        end
+        error.message.should eq("a BIT STRING with more than 7 unused bits (at byte 0)")
+
+        # Non-zero unused bit in final byte -> refused.
+        error = expect_raises(Beryl::Encoding::MalformedEncoding) do
+          Beryl::Encoding::DER::Reader.new(Bytes[0x03_u8, 0x02_u8, 0x07_u8, 0x81_u8]).read_bit_string
+        end
+        error.message.should eq("a BIT STRING whose unused bits are not zero (at byte 0)")
+
+        # Empty BIT STRING with 1 unused bit -> refused.
+        error = expect_raises(Beryl::Encoding::MalformedEncoding) do
+          Beryl::Encoding::DER::Reader.new(Bytes[0x03_u8, 0x01_u8, 0x01_u8]).read_bit_string
+        end
+        error.message.should eq("an empty BIT STRING with unused bits (at byte 0)")
+
+        # No contents at all (0 bytes) -> refused.
+        error = expect_raises(Beryl::Encoding::MalformedEncoding) do
+          Beryl::Encoding::DER::Reader.new(Bytes[0x03_u8, 0x00_u8]).read_bit_string
+        end
+        error.message.should eq("a BIT STRING has no contents (at byte 0)")
+      end
+    end
+  end
+
+  describe "#read_time" do
+    it "reads a DER UTCTime value in UTC" do
+      Beryl::Encoding::DER::Reader.new(encode_der_time_element(0x17_u8, "260615120000Z")).read_time.should eq(Time.utc(2026, 6, 15, 12, 0, 0))
+    end
+
+    context "at the boundary: UTCTime and GeneralizedTime rules (RFC 5280 §4.1.2.5, CERT-10, CERT-11)" do
+      it "enforces the UTCTime two-digit year pivot at 49 / 50 (CERT-10)" do
+        Beryl::Encoding::DER::Reader.new(encode_der_time_element(0x17_u8, "000101000000Z")).read_time.should eq(Time.utc(2000, 1, 1, 0, 0, 0))
+        Beryl::Encoding::DER::Reader.new(encode_der_time_element(0x17_u8, "491231235959Z")).read_time.should eq(Time.utc(2049, 12, 31, 23, 59, 59))
+        Beryl::Encoding::DER::Reader.new(encode_der_time_element(0x17_u8, "500101000000Z")).read_time.should eq(Time.utc(1950, 1, 1, 0, 0, 0))
+        Beryl::Encoding::DER::Reader.new(encode_der_time_element(0x17_u8, "991231235959Z")).read_time.should eq(Time.utc(1999, 12, 31, 23, 59, 59))
+      end
+
+      it "accepts valid UTCTime and GeneralizedTime field boundaries (CERT-11)" do
+        # Valid field edges: year 0001/9999, month 01/12, day 01/28/29(leap)/31, hour 00/23, minute 00/59, second 00/59.
+        Beryl::Encoding::DER::Reader.new(encode_der_time_element(0x17_u8, "260101000000Z")).read_time.should eq(Time.utc(2026, 1, 1, 0, 0, 0))
+        Beryl::Encoding::DER::Reader.new(encode_der_time_element(0x17_u8, "261231235959Z")).read_time.should eq(Time.utc(2026, 12, 31, 23, 59, 59))
+        Beryl::Encoding::DER::Reader.new(encode_der_time_element(0x17_u8, "240229235959Z")).read_time.should eq(Time.utc(2024, 2, 29, 23, 59, 59))
+        Beryl::Encoding::DER::Reader.new(encode_der_time_element(0x18_u8, "00010101000000Z")).read_time.should eq(Time.utc(1, 1, 1, 0, 0, 0))
+        Beryl::Encoding::DER::Reader.new(encode_der_time_element(0x18_u8, "99991231235959Z")).read_time.should eq(Time.utc(9999, 12, 31, 23, 59, 59))
+        Beryl::Encoding::DER::Reader.new(encode_der_time_element(0x18_u8, "20240229235959Z")).read_time.should eq(Time.utc(2024, 2, 29, 23, 59, 59))
+      end
+    end
+
+    context "just past the boundary: UTCTime and GeneralizedTime rules (RFC 5280 §4.1.2.5, CERT-11)" do
+      it "refuses out-of-range fields, wrong lengths, missing Z, and non-digits (CERT-11)" do
+        # Out-of-range fields: month 00/13, day 00/32/non-leap Feb 29, hour 24, minute 60, second 60, year 0000.
+        {"260001000000Z", "261301000000Z", "260100000000Z", "260132000000Z", "250229000000Z", "260101240000Z", "260101006000Z", "260101000060Z"}.each do |bad_utc|
+          error = expect_raises(Beryl::Encoding::MalformedEncoding) do
+            Beryl::Encoding::DER::Reader.new(encode_der_time_element(0x17_u8, bad_utc)).read_time
+          end
+          error.message.should eq("a time field is out of range (at byte 0)")
+        end
+
+        {"00000101000000Z", "20250229000000Z"}.each do |bad_gen|
+          error = expect_raises(Beryl::Encoding::MalformedEncoding) do
+            Beryl::Encoding::DER::Reader.new(encode_der_time_element(0x18_u8, bad_gen)).read_time
+          end
+          error.message.should eq("a time field is out of range (at byte 0)")
+        end
+
+        # Wrong lengths (12 / 14 chars for UTCTime; 14 / 16 chars & fractional seconds for GeneralizedTime) and missing Z.
+        {"26010100000Z", "2601010000000Z", "260101000000X"}.each do |bad_utc_shape|
+          error = expect_raises(Beryl::Encoding::MalformedEncoding) do
+            Beryl::Encoding::DER::Reader.new(encode_der_time_element(0x17_u8, bad_utc_shape)).read_time
+          end
+          error.message.should eq("a UTCTime is YYMMDDHHMMSSZ (at byte 0)")
+        end
+
+        {"2026010100000Z", "202601010000000Z", "20260101000000.0Z", "20260101000000X"}.each do |bad_gen_shape|
+          error = expect_raises(Beryl::Encoding::MalformedEncoding) do
+            Beryl::Encoding::DER::Reader.new(encode_der_time_element(0x18_u8, bad_gen_shape)).read_time
+          end
+          error.message.should eq("a GeneralizedTime is YYYYMMDDHHMMSSZ (at byte 0)")
+        end
+
+        # Non-digit character in a digit position.
+        error = expect_raises(Beryl::Encoding::MalformedEncoding) do
+          Beryl::Encoding::DER::Reader.new(encode_der_time_element(0x17_u8, "260a01000000Z")).read_time
+        end
+        error.message.should eq("a time has a character that is not a digit (at byte 0)")
+
+        error = expect_raises(Beryl::Encoding::MalformedEncoding) do
+          Beryl::Encoding::DER::Reader.new(encode_der_time_element(0x18_u8, "20260a01000000Z")).read_time
+        end
+        error.message.should eq("a time has a character that is not a digit (at byte 0)")
+      end
+    end
+  end
+end
+
+describe Beryl::Encoding::PEM do
+  describe ".decode_blocks" do
+    it "decodes a canonical PEM block" do
+      blocks = Beryl::Encoding::PEM.decode_blocks("-----BEGIN CERTIFICATE-----\nAQID\n-----END CERTIFICATE-----\n")
+      blocks.size.should eq(1)
+      blocks.first.label.should eq("CERTIFICATE")
+      blocks.first.bytes.should eq(Bytes[1_u8, 2_u8, 3_u8])
+    end
+
+    context "at the boundary: PEM text size, labels, and base64 padding (RFC 7468 §2-3, RFC 4648 §3.5, CERT-12, CERT-13, CERT-14)" do
+      it "accepts empty text and text of exactly 4,194,304 bytes (CERT-12)" do
+        Beryl::Encoding::PEM::LARGEST_TEXT_BYTESIZE.should eq(4 * 1024 * 1024)
+
+        # Smallest valid: empty text returns no blocks.
+        Beryl::Encoding::PEM.decode_blocks("").should be_empty
+
+        # Largest valid: exactly 4,194,304 bytes (a valid block preceded by a padding line).
+        block = Beryl::Encoding::PEM.encode(Bytes[1_u8, 2_u8, 3_u8], label: "CERTIFICATE")
+        exact_limit = (" " * (Beryl::Encoding::PEM::LARGEST_TEXT_BYTESIZE - block.bytesize - 1)) + "\n" + block
+        exact_limit.bytesize.should eq(Beryl::Encoding::PEM::LARGEST_TEXT_BYTESIZE)
+        decoded = Beryl::Encoding::PEM.decode_blocks(exact_limit)
+        decoded.size.should eq(1)
+        decoded.first.bytes.should eq(Bytes[1_u8, 2_u8, 3_u8])
+      end
+
+      it "accepts allowed label characters and an empty label (CERT-13)" do
+        # Valid labels using letters, digits, space, hyphen and '#'.
+        {"X509 CRL", "RSA PRIVATE KEY", "PKCS#8-KEY 1", ""}.each do |label|
+          pem = "-----BEGIN #{label}-----\nAQID\n-----END #{label}-----\n"
+          blocks = Beryl::Encoding::PEM.decode_blocks(pem)
+          blocks.size.should eq(1)
+          blocks.first.label.should eq(label)
+          blocks.first.bytes.should eq(Bytes[1_u8, 2_u8, 3_u8])
+        end
+      end
+
+      it "accepts empty bodies and 0, 1, or 2 canonical base64 padding characters (CERT-14)" do
+        Beryl::Encoding::PEM.decode_blocks("-----BEGIN T-----\n-----END T-----\n").first.bytes.should be_empty
+        Beryl::Encoding::PEM.decode_blocks("-----BEGIN T-----\nAQID\n-----END T-----\n").first.bytes.should eq(Bytes[1_u8, 2_u8, 3_u8])
+        Beryl::Encoding::PEM.decode_blocks("-----BEGIN T-----\nAQI=\n-----END T-----\n").first.bytes.should eq(Bytes[1_u8, 2_u8])
+        Beryl::Encoding::PEM.decode_blocks("-----BEGIN T-----\nAQ==\n-----END T-----\n").first.bytes.should eq(Bytes[1_u8])
+      end
+    end
+
+    context "just past the boundary: PEM text size, labels, and base64 padding (RFC 7468 §2-3, RFC 4648 §3.5, CERT-12, CERT-13, CERT-14)" do
+      it "refuses text of 4,194,305 bytes with LimitExceeded (CERT-12)" do
+        block = Beryl::Encoding::PEM.encode(Bytes[1_u8, 2_u8, 3_u8], label: "CERTIFICATE")
+        over_limit = (" " * (Beryl::Encoding::PEM::LARGEST_TEXT_BYTESIZE - block.bytesize)) + "\n" + block
+        over_limit.bytesize.should eq(Beryl::Encoding::PEM::LARGEST_TEXT_BYTESIZE + 1)
+        error = expect_raises(Beryl::Encoding::LimitExceeded) do
+          Beryl::Encoding::PEM.decode_blocks(over_limit)
+        end
+        error.message.should eq("the PEM text has 4194305 bytes; the limit is 4194304")
+      end
+
+      it "refuses disallowed label characters and malformed encapsulation boundaries (CERT-13)" do
+        # Disallowed characters ('_', '.', '@') -> MalformedEncoding.
+        {"BAD_LABEL", "BAD.LABEL", "BAD@LABEL"}.each do |bad_label|
+          pem = "-----BEGIN #{bad_label}-----\nAQID\n-----END #{bad_label}-----\n"
+          error = expect_raises(Beryl::Encoding::MalformedEncoding) do
+            Beryl::Encoding::PEM.decode_blocks(pem)
+          end
+          error.message.should eq("a label with characters RFC 7468 does not allow (line 1) (at byte 0)")
+        end
+
+        # Boundary line not ending in five hyphens or shorter than prefix + 5 hyphens -> MalformedEncoding.
+        {"-----BEGIN CERTIFICATE----", "-----BEGIN ----"}.each do |bad_boundary|
+          error = expect_raises(Beryl::Encoding::MalformedEncoding) do
+            Beryl::Encoding::PEM.decode_blocks("#{bad_boundary}\nAQID\n-----END CERTIFICATE-----\n")
+          end
+          error.message.should eq("a malformed encapsulation boundary (line 1) (at byte 0)")
+        end
+      end
+
+      it "refuses unpadded groups, extra or misplaced '=', and non-canonical padding bits (CERT-14)" do
+        # Not padded to whole 4-char groups (3 chars), 3 '=' padding chars, or misplaced '=' -> refused.
+        {"AQ=", "A===", "A=AA"}.each do |bad_padding|
+          error = expect_raises(Beryl::Encoding::MalformedEncoding) do
+            Beryl::Encoding::PEM.decode_blocks("-----BEGIN T-----\n#{bad_padding}\n-----END T-----\n")
+          end
+          error.message.should eq("a block's base64 is not padded to whole groups (before line 3) (at byte 0)")
+        end
+
+        # Non-canonical base64 (non-zero padding bits: AR== decodes to 0x01 whose canonical encoding is AQ==;
+        # AQJ= decodes to 0x01 0x02 whose canonical encoding is AQI=).
+        {"AR==", "AQJ="}.each do |non_canonical|
+          error = expect_raises(Beryl::Encoding::MalformedEncoding) do
+            Beryl::Encoding::PEM.decode_blocks("-----BEGIN T-----\n#{non_canonical}\n-----END T-----\n")
+          end
+          error.message.should eq("a block's base64 is not in its canonical form (before line 3) (at byte 0)")
+        end
+      end
+    end
+  end
+end
