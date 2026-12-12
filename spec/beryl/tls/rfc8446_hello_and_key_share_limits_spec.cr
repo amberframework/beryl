@@ -298,7 +298,7 @@ private def run_against_client(client_context : TLS::Context::Client = TlsHarnes
 end
 
 describe "Beryl::TLS RFC 8446 ClientHello, ServerHello, HelloRetryRequest, and KeyShare limits" do
-  describe "handshake message length limit (RFC 8446 §4, #94)" do
+  context "handshake message length limit (RFC 8446 §4, #94)" do
     it "accepts declared lengths 0 and 65,536, and refuses 65,537 on first or second message (illegal_parameter)" do
       empty_message = Bytes[TLS::HandshakeType::EndOfEarlyData.value, 0, 0, 0]
       layer = TLS::RecordLayer.new(IO::Memory.new(plaintext_handshake_record(empty_message)))
@@ -329,7 +329,7 @@ describe "Beryl::TLS RFC 8446 ClientHello, ServerHello, HelloRetryRequest, and K
     end
   end
 
-  describe "extension block uniqueness and length limits (RFC 8446 §4.2, #95)" do
+  context "extension block uniqueness and length limits (RFC 8446 §4.2, #95)" do
     it "reads empty, distinct, and 65,531-byte extensions, and refuses truncated or duplicate entries" do
       Messages.read_extensions(Messages::MessageReader.new(Bytes[0, 0])).should be_empty
 
@@ -376,7 +376,7 @@ describe "Beryl::TLS RFC 8446 ClientHello, ServerHello, HelloRetryRequest, and K
     end
   end
 
-  describe "ClientHello and ServerHello legacy_session_id limits (RFC 8446 §4.1.2, §4.1.3, #96)" do
+  context "ClientHello and ServerHello legacy_session_id limits (RFC 8446 §4.1.2, §4.1.3, #96)" do
     it "accepts 0 and 32 bytes and refuses 33 bytes (decode_error) in both ClientHello and ServerHello" do
       [0, 32].each do |length|
         session_id = Bytes.new(length, 0x33_u8)
@@ -394,7 +394,7 @@ describe "Beryl::TLS RFC 8446 ClientHello, ServerHello, HelloRetryRequest, and K
     end
   end
 
-  describe "ClientHello cipher_suites length limits (RFC 8446 §4.1.2, #97)" do
+  context "ClientHello cipher_suites length limits (RFC 8446 §4.1.2, #97)" do
     it "accepts 2 and 65,534 bytes and refuses 0, 1, 3, and 65,535 bytes (decode_error)" do
       one_suite = Messages::ClientHello.decode(encode_raw_client_hello(cipher_suites_payload: Bytes[0x13, 0x01]))
       one_suite.list_of_cipher_suites.should eq([0x1301_u16])
@@ -418,7 +418,7 @@ describe "Beryl::TLS RFC 8446 ClientHello, ServerHello, HelloRetryRequest, and K
     end
   end
 
-  describe "ClientHello legacy_compression_methods limits (RFC 8446 §4.1.2, #98)" do
+  context "ClientHello legacy_compression_methods limits (RFC 8446 §4.1.2, #98)" do
     it "accepts [0], refuses an empty list (decode_error), and refuses [0, 1] and [1] (illegal_parameter)" do
       expect_tls_error(TLS::AlertDescription::DecodeError, /\Aa vector of 0 bytes, below its minimum of 1\z/) do
         Messages::ClientHello.decode(encode_raw_client_hello(compression_payload: Bytes.empty))
@@ -453,7 +453,7 @@ describe "Beryl::TLS RFC 8446 ClientHello, ServerHello, HelloRetryRequest, and K
     end
   end
 
-  describe "ClientHello legacy_version limits (RFC 8446 §4.1.2, Appendix D.5, #99)" do
+  context "ClientHello legacy_version limits (RFC 8446 §4.1.2, Appendix D.5, #99)" do
     it "accepts 0x0301, 0x0303, 0x0304, and 0xFFFF and refuses 0x0300 (protocol_version)" do
       [0x0301_u16, 0x0303_u16, 0x0304_u16, 0xFFFF_u16].each do |version|
         server, _, client_error = run_against_server { |client| client.legacy_version = version }
@@ -484,7 +484,7 @@ describe "Beryl::TLS RFC 8446 ClientHello, ServerHello, HelloRetryRequest, and K
     end
   end
 
-  describe "ClientHello supported_versions limits (RFC 8446 §4.2.1, #100)" do
+  context "ClientHello supported_versions limits (RFC 8446 §4.2.1, #100)" do
     it "decodes 2 and 254 bytes, refuses 0, 1, and 255 bytes (decode_error), and negotiates TLS 1.3 only" do
       ExtensionCodec.decode_client_supported_versions(Bytes[2, 0x03, 0x04]).should eq([0x0304_u16])
 
@@ -539,7 +539,7 @@ describe "Beryl::TLS RFC 8446 ClientHello, ServerHello, HelloRetryRequest, and K
     end
   end
 
-  describe "Client ServerHello version, session id, compression, sentinel, and extension checks (#101-#104)" do
+  context "Client ServerHello version, session id, compression, sentinel, and extension checks (#101-#104)" do
     it "enforces selected_version 0x0304 and legacy_version 0x0303 (RFC 8446 §4.1.3, #101)" do
       client, _, server_error = run_against_client { }
       begin
@@ -807,7 +807,7 @@ describe "Beryl::TLS RFC 8446 ClientHello, ServerHello, HelloRetryRequest, and K
     end
   end
 
-  describe "Client HelloRetryRequest count and change checks (RFC 8446 §4.1.4, #105)" do
+  context "Client HelloRetryRequest count and change checks (RFC 8446 §4.1.4, #105)" do
     it "answers one cookie-only HelloRetryRequest, refuses one that changes nothing (illegal_parameter), and refuses a second (unexpected_message)" do
       cookie = Bytes[0xCA, 0xFE]
       client, server, server_error = run_against_client do |scripted_server|
@@ -884,7 +884,7 @@ describe "Beryl::TLS RFC 8446 ClientHello, ServerHello, HelloRetryRequest, and K
     end
   end
 
-  describe "Server second ClientHello checks after HelloRetryRequest (RFC 8446 §4.1.2, #106)" do
+  context "Server second ClientHello checks after HelloRetryRequest (RFC 8446 §4.1.2, #106)" do
     it "accepts 1 share for the selected group and refuses 0 shares, 2 shares, early_data, unsolicited cookie, and changed random (illegal_parameter)" do
       hrr_server_context = -> : TLS::Context::Server do
         ctx = TlsHarness.server_context
@@ -922,7 +922,7 @@ describe "Beryl::TLS RFC 8446 ClientHello, ServerHello, HelloRetryRequest, and K
             second.list_of_extensions.map! do |ext|
               if ext.type? == TLS::ExtensionType::KeyShare
                 existing = ExtensionCodec.decode_client_key_shares(ext.contents)
-                Messages::Extension.new(ext.type_value, ExtensionCodec.encode_client_key_shares(existing + [extra]))
+                Messages::Extension.new(ext.type_value, ExtensionCodec.encode_client_key_shares([extra] + existing))
               else
                 ext
               end
@@ -976,9 +976,30 @@ describe "Beryl::TLS RFC 8446 ClientHello, ServerHello, HelloRetryRequest, and K
     end
   end
 
-  describe "ClientHello key_share entry and group rules (RFC 8446 §4.2.8, #107)" do
-    it "handles 0-byte client_shares via HelloRetryRequest, refuses 0-byte key_exchange (decode_error), and refuses duplicate or unlisted groups (illegal_parameter)" do
+  context "ClientHello key_share entry and group rules (RFC 8446 §4.2.8, #107)" do
+    it "handles 0-byte client_shares via HelloRetryRequest, enforces the 65,535-byte client_shares codec bound, refuses 0-byte key_exchange (decode_error), and refuses duplicate or unlisted groups (illegal_parameter)" do
       ExtensionCodec.decode_client_key_shares(Bytes[0, 0]).should be_empty
+
+      # Largest valid standalone client_shares vector: 4-byte entry header + 65,531-byte key_exchange = 65,535 bytes.
+      # (Inside an enclosing TLS extension_data<0..2^16-1>, the 2-byte client_shares length prefix leaves 65,533 bytes,
+      # or 65,529 bytes for a single key_exchange.)
+      largest_exchange = Bytes.new(65_531) { |index| (index & 0xFF).to_u8 }
+      largest_encoded = ExtensionCodec.encode_client_key_shares([
+        ExtensionCodec::KeyShareEntry.new(TLS::NamedGroup::X25519.value, largest_exchange),
+      ])
+      largest_encoded.size.should eq(2 + 65_535)
+      decoded_largest = ExtensionCodec.decode_client_key_shares(largest_encoded)
+      decoded_largest.size.should eq(1)
+      decoded_largest[0].group_value.should eq(TLS::NamedGroup::X25519.value)
+      decoded_largest[0].key_exchange.should eq(largest_exchange)
+
+      # One byte above largest: 65,532-byte key_exchange -> 65,536-byte client_shares vector -> ArgumentError.
+      overflow_error = expect_raises(ArgumentError) do
+        ExtensionCodec.encode_client_key_shares([
+          ExtensionCodec::KeyShareEntry.new(TLS::NamedGroup::X25519.value, Bytes.new(65_532, 0xAA_u8)),
+        ])
+      end
+      overflow_error.message.should eq("a vector of 65536 bytes in a two-byte length")
 
       # 0-byte key_exchange inside an entry -> decode_error.
       empty_exchange = Bytes[0, 4, 0x00, 0x1D, 0, 0]
@@ -1032,7 +1053,7 @@ describe "Beryl::TLS RFC 8446 ClientHello, ServerHello, HelloRetryRequest, and K
     end
   end
 
-  describe "X25519 key share limits (RFC 8446 §4.2.8.2, RFC 7748 §6.1, #108)" do
+  context "X25519 key share limits (RFC 8446 §4.2.8.2, RFC 7748 §6.1, #108)" do
     it "accepts a 32-byte share and refuses 31-byte, 33-byte, and small-order shares (illegal_parameter)" do
       randomness = TLS::HandshakeRandomness.new
       first = TLS::X25519Exchange.new(randomness.generate_x25519_key)
