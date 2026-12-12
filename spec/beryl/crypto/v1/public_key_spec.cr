@@ -205,6 +205,337 @@ describe Beryl::Crypto::V1::P384 do
   end
 end
 
+private def ecdsa_bigint_to_bytes(value : BigInt, bytesize : Int32) : Bytes
+  bytes = Bytes.new(bytesize)
+  remaining = value
+  (bytesize - 1).downto(0) do |index|
+    bytes[index] = (remaining & 0xff).to_u8
+    remaining >>= 8
+  end
+  bytes
+end
+
+private def ecdsa_bytes_to_bigint(bytes : Bytes) : BigInt
+  value = BigInt.new(0)
+  bytes.each { |byte| value = (value << 8) | byte }
+  value
+end
+
+private def encode_strict_der_integer(bytes : Bytes) : Bytes
+  start = 0
+  while start < bytes.size - 1 && bytes[start] == 0_u8
+    start += 1
+  end
+  trimmed = bytes[start..]
+  needs_zero = (trimmed[0] & 0x80_u8) != 0_u8
+  length = trimmed.size + (needs_zero ? 1 : 0)
+  result = Bytes.new(2 + length)
+  result[0] = 0x02_u8
+  result[1] = length.to_u8
+  offset = 2
+  if needs_zero
+    result[offset] = 0x00_u8
+    offset += 1
+  end
+  trimmed.copy_to(result[offset, trimmed.size])
+  result
+end
+
+private def encode_strict_der_ecdsa(encoded_r : Bytes, encoded_s : Bytes) : Bytes
+  r_der = encode_strict_der_integer(encoded_r)
+  s_der = encode_strict_der_integer(encoded_s)
+  body_size = r_der.size + s_der.size
+  result = Bytes.new(2 + body_size)
+  result[0] = 0x30_u8
+  result[1] = body_size.to_u8
+  r_der.copy_to(result[2, r_der.size])
+  s_der.copy_to(result[2 + r_der.size, s_der.size])
+  result
+end
+
+describe "FIPS 186-5 ECDSA private scalar and signature component limits (#203)" do
+  {% for curve in [{P256, "P-256", 32}, {P384, "P-384", 48}] %}
+    describe {{ curve[1] }} do
+      it "accepts private scalar d = 1 and d = n - 1 and refuses 0, n, and n + 1 (FIPS 186-5 §6.2.1, #166)" do
+        bytesize = {{ curve[2] }}
+        order = ecdsa_bytes_to_bigint({{ curve[0] }}::Arithmetic::GROUP_ORDER)
+
+        # Smallest valid: d = 1 produces the generator G.
+        one = ecdsa_bigint_to_bytes(BigInt.new(1), bytesize)
+        {{ curve[0] }}::PrivateKey.new(one).public_key.to_uncompressed.should eq(
+          {{ curve[0] }}::Arithmetic.encode_uncompressed({{ curve[0] }}::Arithmetic.generator))
+
+        # Largest valid: d = n - 1 produces -G.
+        order_minus_one = ecdsa_bigint_to_bytes(order - 1, bytesize)
+        {{ curve[0] }}::PrivateKey.new(order_minus_one).public_key.to_uncompressed.should eq(
+          {{ curve[0] }}::Arithmetic.encode_uncompressed({{ curve[0] }}::Arithmetic.generator.negate))
+
+        # One step below (0) and above (n, n + 1) raise InvalidPrivateKey with exact message.
+        [
+          Bytes.new(bytesize),
+          ecdsa_bigint_to_bytes(order, bytesize),
+          ecdsa_bigint_to_bytes(order + 1, bytesize),
+        ].each do |bad_scalar|
+          expect_raises(Beryl::Crypto::InvalidPrivateKey, /\Aa {{ curve[1].id }} private key must be between 1 and the group order minus 1\z/) do
+            {{ curve[0] }}::PrivateKey.new(bad_scalar)
+          end
+        end
+      end
+
+      it "verifies signatures at accepted edges (s = 1, s = n - 1, and twin n - s) and refuses r or s in {0, n, n + 1} in both FixedWidth and DER (FIPS 186-5 §6.4.2, #169)" do
+        bytesize = {{ curve[2] }}
+        order = ecdsa_bytes_to_bigint({{ curve[0] }}::Arithmetic::GROUP_ORDER)
+
+        # Real signature and its malleable twin (r, n - s) both verify.
+        signing_key = {{ curve[0] }}::PrivateKey.generate
+        message = "FIPS 186-5 ECDSA boundary message"
+        fixed_sig = signing_key.sign(message, format: SignatureFormat::FixedWidth)
+        valid_r = fixed_sig[0, bytesize]
+        valid_s = fixed_sig[bytesize, bytesize]
+        twin_s = ecdsa_bigint_to_bytes(order - ecdsa_bytes_to_bigint(valid_s), bytesize)
+
+        signing_key.public_key.verify(message, valid_r + valid_s, format: SignatureFormat::FixedWidth).should be_true
+        signing_key.public_key.verify(message, valid_r + twin_s, format: SignatureFormat::FixedWidth).should be_true
+        signing_key.public_key.verify(message, encode_strict_der_ecdsa(valid_r, valid_s), format: SignatureFormat::DER).should be_true
+        signing_key.public_key.verify(message, encode_strict_der_ecdsa(valid_r, twin_s), format: SignatureFormat::DER).should be_true
+
+        # Construct a valid signature whose s is at the exact accepted edges s = 1 and s = n - 1:
+        # s = k^-1 (z + r * d) mod n == 1  <=>  z = (k - r * d) mod n.
+        scalar_d = BigInt.new(7)
+        nonce_k = BigInt.new(11)
+        edge_key = {{ curve[0] }}::PrivateKey.new(ecdsa_bigint_to_bytes(scalar_d, bytesize))
+        nonce_bytes = ecdsa_bigint_to_bytes(nonce_k, bytesize)
+        r_value = ecdsa_bytes_to_bigint({{ curve[0] }}::Arithmetic.limbs_to_big_endian(
+          {{ curve[0] }}::Arithmetic.x_coordinate_modulo_order({{ curve[0] }}::Arithmetic.multiply_generator(nonce_bytes))))
+        digest_z = (nonce_k - r_value * scalar_d) % order
+        digest_z += order if digest_z < 0
+        digest_bytes = ecdsa_bigint_to_bytes(digest_z, bytesize)
+
+        sig_s_one = edge_key.sign_with_nonce(digest_bytes, nonce_bytes, format: SignatureFormat::FixedWidth)
+        edge_r = sig_s_one[0, bytesize]
+        edge_s_one = sig_s_one[bytesize, bytesize]
+        edge_s_one.should eq(ecdsa_bigint_to_bytes(BigInt.new(1), bytesize))
+        edge_s_max = ecdsa_bigint_to_bytes(order - 1, bytesize)
+
+        edge_key.public_key.verify_digest(digest_bytes, edge_r + edge_s_one, format: SignatureFormat::FixedWidth).should be_true
+        edge_key.public_key.verify_digest(digest_bytes, edge_r + edge_s_max, format: SignatureFormat::FixedWidth).should be_true
+        edge_key.public_key.verify_digest(digest_bytes, encode_strict_der_ecdsa(edge_r, edge_s_one), format: SignatureFormat::DER).should be_true
+        edge_key.public_key.verify_digest(digest_bytes, encode_strict_der_ecdsa(edge_r, edge_s_max), format: SignatureFormat::DER).should be_true
+
+        # One step below (0) and above (n, n + 1) for r alone and s alone return false in both formats.
+        zero_comp = Bytes.new(bytesize)
+        order_comp = ecdsa_bigint_to_bytes(order, bytesize)
+        order_plus_one_comp = ecdsa_bigint_to_bytes(order + 1, bytesize)
+
+        [
+          {zero_comp, valid_s},
+          {valid_r, zero_comp},
+          {order_comp, valid_s},
+          {valid_r, order_comp},
+          {order_plus_one_comp, valid_s},
+          {valid_r, order_plus_one_comp},
+        ].each do |bad_r, bad_s|
+          signing_key.public_key.verify(message, bad_r + bad_s, format: SignatureFormat::FixedWidth).should be_false
+          signing_key.public_key.verify(message, encode_strict_der_ecdsa(bad_r, bad_s), format: SignatureFormat::DER).should be_false
+        end
+      end
+    end
+  {% end %}
+
+  it "verifies a P-384 signature with r = n - 1 and s in {1, n - 1} in both FixedWidth and DER (FIPS 186-5 §6.4.2, #169)" do
+    order = ecdsa_bytes_to_bigint(P384::Arithmetic::GROUP_ORDER)
+    r_max = ecdsa_bigint_to_bytes(order - 1, 48)
+    compressed = Bytes.new(49)
+    compressed[0] = 0x02_u8
+    r_max.copy_to(compressed[1, 48])
+    public_key = P384::PublicKey.new(compressed)
+    zero_digest = Bytes.new(48)
+    s_one = ecdsa_bigint_to_bytes(BigInt.new(1), 48)
+    s_max = ecdsa_bigint_to_bytes(order - 1, 48)
+
+    # With z = 0, u1 = 0 and u2 = r * s^-1 = +-1 mod n, so u1*G + u2*Q = +-Q has x = n - 1 = r.
+    public_key.verify_digest(zero_digest, r_max + s_one, format: SignatureFormat::FixedWidth).should be_true
+    public_key.verify_digest(zero_digest, r_max + s_max, format: SignatureFormat::FixedWidth).should be_true
+    public_key.verify_digest(zero_digest, encode_strict_der_ecdsa(r_max, s_one), format: SignatureFormat::DER).should be_true
+    public_key.verify_digest(zero_digest, encode_strict_der_ecdsa(r_max, s_max), format: SignatureFormat::DER).should be_true
+  end
+end
+
+describe "SEC 1 elliptic curve key and point limits (#201)" do
+  {% for curve in [{P256, "P-256", 32, 65, 33}, {P384, "P-384", 48, 97, 49}] %}
+    describe {{ curve[1] }} do
+      it "accepts a {{ curve[2] }}-byte private key and refuses 0, {{ curve[2] - 1 }}, and {{ curve[2] + 1 }} bytes (SEC 1 §2.3.7, #165)" do
+        valid_scalar = Bytes.new({{ curve[2] }})
+        valid_scalar[{{ curve[2] - 1 }}] = 1_u8
+        {{ curve[0] }}::PrivateKey.new(valid_scalar).to_slice.should eq(valid_scalar)
+
+        expect_raises(Beryl::Crypto::KeySizeMismatch, /\Aa {{ curve[1].id }} private key is {{ curve[2] }} bytes, not 0\z/) do
+          {{ curve[0] }}::PrivateKey.new(Bytes.empty)
+        end
+        expect_raises(Beryl::Crypto::KeySizeMismatch, /\Aa {{ curve[1].id }} private key is {{ curve[2] }} bytes, not {{ curve[2] - 1 }}\z/) do
+          {{ curve[0] }}::PrivateKey.new(Bytes.new({{ curve[2] - 1 }}, 1_u8))
+        end
+        expect_raises(Beryl::Crypto::KeySizeMismatch, /\Aa {{ curve[1].id }} private key is {{ curve[2] }} bytes, not {{ curve[2] + 1 }}\z/) do
+          {{ curve[0] }}::PrivateKey.new(Bytes.new({{ curve[2] + 1 }}, 1_u8))
+        end
+      end
+
+      it "accepts {{ curve[3] }}-byte uncompressed and {{ curve[4] }}-byte compressed points and refuses one step outside (SEC 1 §2.3.4, #167)" do
+        generator = {{ curve[0] }}::Arithmetic.generator
+        uncompressed = {{ curve[0] }}::Arithmetic.encode_uncompressed(generator)
+        compressed = {{ curve[0] }}::Arithmetic.encode_compressed(generator)
+        negated_compressed = {{ curve[0] }}::Arithmetic.encode_compressed(generator.negate)
+
+        uncompressed.size.should eq({{ curve[3] }})
+        compressed.size.should eq({{ curve[4] }})
+        negated_compressed.size.should eq({{ curve[4] }})
+        (compressed[0] ^ negated_compressed[0]).should eq(1_u8)
+
+        decoded_uncompressed = {{ curve[0] }}::PublicKey.new(uncompressed)
+        {{ curve[0] }}::PublicKey.new(compressed).should eq(decoded_uncompressed)
+        {{ curve[0] }}::PublicKey.new(negated_compressed).to_compressed.should eq(negated_compressed)
+
+        # Uncompressed one step below and above: trimmed by 1 and appended by 1.
+        trimmed_uncompressed = uncompressed[0, {{ curve[3] - 1 }}]
+        appended_uncompressed = uncompressed + Bytes[0x00_u8]
+        # Compressed one step below and above: trimmed by 1 and appended by 1.
+        trimmed_compressed = compressed[0, {{ curve[4] - 1 }}]
+        appended_compressed = compressed + Bytes[0x00_u8]
+        # Hybrid prefix 0x06/0x07 at uncompressed length, empty, and 1-byte point at infinity.
+        hybrid_even = uncompressed.dup
+        hybrid_even[0] = 0x06_u8
+        hybrid_odd = uncompressed.dup
+        hybrid_odd[0] = 0x07_u8
+
+        [
+          Bytes.empty,
+          Bytes[0x00_u8],
+          trimmed_uncompressed,
+          appended_uncompressed,
+          trimmed_compressed,
+          appended_compressed,
+          hybrid_even,
+          hybrid_odd,
+        ].each do |bad_encoding|
+          expect_raises(Beryl::Crypto::InvalidPublicKey, /\Athe bytes do not encode a {{ curve[1].id }} public key\z/) do
+            {{ curve[0] }}::PublicKey.new(bad_encoding)
+          end
+        end
+      end
+
+      it "accepts valid coordinates including x = 0 and refuses x = p, y = p, compressed x = p, off-curve, and (0, 0) (SEC 1 §2.3.4, #168)" do
+        bytesize = {{ curve[2] }}
+        field_prime = {{ curve[0] }}::Arithmetic::FIELD_PRIME
+        generator_uncompressed = {{ curve[0] }}::Arithmetic.encode_uncompressed({{ curve[0] }}::Arithmetic.generator)
+        {{ curve[0] }}::PublicKey.new(generator_uncompressed).to_uncompressed.should eq(generator_uncompressed)
+
+        # Smallest valid x coordinate: x = 0 is on both P-256 and P-384 (b is a quadratic residue mod p).
+        x_zero_even = Bytes.new(1 + bytesize)
+        x_zero_even[0] = 0x02_u8
+        x_zero_key = {{ curve[0] }}::PublicKey.new(x_zero_even)
+        x_zero_key.to_uncompressed[1, bytesize].should eq(Bytes.new(bytesize))
+        {{ curve[0] }}::PublicKey.new(x_zero_key.to_uncompressed).should eq(x_zero_key)
+
+        x_zero_odd = Bytes.new(1 + bytesize)
+        x_zero_odd[0] = 0x03_u8
+        {{ curve[0] }}::PublicKey.new(x_zero_odd).to_uncompressed[1, bytesize].should eq(Bytes.new(bytesize))
+
+        # Uncompressed with x = p (and valid y = Gy).
+        x_eq_p = generator_uncompressed.dup
+        field_prime.copy_to(x_eq_p[1, bytesize])
+
+        # Uncompressed with y = p (and valid x = Gx).
+        y_eq_p = generator_uncompressed.dup
+        field_prime.copy_to(y_eq_p[1 + bytesize, bytesize])
+
+        # Compressed with x = p (both parity prefixes 0x02 and 0x03).
+        compressed_even_p = Bytes.new(1 + bytesize)
+        compressed_even_p[0] = 0x02_u8
+        field_prime.copy_to(compressed_even_p[1, bytesize])
+
+        compressed_odd_p = Bytes.new(1 + bytesize)
+        compressed_odd_p[0] = 0x03_u8
+        field_prime.copy_to(compressed_odd_p[1, bytesize])
+
+        # Off-curve (y altered by 1) and (0, 0).
+        off_curve = generator_uncompressed.dup
+        off_curve[2 * bytesize] ^= 1_u8
+        origin_point = Bytes.new(1 + 2 * bytesize)
+        origin_point[0] = 0x04_u8
+
+        [x_eq_p, y_eq_p, compressed_even_p, compressed_odd_p, off_curve, origin_point].each do |bad_point|
+          expect_raises(Beryl::Crypto::InvalidPublicKey, /\Athe bytes do not encode a {{ curve[1].id }} public key\z/) do
+            {{ curve[0] }}::PublicKey.new(bad_point)
+          end
+        end
+      end
+    end
+  {% end %}
+
+  it "accepts the largest reachable field coordinates (P-256 x = p - 3, y = p - 1; P-384 x = p - 1, y = p - 1) and smallest y = 1 (SEC 1 §2.3.4, #168)" do
+    # P-256: x = p - 1 and x = p - 2 are quadratic nonresidues mod p, so x = p - 3
+    # is the largest reachable x coordinate; y = p - 1 is the largest y coordinate
+    # (and its negation y = 1 is the smallest reachable y since prime-order curves
+    # have no order-2 points with y = 0).
+    p256_p_minus_3 = P256::Arithmetic::FIELD_PRIME.dup
+    p256_p_minus_3[31] &-= 3_u8
+    p256_y_for_max_x = "19719bebf6aea13f25c96dfd7c71f5225d4c8fc09eb5a0ab9f39e9178e55c121".hexbytes
+    p256_max_x_uncompressed = Bytes.new(65)
+    p256_max_x_uncompressed[0] = 0x04_u8
+    p256_p_minus_3.copy_to(p256_max_x_uncompressed[1, 32])
+    p256_y_for_max_x.copy_to(p256_max_x_uncompressed[33, 32])
+    p256_max_x_key = P256::PublicKey.new(p256_max_x_uncompressed)
+    p256_max_x_key.to_uncompressed.should eq(p256_max_x_uncompressed)
+    P256::PublicKey.new(p256_max_x_key.to_compressed).should eq(p256_max_x_key)
+
+    p256_p_minus_1 = P256::Arithmetic::FIELD_PRIME.dup
+    p256_p_minus_1[31] &-= 1_u8
+    p256_x_for_max_y = "09e78d4ef60d05f750f6636209092bc43cbdd6b47e11a9de20a9feb2a50bb96c".hexbytes
+    p256_max_y_uncompressed = Bytes.new(65)
+    p256_max_y_uncompressed[0] = 0x04_u8
+    p256_x_for_max_y.copy_to(p256_max_y_uncompressed[1, 32])
+    p256_p_minus_1.copy_to(p256_max_y_uncompressed[33, 32])
+    p256_max_y_key = P256::PublicKey.new(p256_max_y_uncompressed)
+    p256_max_y_key.to_uncompressed.should eq(p256_max_y_uncompressed)
+    P256::PublicKey.new(p256_max_y_key.to_compressed).should eq(p256_max_y_key)
+
+    p256_min_y_uncompressed = Bytes.new(65)
+    p256_min_y_uncompressed[0] = 0x04_u8
+    p256_x_for_max_y.copy_to(p256_min_y_uncompressed[1, 32])
+    p256_min_y_uncompressed[64] = 0x01_u8
+    p256_min_y_key = P256::PublicKey.new(p256_min_y_uncompressed)
+    p256_min_y_key.to_uncompressed.should eq(p256_min_y_uncompressed)
+    P256::PublicKey.new(p256_min_y_key.to_compressed).should eq(p256_min_y_key)
+
+    # P-384: x = p - 1 and y = p - 1 are both reachable on the curve (and y = 1).
+    p384_p_minus_1 = P384::Arithmetic::FIELD_PRIME.dup
+    p384_p_minus_1[47] &-= 1_u8
+    p384_max_x_compressed = Bytes.new(49)
+    p384_max_x_compressed[0] = 0x02_u8
+    p384_p_minus_1.copy_to(p384_max_x_compressed[1, 48])
+    p384_max_x_key = P384::PublicKey.new(p384_max_x_compressed)
+    p384_max_x_key.to_uncompressed[1, 48].should eq(p384_p_minus_1)
+    P384::PublicKey.new(p384_max_x_key.to_uncompressed).should eq(p384_max_x_key)
+
+    p384_x_for_max_y = "2261b2bf605c22f2f3aef6338719b2c486388ad5240719a5257315969ef01ba27f0a104c89704773a81fdabee6ab5c78".hexbytes
+    p384_max_y_uncompressed = Bytes.new(97)
+    p384_max_y_uncompressed[0] = 0x04_u8
+    p384_x_for_max_y.copy_to(p384_max_y_uncompressed[1, 48])
+    p384_p_minus_1.copy_to(p384_max_y_uncompressed[49, 48])
+    p384_max_y_key = P384::PublicKey.new(p384_max_y_uncompressed)
+    p384_max_y_key.to_uncompressed.should eq(p384_max_y_uncompressed)
+    P384::PublicKey.new(p384_max_y_key.to_compressed).should eq(p384_max_y_key)
+
+    p384_min_y_uncompressed = Bytes.new(97)
+    p384_min_y_uncompressed[0] = 0x04_u8
+    p384_x_for_max_y.copy_to(p384_min_y_uncompressed[1, 48])
+    p384_min_y_uncompressed[96] = 0x01_u8
+    p384_min_y_key = P384::PublicKey.new(p384_min_y_uncompressed)
+    p384_min_y_key.to_uncompressed.should eq(p384_min_y_uncompressed)
+    P384::PublicKey.new(p384_min_y_key.to_compressed).should eq(p384_min_y_key)
+  end
+end
+
 # The generator multiplication writes its scalar in odd digits, and the
 # variable-point one keeps a stand-in point while its sum is still infinity
 # and reads a real multiple for each digit 0, so scalars with
