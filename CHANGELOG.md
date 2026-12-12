@@ -185,6 +185,10 @@ takes its write lock once instead of three times.
   sealed by 0.2.8 (format 2) and gives its client a full handshake, so
   servers that share a ticket key during a rolling upgrade refuse each
   other's tickets until all of them run 0.2.9. (#74)
+- TLS: `Context#list_of_signature_schemes=` on both `Context::Client` and
+  `Context::Server` validates the list at assignment time, raising
+  `ArgumentError` if it is empty or names any scheme Beryl does not verify
+  for TLS 1.3 `CertificateVerify`. (#74, #76)
 - ML-DSA in certificates (RFC 9881) and in TLS (draft-ietf-tls-mldsa).
   Chain verification accepts ML-DSA-44, -65 and -87 keys and signatures,
   with the key usage rule of RFC 9881 §5; `Certificates.read_private_key`
