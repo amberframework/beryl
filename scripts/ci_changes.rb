@@ -375,10 +375,10 @@ if $PROGRAM_NAME == __FILE__
         base_sha = ENV["BASE_SHA"]
         head_sha = ENV["HEAD_SHA"]
         merge_sha = ENV["MERGE_SHA"]
-        shas_valid = base_sha && head_sha &&
+        shas_valid = base_sha && head_sha && merge_sha &&
                      CiChanges::COMMIT_SHA.match?(base_sha) &&
                      CiChanges::COMMIT_SHA.match?(head_sha) &&
-                     (merge_sha.nil? || CiChanges::COMMIT_SHA.match?(merge_sha))
+                     CiChanges::COMMIT_SHA.match?(merge_sha)
         if shas_valid
           list_of_paths = CiChanges.changed_paths_from_git(
             repository_root, base_sha, head_sha, merge_sha: merge_sha

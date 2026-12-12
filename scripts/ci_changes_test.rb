@@ -404,6 +404,10 @@ class CiChangesUnitAndBoundaryTest < Minitest::Test
       paths = CiChanges.changed_paths_from_git(dir, base_sha, head_sha)
       assert_equal ["src/beryl/tls/socket.cr"], paths
 
+      git(dir, "checkout", "-q", "-b", "gh-merge-tls", base_sha)
+      git(dir, "merge", "-q", "--no-edit", head_sha)
+      merge_sha = git_rev_parse(dir, "HEAD")
+
       # Also test the CLI subprocess end-to-end by copying the script into the fixture repo.
       FileUtils.mkdir_p(File.join(dir, "scripts"))
       FileUtils.cp(SCRIPT, File.join(dir, "scripts/ci_changes.rb"))
@@ -412,6 +416,7 @@ class CiChangesUnitAndBoundaryTest < Minitest::Test
         "HEAD_REF" => "feature/tls-only",
         "BASE_SHA" => base_sha,
         "HEAD_SHA" => head_sha,
+        "MERGE_SHA" => merge_sha,
       }
       stdout, _stderr, status = Open3.capture3(env, RbConfig.ruby, File.join(dir, "scripts/ci_changes.rb"), "github-output")
       assert status.success?
@@ -437,21 +442,29 @@ class CiChangesUnitAndBoundaryTest < Minitest::Test
       git(dir, "config", "user.email", "ci@example.com")
       git(dir, "config", "user.name", "CI Test")
 
-      # Commit only README.md so any non-fallback path diff would select zero groups.
-      File.write(File.join(dir, "README.md"), "docs only\n")
+      # Commit only README.md on base and a second README.md edit on branch so a valid
+      # non-fallback diff would select zero groups; every single fallback case below is
+      # isolated as the sole reason all 8 groups run.
+      File.write(File.join(dir, "README.md"), "docs base\n")
       git(dir, "add", "README.md")
       git(dir, "commit", "-q", "-m", "initial docs commit")
+      base_sha = git_rev_parse(dir, "HEAD")
+
+      File.write(File.join(dir, "README.md"), "docs branch edit\n")
+      git(dir, "add", "README.md")
+      git(dir, "commit", "-q", "-m", "branch docs edit")
       head_sha = git_rev_parse(dir, "HEAD")
+      merge_sha = head_sha
       unavailable_zero_sha = "0" * 40
       unavailable_max_sha = "f" * 40
 
       # Direct unit checks on changed_paths_from_git returning nil for empty diff and unavailable objects.
       assert_nil CiChanges.changed_paths_from_git(dir, head_sha, head_sha)
       assert_nil CiChanges.changed_paths_from_git(dir, unavailable_zero_sha, head_sha)
-      assert_nil CiChanges.changed_paths_from_git(dir, head_sha, unavailable_max_sha)
-      assert_nil CiChanges.changed_paths_from_git(dir, head_sha, head_sha, merge_sha: unavailable_max_sha)
+      assert_nil CiChanges.changed_paths_from_git(dir, base_sha, unavailable_max_sha)
+      assert_nil CiChanges.changed_paths_from_git(dir, base_sha, head_sha, merge_sha: unavailable_max_sha)
       error = assert_raises(CiChanges::InputError) do
-        CiChanges.changed_paths_from_git(dir, head_sha, head_sha, merge_sha: "not-a-sha")
+        CiChanges.changed_paths_from_git(dir, base_sha, head_sha, merge_sha: "not-a-sha")
       end
       assert_includes error.message, "MERGE_SHA must be a 40-character lowercase hex commit SHA"
 
@@ -459,60 +472,92 @@ class CiChangesUnitAndBoundaryTest < Minitest::Test
       fixture_script = File.join(dir, "scripts/ci_changes.rb")
       FileUtils.cp(SCRIPT, fixture_script)
 
+      # Sanity-check that with all three valid SHAs on this docs-only diff, zero compute groups are selected.
+      valid_stdout, _valid_stderr, valid_status = Open3.capture3(
+        {
+          "EVENT_NAME" => "pull_request",
+          "HEAD_REF" => "docs/valid-diff",
+          "BASE_SHA" => base_sha,
+          "HEAD_SHA" => head_sha,
+          "MERGE_SHA" => merge_sha,
+        },
+        RbConfig.ruby,
+        fixture_script,
+        "github-output"
+      )
+      assert valid_status.success?
+      valid_parsed = parse_github_output(valid_stdout)
+      CiChanges::GROUPS.each { |group| assert_equal "false", valid_parsed.fetch(group) }
+      assert_equal "true", valid_parsed.fetch("complete")
+
       fallback_envs = {
-        "identical_base_and_head" => {
+        "identical_base_head_and_merge" => {
           "EVENT_NAME" => "pull_request",
           "HEAD_REF" => "docs/no-diff",
           "BASE_SHA" => head_sha,
           "HEAD_SHA" => head_sha,
+          "MERGE_SHA" => head_sha,
         },
         "unavailable_base_sha" => {
           "EVENT_NAME" => "pull_request",
           "HEAD_REF" => "docs/shallow-base",
           "BASE_SHA" => unavailable_zero_sha,
           "HEAD_SHA" => head_sha,
+          "MERGE_SHA" => merge_sha,
         },
         "unavailable_head_sha" => {
           "EVENT_NAME" => "pull_request",
           "HEAD_REF" => "docs/missing-head",
-          "BASE_SHA" => head_sha,
+          "BASE_SHA" => base_sha,
           "HEAD_SHA" => unavailable_max_sha,
+          "MERGE_SHA" => merge_sha,
+        },
+        "unavailable_merge_sha" => {
+          "EVENT_NAME" => "pull_request",
+          "HEAD_REF" => "docs/missing-merge",
+          "BASE_SHA" => base_sha,
+          "HEAD_SHA" => head_sha,
+          "MERGE_SHA" => unavailable_max_sha,
         },
         "missing_base_sha_env" => {
           "EVENT_NAME" => "pull_request",
           "HEAD_REF" => "docs/no-base-env",
           "BASE_SHA" => nil,
           "HEAD_SHA" => head_sha,
+          "MERGE_SHA" => merge_sha,
         },
         "missing_head_sha_env" => {
           "EVENT_NAME" => "pull_request",
           "HEAD_REF" => "docs/no-head-env",
-          "BASE_SHA" => head_sha,
+          "BASE_SHA" => base_sha,
           "HEAD_SHA" => nil,
+          "MERGE_SHA" => merge_sha,
         },
-        "missing_both_sha_envs" => {
+        "missing_merge_sha_env" => {
+          "EVENT_NAME" => "pull_request",
+          "HEAD_REF" => "docs/no-merge-env",
+          "BASE_SHA" => base_sha,
+          "HEAD_SHA" => head_sha,
+          "MERGE_SHA" => nil,
+        },
+        "missing_all_sha_envs" => {
           "EVENT_NAME" => "pull_request",
           "HEAD_REF" => "docs/no-sha-envs",
           "BASE_SHA" => nil,
           "HEAD_SHA" => nil,
+          "MERGE_SHA" => nil,
         },
         "empty_sha_envs" => {
           "EVENT_NAME" => "pull_request",
           "HEAD_REF" => "docs/empty-sha-envs",
           "BASE_SHA" => "",
           "HEAD_SHA" => "",
-        },
-        "unavailable_merge_sha" => {
-          "EVENT_NAME" => "pull_request",
-          "HEAD_REF" => "docs/missing-merge",
-          "BASE_SHA" => head_sha,
-          "HEAD_SHA" => head_sha,
-          "MERGE_SHA" => unavailable_max_sha,
+          "MERGE_SHA" => "",
         },
         "empty_merge_sha_env" => {
           "EVENT_NAME" => "pull_request",
           "HEAD_REF" => "docs/empty-merge",
-          "BASE_SHA" => head_sha,
+          "BASE_SHA" => base_sha,
           "HEAD_SHA" => head_sha,
           "MERGE_SHA" => "",
         },
@@ -587,6 +632,7 @@ class CiChangesUnitAndBoundaryTest < Minitest::Test
         "HEAD_REF" => "rename-source-to-docs",
         "BASE_SHA" => base_sha,
         "HEAD_SHA" => source_to_docs_sha,
+        "MERGE_SHA" => source_to_docs_sha,
       }
       stdout, _stderr, status = Open3.capture3(env, RbConfig.ruby, File.join(dir, "scripts/ci_changes.rb"), "github-output")
       assert status.success?
@@ -673,6 +719,44 @@ class CiChangesUnitAndBoundaryTest < Minitest::Test
       end
       %w[ciphers kem tls].each do |unaffected_group|
         assert_equal "false", parsed.fetch(unaffected_group), "unrelated main RSA rename must not enable #{unaffected_group}"
+      end
+
+      # With MERGE_SHA unset on this divergent rename fixture, the selector must NOT
+      # silently drop back to branch-only paths (`spec` alone) — it must fall back to
+      # all eight groups, `complete=true`, and select all 23 compute jobs in ci.yml.
+      ci_path = File.join(REPOSITORY_ROOT, ".github/workflows/ci.yml")
+      ci_yaml = load_yaml_with_aliases(File.read(ci_path, encoding: "UTF-8"))
+      compute_jobs = ci_yaml.fetch("jobs").select { |_job_id, job| Array(job["needs"]).include?("changes") }
+      assert_equal 23, compute_jobs.size
+
+      no_merge_env = {
+        "EVENT_NAME" => "pull_request",
+        "HEAD_REF" => "pr/edit-pre-rename-helper",
+        "BASE_SHA" => base_sha,
+        "HEAD_SHA" => pr_head_sha,
+        "MERGE_SHA" => nil,
+      }
+      no_merge_stdout, no_merge_stderr, no_merge_status = Open3.capture3(
+        no_merge_env, RbConfig.ruby, fixture_script, "github-output"
+      )
+      assert no_merge_status.success?
+      assert_includes no_merge_stderr, "falling back to all groups"
+      no_merge_step_outputs = parse_github_output(no_merge_stdout)
+      CiChanges::GROUPS.each do |group|
+        assert_equal "true", no_merge_step_outputs.fetch(group),
+                     "expected #{group}=true when MERGE_SHA is unset on divergent rename PR"
+      end
+      assert_equal "true", no_merge_step_outputs.fetch("complete")
+      no_merge_changes_outputs = evaluate_changes_job_outputs(ci_yaml, no_merge_step_outputs)
+      assert_equal "true", no_merge_changes_outputs.fetch("complete")
+      compute_jobs.each do |job_id, job|
+        assert_equal true, evaluate_compute_job_if(
+          job,
+          changes_result: "success",
+          changes_outputs: no_merge_changes_outputs,
+          first_runner_result: "success",
+          workflow_cancelled: false
+        ), "expected compute job #{job_id} to run when MERGE_SHA is unset"
       end
 
       # 2. A separate TLS-only PR forked from the same fork_point must NOT be blamed for main's renames.
