@@ -158,6 +158,134 @@ describe Beryl::Crypto::Compatibility::AdvancedEncryptionStandardInCounterMode d
     end
   end
 
+  describe "#encrypt" do
+    it "encrypts plaintext and decrypts back under a 16-byte initial counter block" do
+      cipher = AESCTR.new(KEY_128)
+      iv = Bytes.new(16, 0x11_u8)
+      ciphertext = cipher.encrypt("counter mode message", initial_counter_block: iv)
+      ciphertext.size.should eq(20)
+      cipher.decrypt(ciphertext, initial_counter_block: iv).should eq("counter mode message".to_slice)
+    end
+
+    context "at the boundary: exact 32-bit counter wrap fit and one block past it" do
+      it "matches OpenSSL at 32 bytes before wrap and 48 bytes across the 32-bit carry" do
+        cipher = AESCTR.new(KEY_128)
+        before_wrap = "0123456789abcdef01234567fffffffe".hexbytes
+        at_wrap = "0123456789abcdef01234567ffffffff".hexbytes
+        expected_from_wrap = LIST_OF_CARRYING_COUNTERS[1][1].hexbytes
+
+        two_blocks = cipher.encrypt(Bytes.new(32), initial_counter_block: before_wrap)
+        two_blocks[16, 16].should eq(expected_from_wrap[0, 16])
+
+        three_blocks = cipher.encrypt(Bytes.new(48), initial_counter_block: before_wrap)
+        three_blocks[0, 32].should eq(two_blocks)
+        three_blocks[16, 32].should eq(expected_from_wrap[0, 32])
+        cipher.decrypt(three_blocks, initial_counter_block: before_wrap).should eq(Bytes.new(48))
+        cipher.encrypt(Bytes.new(32), initial_counter_block: at_wrap).should eq(expected_from_wrap[0, 32])
+      end
+    end
+
+    context "just past the boundary: wrong initial counter block or output buffer length" do
+      it "raises NonceSizeMismatch for 15/17-byte counter blocks and OutputSizeMismatch for short/long buffers" do
+        cipher = AESCTR.new(KEY_128)
+        {15, 17}.each do |bytesize|
+          error = expect_raises(Beryl::Crypto::NonceSizeMismatch) do
+            cipher.encrypt("message", initial_counter_block: Bytes.new(bytesize))
+          end
+          error.message.should eq("a CTR initial counter block is 16 bytes, not #{bytesize}")
+        end
+
+        {6, 8}.each do |bytesize|
+          error = expect_raises(Beryl::Crypto::OutputSizeMismatch) do
+            cipher.encrypt("message", into: Bytes.new(bytesize), initial_counter_block: Bytes.new(16))
+          end
+          error.message.should eq("the ciphertext is 7 bytes, the buffer holds #{bytesize}")
+        end
+      end
+    end
+  end
+
+  describe ".block_count_for" do
+    it "returns the block count for whole and partial multi-block inputs" do
+      AESCTR.block_count_for(32).should eq(2_u64)
+      AESCTR.block_count_for(37).should eq(3_u64)
+    end
+
+    context "at the boundary: smallest valid and Int32::MAX-scale inputs" do
+      it "counts 0, 1, 16, 17, the old Int32 overflow threshold, and Int32::MAX without overflowing" do
+        AESCTR.block_count_for(0).should eq(0_u64)
+        AESCTR.block_count_for(1).should eq(1_u64)
+        AESCTR.block_count_for(16).should eq(1_u64)
+        AESCTR.block_count_for(17).should eq(2_u64)
+
+        # Largest whole-block input and largest byte count whose Int32 addition (remaining + 16) fit.
+        AESCTR.block_count_for(Int32::MAX - 31).should eq(134_217_726_u64)
+        AESCTR.block_count_for(Int32::MAX - 16).should eq(134_217_727_u64)
+
+        # One block past Int32::MAX - 31 (and one byte past Int32::MAX - 16): 2,147,483,632 bytes.
+        # Previously overflowed Int32 because (remaining + 16) reached 2,147,483,648.
+        AESCTR.block_count_for(Int32::MAX - 15).should eq(134_217_727_u64)
+        AESCTR.block_count_for(Int32::MAX - 14).should eq(134_217_728_u64)
+
+        # Largest Crystal Bytes slice (Int32::MAX = 2,147,483,647 bytes -> 2^27 blocks).
+        AESCTR.block_count_for(Int32::MAX).should eq(134_217_728_u64)
+      end
+    end
+
+    context "just past the boundary: negative byte count" do
+      it "raises ArgumentError with the exact message for -1" do
+        error = expect_raises(ArgumentError) do
+          AESCTR.block_count_for(-1)
+        end
+        error.message.should eq("remaining byte count cannot be negative: -1")
+      end
+    end
+  end
+
+  describe ".step_for" do
+    it "returns the full remaining step when the low 32-bit counter does not wrap" do
+      AESCTR.step_for(48, 0_u64).should eq({3_u64, 48})
+    end
+
+    context "at the boundary: largest input whose block count fits before the 32-bit wrap and one block past it" do
+      it "handles 0 bytes, exact 32-bit wrap fit, and splitting one block past the wrap up to Int32::MAX" do
+        AESCTR.step_for(0, UInt64::MAX).should eq({0_u64, 0})
+        AESCTR.step_for(Int32::MAX, UInt64::MAX).should eq({1_u64, 16})
+
+        # Small-scale wrap boundary: 2 blocks fit before low-32 wrap (32 bytes); 1 block past (48 bytes) splits.
+        AESCTR.step_for(32, 0xffff_fffe_u64).should eq({2_u64, 32})
+        first_blocks, first_bytes = AESCTR.step_for(48, 0xffff_fffe_u64)
+        first_blocks.should eq(2_u64)
+        first_bytes.should eq(32)
+        AESCTR.step_for(48 - first_bytes, 0xffff_fffe_u64 &+ first_blocks).should eq({1_u64, 16})
+
+        # Int32::MAX-scale exact fit before low-32 wrap:
+        # 2,147,483,632 bytes (134,217,727 blocks) at counter_low = 0xf800_0001 fits in one step.
+        AESCTR.step_for(Int32::MAX - 15, 0xf800_0001_u64).should eq({134_217_727_u64, Int32::MAX - 15})
+        # Largest Bytes slice (Int32::MAX = 2,147,483,647 bytes, 134,217,728 blocks) fits in one step at 0xf800_0000.
+        AESCTR.step_for(Int32::MAX, 0xf800_0000_u64).should eq({134_217_728_u64, Int32::MAX})
+
+        # One block past blocks_before_wrap at Int32::MAX scale (counter_low = 0xf800_0001 allows 134,217,727 blocks):
+        # splits cleanly at 2,147,483,632 bytes, carries into bit 32, and finishes the trailing 15 bytes in step 2.
+        step1_blocks, step1_bytes = AESCTR.step_for(Int32::MAX, 0xf800_0001_u64)
+        step1_blocks.should eq(134_217_727_u64)
+        step1_bytes.should eq(Int32::MAX - 15)
+        next_counter_low = 0xf800_0001_u64 &+ step1_blocks
+        next_counter_low.should eq(0x1_0000_0000_u64)
+        AESCTR.step_for(Int32::MAX - step1_bytes, next_counter_low).should eq({1_u64, 15})
+      end
+    end
+
+    context "just past the boundary: negative byte count" do
+      it "raises ArgumentError with the exact message for -1" do
+        error = expect_raises(ArgumentError) do
+          AESCTR.step_for(-1, 0_u64)
+        end
+        error.message.should eq("remaining byte count cannot be negative: -1")
+      end
+    end
+  end
+
   it "is reached as Compatibility::AESCTR" do
     AESCTR.should eq(Beryl::Crypto::Compatibility::AdvancedEncryptionStandardInCounterMode)
   end
