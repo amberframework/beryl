@@ -458,15 +458,20 @@ describe Beryl::Crypto::Compatibility::AdvancedEncryptionStandardInCipherBlockCh
           error.message.should eq("CBC encryption chunk output of 2147483648 bytes exceeds maximum slice size 2147483647")
         end
 
-        expect_raises(ArgumentError, "pending byte count must be 0..15, not -1") do
+        low_pending_error = expect_raises(ArgumentError) do
           AESCBC::Encryption.output_bytesize_for(-1, 0)
         end
-        expect_raises(ArgumentError, "pending byte count must be 0..15, not 16") do
+        low_pending_error.message.should eq("pending byte count must be 0..15, not -1")
+
+        high_pending_error = expect_raises(ArgumentError) do
           AESCBC::Encryption.output_bytesize_for(16, 0)
         end
-        expect_raises(ArgumentError, "input byte count cannot be negative: -1") do
+        high_pending_error.message.should eq("pending byte count must be 0..15, not 16")
+
+        negative_input_error = expect_raises(ArgumentError) do
           AESCBC::Encryption.output_bytesize_for(0, -1)
         end
+        negative_input_error.message.should eq("input byte count cannot be negative: -1")
       end
     end
   end
@@ -534,21 +539,30 @@ describe Beryl::Crypto::Compatibility::AdvancedEncryptionStandardInCipherBlockCh
           error.message.should eq("CBC decryption chunk output of 2147483648 bytes exceeds maximum slice size 2147483647")
         end
 
-        expect_raises(ArgumentError, "pending byte count must be 0..16, not -1") do
+        pkcs7_low_pending_error = expect_raises(ArgumentError) do
           AESCBC::Decryption.output_bytesize_for(-1, 0, AESCBC::Padding::PKCS7)
         end
-        expect_raises(ArgumentError, "pending byte count must be 0..15, not -1") do
+        pkcs7_low_pending_error.message.should eq("pending byte count must be 0..16, not -1")
+
+        none_low_pending_error = expect_raises(ArgumentError) do
           AESCBC::Decryption.output_bytesize_for(-1, 0, AESCBC::Padding::None)
         end
-        expect_raises(ArgumentError, "pending byte count must be 0..16, not 17") do
+        none_low_pending_error.message.should eq("pending byte count must be 0..15, not -1")
+
+        pkcs7_high_pending_error = expect_raises(ArgumentError) do
           AESCBC::Decryption.output_bytesize_for(17, 0, AESCBC::Padding::PKCS7)
         end
-        expect_raises(ArgumentError, "pending byte count must be 0..15, not 16") do
+        pkcs7_high_pending_error.message.should eq("pending byte count must be 0..16, not 17")
+
+        none_high_pending_error = expect_raises(ArgumentError) do
           AESCBC::Decryption.output_bytesize_for(16, 0, AESCBC::Padding::None)
         end
-        expect_raises(ArgumentError, "input byte count cannot be negative: -1") do
+        none_high_pending_error.message.should eq("pending byte count must be 0..15, not 16")
+
+        negative_input_error = expect_raises(ArgumentError) do
           AESCBC::Decryption.output_bytesize_for(0, -1, AESCBC::Padding::PKCS7)
         end
+        negative_input_error.message.should eq("input byte count cannot be negative: -1")
       end
     end
   end

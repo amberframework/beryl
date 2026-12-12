@@ -129,8 +129,9 @@ module Beryl::Crypto::Compatibility
       if plaintext_bytesize < 0
         raise ArgumentError.new("plaintext byte count cannot be negative: #{plaintext_bytesize}")
       end
-      padded = plaintext_bytesize.to_i64 + (BLOCK_BYTESIZE - plaintext_bytesize % BLOCK_BYTESIZE)
-      if padded > Int32::MAX
+      block_bytesize = BLOCK_BYTESIZE.to_i64
+      padded = plaintext_bytesize.to_i64 + (block_bytesize - plaintext_bytesize.to_i64 % block_bytesize)
+      if padded > Int32::MAX.to_i64
         raise Beryl::Crypto::MessageTooLong.new("padded ciphertext length #{padded} exceeds maximum slice size #{Int32::MAX}")
       end
       padded.to_i32
@@ -306,9 +307,10 @@ module Beryl::Crypto::Compatibility
         if input_bytesize < 0
           raise ArgumentError.new("input byte count cannot be negative: #{input_bytesize}")
         end
+        block_bytesize = BLOCK_BYTESIZE.to_i64
         total_bytesize = pending_bytesize.to_i64 + input_bytesize.to_i64
-        whole_bytesize = total_bytesize - total_bytesize % BLOCK_BYTESIZE
-        if whole_bytesize > Int32::MAX
+        whole_bytesize = total_bytesize - total_bytesize % block_bytesize
+        if whole_bytesize > Int32::MAX.to_i64
           raise Beryl::Crypto::MessageTooLong.new("CBC encryption chunk output of #{whole_bytesize} bytes exceeds maximum slice size #{Int32::MAX}")
         end
         whole_bytesize.to_i32
@@ -424,14 +426,15 @@ module Beryl::Crypto::Compatibility
         if input_bytesize < 0
           raise ArgumentError.new("input byte count cannot be negative: #{input_bytesize}")
         end
+        block_bytesize = BLOCK_BYTESIZE.to_i64
         total_bytesize = pending_bytesize.to_i64 + input_bytesize.to_i64
         whole_bytesize = if padding.none?
-                           total_bytesize - total_bytesize % BLOCK_BYTESIZE
+                           total_bytesize - total_bytesize % block_bytesize
                          else
                            # Keep 1 to 16 bytes back for `final`.
-                           total_bytesize == 0 ? 0_i64 : (total_bytesize - 1) // BLOCK_BYTESIZE * BLOCK_BYTESIZE
+                           total_bytesize == 0_i64 ? 0_i64 : (total_bytesize - 1_i64) // block_bytesize * block_bytesize
                          end
-        if whole_bytesize > Int32::MAX
+        if whole_bytesize > Int32::MAX.to_i64
           raise Beryl::Crypto::MessageTooLong.new("CBC decryption chunk output of #{whole_bytesize} bytes exceeds maximum slice size #{Int32::MAX}")
         end
         whole_bytesize.to_i32
