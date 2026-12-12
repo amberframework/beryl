@@ -30,6 +30,38 @@ private def big_endian_padded(value : BigInt, bytesize : Int32) : Bytes
   hex.hexbytes
 end
 
+private def p256_high_bit_fixture : {Beryl::Crypto::V1::P256::PublicKey, String, Bytes, Bytes, Bytes}
+  private_key = Beryl::Crypto::V1::P256::PrivateKey.new(Bytes.new(32) { |index| index == 31 ? 7_u8 : 0_u8 })
+  public_key = private_key.public_key
+
+  0.upto(100) do |attempt|
+    candidate_message = "high-bit-#{attempt}"
+    fixed = private_key.sign(candidate_message, format: Beryl::Crypto::V1::SignatureFormat::FixedWidth)
+    if fixed[0] >= 0x80_u8 && fixed[32] >= 0x80_u8
+      der = private_key.sign(candidate_message, format: Beryl::Crypto::V1::SignatureFormat::DER)
+      return {public_key, candidate_message, der, fixed[0, 32], fixed[32, 32]}
+    end
+  end
+
+  fail "failed to build high-bit P-256 signature"
+end
+
+private def p256_low_bit_fixture : {Beryl::Crypto::V1::P256::PublicKey, String, Bytes, Bytes, Bytes}
+  private_key = Beryl::Crypto::V1::P256::PrivateKey.new(Bytes.new(32) { |index| index == 31 ? 7_u8 : 0_u8 })
+  public_key = private_key.public_key
+
+  0.upto(100) do |attempt|
+    candidate_message = "low-bit-#{attempt}"
+    fixed = private_key.sign(candidate_message, format: Beryl::Crypto::V1::SignatureFormat::FixedWidth)
+    if fixed[0] > 0x00_u8 && fixed[0] < 0x80_u8
+      der = private_key.sign(candidate_message, format: Beryl::Crypto::V1::SignatureFormat::DER)
+      return {public_key, candidate_message, der, fixed[0, 32], fixed[32, 32]}
+    end
+  end
+
+  fail "failed to build low-bit P-256 signature"
+end
+
 private def build_p384_signature(message : String) : {Beryl::Crypto::V1::P384::PublicKey, Bytes, Bytes, Bytes}
   order = BigInt.new(Beryl::Crypto::V1::P384::Arithmetic::GROUP_ORDER.hexstring, 16)
   private_scalar = BigInt.new(7)
@@ -49,176 +81,249 @@ private def build_p384_signature(message : String) : {Beryl::Crypto::V1::P384::P
   {public_key, der, r_bytes, s_bytes}
 end
 
-describe "RFC 3279 2.2.3 strict DER ECDSA signature limits (#171)" do
-  it "accepts strict P-256 DER signatures up to 32 digits + leading 0x00 and refuses every non-strict edge" do
-    private_key = Beryl::Crypto::V1::P256::PrivateKey.new(Bytes.new(32) { |index| index == 31 ? 7_u8 : 0_u8 })
-    public_key = private_key.public_key
-
-    # Find a message whose valid signature has high bit set on both r and s
-    # (33-byte DER INTEGERs: 0x00 + 32 digits).
-    high_bit_message = ""
-    high_r = Bytes.empty
-    high_s = Bytes.empty
-    high_der = Bytes.empty
-    0.upto(100) do |attempt|
-      candidate_message = "high-bit-#{attempt}"
-      fixed = private_key.sign(candidate_message, format: Beryl::Crypto::V1::SignatureFormat::FixedWidth)
-      if fixed[0] >= 0x80_u8 && fixed[32] >= 0x80_u8
-        high_bit_message = candidate_message
-        high_r = fixed[0, 32]
-        high_s = fixed[32, 32]
-        high_der = private_key.sign(candidate_message, format: Beryl::Crypto::V1::SignatureFormat::DER)
-        break
-      end
+private def p384_high_bit_fixture : {Beryl::Crypto::V1::P384::PublicKey, String, Bytes, Bytes, Bytes}
+  0.upto(100) do |attempt|
+    candidate = "p384-high-bit-#{attempt}"
+    public_key, der, r_bytes, s_bytes = build_p384_signature(candidate)
+    if r_bytes[0] >= 0x80_u8 && s_bytes[0] >= 0x80_u8
+      return {public_key, candidate, der, r_bytes, s_bytes}
     end
-    high_der.size.should eq(72) # 2 + (2 + 33) + (2 + 33)
-    public_key.verify(high_bit_message, high_der).should be_true
-
-    # Find a message whose valid signature has high bit clear on r (< 0x80).
-    low_bit_message = ""
-    low_r = Bytes.empty
-    low_s = Bytes.empty
-    low_der = Bytes.empty
-    0.upto(100) do |attempt|
-      candidate_message = "low-bit-#{attempt}"
-      fixed = private_key.sign(candidate_message, format: Beryl::Crypto::V1::SignatureFormat::FixedWidth)
-      if fixed[0] > 0x00_u8 && fixed[0] < 0x80_u8
-        low_bit_message = candidate_message
-        low_r = fixed[0, 32]
-        low_s = fixed[32, 32]
-        low_der = private_key.sign(candidate_message, format: Beryl::Crypto::V1::SignatureFormat::DER)
-        break
-      end
-    end
-    public_key.verify(low_bit_message, low_der).should be_true
-
-    # 33 significant digits (non-zero leading byte) -> refused.
-    r_33_digits = concat_bytes(Bytes[0x01_u8], high_r)
-    s_valid = concat_bytes(Bytes[0x00_u8], high_s)
-    too_wide_r = der_sequence(concat_bytes(der_integer_raw(r_33_digits), der_integer_raw(s_valid)))
-    public_key.verify(high_bit_message, too_wide_r).should be_false
-    Beryl::Crypto::V1::EllipticCurveSignatureEncoding.decode(too_wide_r, Beryl::Crypto::V1::SignatureFormat::DER, 32).should be_nil
-
-    # Zero-length INTEGER -> refused.
-    zero_len_int = der_sequence(concat_bytes(der_integer_raw(Bytes.empty), der_integer_raw(s_valid)))
-    public_key.verify(high_bit_message, zero_len_int).should be_false
-    Beryl::Crypto::V1::EllipticCurveSignatureEncoding.decode(zero_len_int, Beryl::Crypto::V1::SignatureFormat::DER, 32).should be_nil
-
-    # Negative INTEGER (high bit set without leading 0x00) -> refused.
-    negative_r = der_sequence(concat_bytes(der_integer_raw(high_r), der_integer_raw(s_valid)))
-    public_key.verify(high_bit_message, negative_r).should be_false
-    Beryl::Crypto::V1::EllipticCurveSignatureEncoding.decode(negative_r, Beryl::Crypto::V1::SignatureFormat::DER, 32).should be_nil
-
-    # Non-minimal INTEGER (unneeded leading 0x00 when next byte < 0x80) -> refused.
-    low_s_encoded = low_s[0] >= 0x80_u8 ? concat_bytes(Bytes[0x00_u8], low_s) : low_s
-    non_minimal_r = der_sequence(concat_bytes(der_integer_raw(concat_bytes(Bytes[0x00_u8], low_r)), der_integer_raw(low_s_encoded)))
-    public_key.verify(low_bit_message, non_minimal_r).should be_false
-    Beryl::Crypto::V1::EllipticCurveSignatureEncoding.decode(non_minimal_r, Beryl::Crypto::V1::SignatureFormat::DER, 32).should be_nil
-
-    # SEQUENCE long-form length (0x81) and indefinite length (0x80) -> refused.
-    long_form_seq = Bytes.new(high_der.size + 1)
-    long_form_seq[0] = 0x30_u8
-    long_form_seq[1] = 0x81_u8
-    long_form_seq[2] = high_der[1]
-    high_der[2, high_der.size - 2].copy_to(long_form_seq[3, high_der.size - 2])
-    public_key.verify(high_bit_message, long_form_seq).should be_false
-    Beryl::Crypto::V1::EllipticCurveSignatureEncoding.decode(long_form_seq, Beryl::Crypto::V1::SignatureFormat::DER, 32).should be_nil
-
-    indefinite_seq = high_der.dup
-    indefinite_seq[1] = 0x80_u8
-    public_key.verify(high_bit_message, indefinite_seq).should be_false
-
-    # SEQUENCE length one more than actual content -> refused.
-    length_plus_one = high_der.dup
-    length_plus_one[1] = (high_der[1].to_i32 + 1).to_u8
-    public_key.verify(high_bit_message, length_plus_one).should be_false
-    Beryl::Crypto::V1::EllipticCurveSignatureEncoding.decode(length_plus_one, Beryl::Crypto::V1::SignatureFormat::DER, 32).should be_nil
-
-    # SEQUENCE length one less than actual content (trailing byte) -> refused.
-    with_trailing = concat_bytes(high_der, Bytes[0x00_u8])
-    public_key.verify(high_bit_message, with_trailing).should be_false
-    Beryl::Crypto::V1::EllipticCurveSignatureEncoding.decode(with_trailing, Beryl::Crypto::V1::SignatureFormat::DER, 32).should be_nil
-
-    # Trailing byte inside the SEQUENCE after the second INTEGER -> refused.
-    trailing_inside = der_sequence(concat_bytes(high_der[2, high_der.size - 2], Bytes[0x00_u8]))
-    public_key.verify(high_bit_message, trailing_inside).should be_false
-    Beryl::Crypto::V1::EllipticCurveSignatureEncoding.decode(trailing_inside, Beryl::Crypto::V1::SignatureFormat::DER, 32).should be_nil
-
-    # Long-form INTEGER length (0x81 <len>) -> refused.
-    long_int_content = Bytes.new(high_der.size - 2 + 1)
-    long_int_content[0] = 0x02_u8
-    long_int_content[1] = 0x81_u8
-    long_int_content[2] = high_der[3]
-    high_der[4, high_der.size - 4].copy_to(long_int_content[3, high_der.size - 4])
-    long_int_seq = der_sequence(long_int_content)
-    public_key.verify(high_bit_message, long_int_seq).should be_false
-    Beryl::Crypto::V1::EllipticCurveSignatureEncoding.decode(long_int_seq, Beryl::Crypto::V1::SignatureFormat::DER, 32).should be_nil
-
-    # Empty and 1-byte inputs -> refused.
-    public_key.verify(high_bit_message, Bytes.empty).should be_false
-    public_key.verify(high_bit_message, Bytes[0x30_u8]).should be_false
   end
 
-  it "accepts the smallest 1-byte INTEGER and largest 0x7F short-form SEQUENCE content, and refuses 0x80" do
-    # Smallest valid DER signature encoding: two 1-byte INTEGERs (value 1).
-    smallest = der_sequence(concat_bytes(der_integer_raw(Bytes[0x01_u8]), der_integer_raw(Bytes[0x01_u8])))
-    decoded = Beryl::Crypto::V1::EllipticCurveSignatureEncoding.decode(smallest, Beryl::Crypto::V1::SignatureFormat::DER, 32)
-    decoded.should_not be_nil
+  fail "failed to build high-bit P-384 signature"
+end
 
-    # Largest short-form SEQUENCE content length is 0x7F (127 bytes):
-    # 2 + 62 + 2 + 61 = 127 bytes (with bytesize 61: 61 digits + leading 0x00 = 62, plus 61 digits).
-    r_max = concat_bytes(Bytes[0x00_u8, 0x80_u8], Bytes.new(60, 0x11_u8))
-    s_max = concat_bytes(Bytes[0x7f_u8], Bytes.new(60, 0x22_u8))
-    seq_127 = der_sequence(concat_bytes(der_integer_raw(r_max), der_integer_raw(s_max)))
-    seq_127[1].should eq(0x7f_u8)
-    Beryl::Crypto::V1::EllipticCurveSignatureEncoding.decode(seq_127, Beryl::Crypto::V1::SignatureFormat::DER, 61).should_not be_nil
-
-    # One byte larger (128 bytes -> long form 0x81 0x80) is refused.
-    r_62 = concat_bytes(Bytes[0x00_u8, 0x80_u8], Bytes.new(60, 0x11_u8))
-    s_62 = concat_bytes(Bytes[0x00_u8, 0x80_u8], Bytes.new(60, 0x22_u8))
-    body_128 = concat_bytes(der_integer_raw(r_62), der_integer_raw(s_62))
-    body_128.size.should eq(128)
-    seq_128 = concat_bytes(Bytes[0x30_u8, 0x81_u8, 0x80_u8], body_128)
-    Beryl::Crypto::V1::EllipticCurveSignatureEncoding.decode(seq_128, Beryl::Crypto::V1::SignatureFormat::DER, 61).should be_nil
+private def p384_low_s_fixture : {Beryl::Crypto::V1::P384::PublicKey, String, Bytes, Bytes, Bytes}
+  0.upto(100) do |attempt|
+    candidate = "p384-low-s-#{attempt}"
+    public_key, der, r_bytes, s_bytes = build_p384_signature(candidate)
+    if s_bytes[0] > 0x00_u8 && s_bytes[0] < 0x80_u8
+      return {public_key, candidate, der, r_bytes, s_bytes}
+    end
   end
 
-  it "accepts strict P-384 DER signatures with 48 digits + leading 0x00 and refuses 49 significant digits" do
-    message = ""
-    public_key : Beryl::Crypto::V1::P384::PublicKey? = nil
-    der = Bytes.empty
-    r_bytes = Bytes.empty
-    s_bytes = Bytes.empty
-    0.upto(100) do |attempt|
-      candidate = "p384-high-bit-#{attempt}"
-      pk, sig, r, s = build_p384_signature(candidate)
-      if r[0] >= 0x80_u8 && s[0] >= 0x80_u8
-        message = candidate
-        public_key = pk
-        der = sig
-        r_bytes = r
-        s_bytes = s
-        break
+  fail "failed to build low-s P-384 signature"
+end
+
+private def der_body_128_bytes : Bytes
+  r_62 = concat_bytes(Bytes[0x00_u8, 0x80_u8], Bytes.new(60, 0x11_u8))
+  s_62 = concat_bytes(Bytes[0x00_u8, 0x80_u8], Bytes.new(60, 0x22_u8))
+  concat_bytes(der_integer_raw(r_62), der_integer_raw(s_62))
+end
+
+describe Beryl::Crypto::V1::EllipticCurveSignatureEncoding do
+  describe ".decode" do
+    it "decodes a strict DER ECDSA signature" do
+      _public_key, _message, high_der, high_r, high_s = p256_high_bit_fixture
+      decoded = Beryl::Crypto::V1::EllipticCurveSignatureEncoding.decode(high_der, Beryl::Crypto::V1::SignatureFormat::DER, 32)
+      decoded.should eq({high_r, high_s})
+    end
+
+    context "at the boundary" do
+      it "accepts the smallest valid 1-byte INTEGER pair" do
+        smallest = der_sequence(concat_bytes(der_integer_raw(Bytes[0x01_u8]), der_integer_raw(Bytes[0x01_u8])))
+        decoded = Beryl::Crypto::V1::EllipticCurveSignatureEncoding.decode(smallest, Beryl::Crypto::V1::SignatureFormat::DER, 32)
+        decoded.should_not be_nil
+      end
+
+      it "accepts the largest 0x7F short-form SEQUENCE content" do
+        # 2 + 62 + 2 + 61 = 127 bytes (with bytesize 61: 61 digits + leading 0x00 = 62, plus 61 digits).
+        r_max = concat_bytes(Bytes[0x00_u8, 0x80_u8], Bytes.new(60, 0x11_u8))
+        s_max = concat_bytes(Bytes[0x7f_u8], Bytes.new(60, 0x22_u8))
+        seq_127 = der_sequence(concat_bytes(der_integer_raw(r_max), der_integer_raw(s_max)))
+        seq_127[1].should eq(0x7f_u8)
+        Beryl::Crypto::V1::EllipticCurveSignatureEncoding.decode(seq_127, Beryl::Crypto::V1::SignatureFormat::DER, 61).should_not be_nil
       end
     end
-    key = public_key || fail "failed to build high-bit P-384 signature"
-    der.size.should eq(104) # 2 + (2 + 49) + (2 + 49)
-    key.verify(message, der).should be_true
 
-    # 49 significant digits (non-zero first byte) -> refused.
-    r_49_digits = concat_bytes(Bytes[0x01_u8], r_bytes)
-    s_49_with_zero = concat_bytes(Bytes[0x00_u8], s_bytes)
-    too_wide_p384 = der_sequence(concat_bytes(der_integer_raw(r_49_digits), der_integer_raw(s_49_with_zero)))
-    key.verify(message, too_wide_p384).should be_false
-    Beryl::Crypto::V1::EllipticCurveSignatureEncoding.decode(too_wide_p384, Beryl::Crypto::V1::SignatureFormat::DER, 48).should be_nil
+    context "just past the boundary" do
+      it "refuses a raw 0x80 SEQUENCE length octet followed by 128 content bytes" do
+        body_128 = der_body_128_bytes
+        body_128.size.should eq(128)
+        raw_0x80_128 = concat_bytes(Bytes[0x30_u8, 0x80_u8], body_128)
+        Beryl::Crypto::V1::EllipticCurveSignatureEncoding.decode(raw_0x80_128, Beryl::Crypto::V1::SignatureFormat::DER, 61).should be_nil
+      end
 
-    # Zero-length INTEGER, negative INTEGER, and trailing byte -> refused.
-    zero_int = der_sequence(concat_bytes(der_integer_raw(Bytes.empty), der_integer_raw(s_49_with_zero)))
-    key.verify(message, zero_int).should be_false
+      it "refuses a long-form 0x81 0x80 SEQUENCE length followed by 128 content bytes" do
+        body_128 = der_body_128_bytes
+        body_128.size.should eq(128)
+        seq_128 = concat_bytes(Bytes[0x30_u8, 0x81_u8, 0x80_u8], body_128)
+        Beryl::Crypto::V1::EllipticCurveSignatureEncoding.decode(seq_128, Beryl::Crypto::V1::SignatureFormat::DER, 61).should be_nil
+      end
 
-    negative_r = der_sequence(concat_bytes(der_integer_raw(r_bytes), der_integer_raw(s_49_with_zero)))
-    key.verify(message, negative_r).should be_false
+      it "refuses empty and 1-byte DER inputs" do
+        Beryl::Crypto::V1::EllipticCurveSignatureEncoding.decode(Bytes.empty, Beryl::Crypto::V1::SignatureFormat::DER, 32).should be_nil
+        Beryl::Crypto::V1::EllipticCurveSignatureEncoding.decode(Bytes[0x30_u8], Beryl::Crypto::V1::SignatureFormat::DER, 32).should be_nil
+      end
+    end
+  end
+end
 
-    trailing = concat_bytes(der, Bytes[0x00_u8])
-    key.verify(message, trailing).should be_false
+describe Beryl::Crypto::V1::P256::PublicKey do
+  describe "#verify" do
+    it "verifies a strict P-256 DER signature with high bit clear on r" do
+      public_key, low_bit_message, low_der, _low_r, _low_s = p256_low_bit_fixture
+      Beryl::Crypto::V1::EllipticCurveSignatureEncoding.decode(low_der, Beryl::Crypto::V1::SignatureFormat::DER, 32).should_not be_nil
+      public_key.verify(low_bit_message, low_der).should be_true
+    end
+
+    context "at the boundary" do
+      it "verifies a strict P-256 DER signature with 32 digits plus leading 0x00 on both r and s" do
+        public_key, high_bit_message, high_der, _high_r, _high_s = p256_high_bit_fixture
+        high_der.size.should eq(72) # 2 + (2 + 33) + (2 + 33)
+        Beryl::Crypto::V1::EllipticCurveSignatureEncoding.decode(high_der, Beryl::Crypto::V1::SignatureFormat::DER, 32).should_not be_nil
+        public_key.verify(high_bit_message, high_der).should be_true
+      end
+    end
+
+    context "just past the boundary" do
+      it "refuses a P-256 INTEGER with 33 significant digits" do
+        public_key, high_bit_message, _high_der, high_r, high_s = p256_high_bit_fixture
+        r_33_digits = concat_bytes(Bytes[0x01_u8], high_r)
+        s_valid = concat_bytes(Bytes[0x00_u8], high_s)
+        too_wide_r = der_sequence(concat_bytes(der_integer_raw(r_33_digits), der_integer_raw(s_valid)))
+        public_key.verify(high_bit_message, too_wide_r).should be_false
+        Beryl::Crypto::V1::EllipticCurveSignatureEncoding.decode(too_wide_r, Beryl::Crypto::V1::SignatureFormat::DER, 32).should be_nil
+      end
+
+      it "refuses a zero-length P-256 INTEGER" do
+        public_key, high_bit_message, _high_der, _high_r, high_s = p256_high_bit_fixture
+        s_valid = concat_bytes(Bytes[0x00_u8], high_s)
+        zero_len_int = der_sequence(concat_bytes(der_integer_raw(Bytes.empty), der_integer_raw(s_valid)))
+        public_key.verify(high_bit_message, zero_len_int).should be_false
+        Beryl::Crypto::V1::EllipticCurveSignatureEncoding.decode(zero_len_int, Beryl::Crypto::V1::SignatureFormat::DER, 32).should be_nil
+      end
+
+      it "refuses a negative P-256 INTEGER missing its leading 0x00" do
+        public_key, high_bit_message, _high_der, high_r, high_s = p256_high_bit_fixture
+        s_valid = concat_bytes(Bytes[0x00_u8], high_s)
+        negative_r = der_sequence(concat_bytes(der_integer_raw(high_r), der_integer_raw(s_valid)))
+        public_key.verify(high_bit_message, negative_r).should be_false
+        Beryl::Crypto::V1::EllipticCurveSignatureEncoding.decode(negative_r, Beryl::Crypto::V1::SignatureFormat::DER, 32).should be_nil
+      end
+
+      it "refuses a non-minimal P-256 INTEGER with an unneeded leading 0x00" do
+        public_key, low_bit_message, _low_der, low_r, low_s = p256_low_bit_fixture
+        low_s_encoded = low_s[0] >= 0x80_u8 ? concat_bytes(Bytes[0x00_u8], low_s) : low_s
+        non_minimal_r = der_sequence(concat_bytes(der_integer_raw(concat_bytes(Bytes[0x00_u8], low_r)), der_integer_raw(low_s_encoded)))
+        public_key.verify(low_bit_message, non_minimal_r).should be_false
+        Beryl::Crypto::V1::EllipticCurveSignatureEncoding.decode(non_minimal_r, Beryl::Crypto::V1::SignatureFormat::DER, 32).should be_nil
+      end
+
+      it "refuses a P-256 SEQUENCE with long-form length 0x81" do
+        public_key, high_bit_message, high_der, _high_r, _high_s = p256_high_bit_fixture
+        long_form_seq = Bytes.new(high_der.size + 1)
+        long_form_seq[0] = 0x30_u8
+        long_form_seq[1] = 0x81_u8
+        long_form_seq[2] = high_der[1]
+        high_der[2, high_der.size - 2].copy_to(long_form_seq[3, high_der.size - 2])
+        public_key.verify(high_bit_message, long_form_seq).should be_false
+        Beryl::Crypto::V1::EllipticCurveSignatureEncoding.decode(long_form_seq, Beryl::Crypto::V1::SignatureFormat::DER, 32).should be_nil
+      end
+
+      it "refuses a P-256 SEQUENCE with indefinite length 0x80" do
+        public_key, high_bit_message, high_der, _high_r, _high_s = p256_high_bit_fixture
+        indefinite_seq = high_der.dup
+        indefinite_seq[1] = 0x80_u8
+        public_key.verify(high_bit_message, indefinite_seq).should be_false
+        Beryl::Crypto::V1::EllipticCurveSignatureEncoding.decode(indefinite_seq, Beryl::Crypto::V1::SignatureFormat::DER, 32).should be_nil
+      end
+
+      it "refuses a P-256 SEQUENCE whose length is one more than its content" do
+        public_key, high_bit_message, high_der, _high_r, _high_s = p256_high_bit_fixture
+        length_plus_one = high_der.dup
+        length_plus_one[1] = (high_der[1].to_i32 + 1).to_u8
+        public_key.verify(high_bit_message, length_plus_one).should be_false
+        Beryl::Crypto::V1::EllipticCurveSignatureEncoding.decode(length_plus_one, Beryl::Crypto::V1::SignatureFormat::DER, 32).should be_nil
+      end
+
+      it "refuses a P-256 SEQUENCE whose length is one less than its content" do
+        public_key, high_bit_message, high_der, _high_r, _high_s = p256_high_bit_fixture
+        with_trailing = concat_bytes(high_der, Bytes[0x00_u8])
+        public_key.verify(high_bit_message, with_trailing).should be_false
+        Beryl::Crypto::V1::EllipticCurveSignatureEncoding.decode(with_trailing, Beryl::Crypto::V1::SignatureFormat::DER, 32).should be_nil
+      end
+
+      it "refuses a trailing byte inside a P-256 SEQUENCE after the second INTEGER" do
+        public_key, high_bit_message, high_der, _high_r, _high_s = p256_high_bit_fixture
+        trailing_inside = der_sequence(concat_bytes(high_der[2, high_der.size - 2], Bytes[0x00_u8]))
+        public_key.verify(high_bit_message, trailing_inside).should be_false
+        Beryl::Crypto::V1::EllipticCurveSignatureEncoding.decode(trailing_inside, Beryl::Crypto::V1::SignatureFormat::DER, 32).should be_nil
+      end
+
+      it "refuses a P-256 INTEGER with long-form length 0x81" do
+        public_key, high_bit_message, high_der, _high_r, _high_s = p256_high_bit_fixture
+        long_int_content = Bytes.new(high_der.size - 2 + 1)
+        long_int_content[0] = 0x02_u8
+        long_int_content[1] = 0x81_u8
+        long_int_content[2] = high_der[3]
+        high_der[4, high_der.size - 4].copy_to(long_int_content[3, high_der.size - 4])
+        long_int_seq = der_sequence(long_int_content)
+        public_key.verify(high_bit_message, long_int_seq).should be_false
+        Beryl::Crypto::V1::EllipticCurveSignatureEncoding.decode(long_int_seq, Beryl::Crypto::V1::SignatureFormat::DER, 32).should be_nil
+      end
+
+      it "refuses empty and 1-byte P-256 DER inputs" do
+        public_key, high_bit_message, _high_der, _high_r, _high_s = p256_high_bit_fixture
+        public_key.verify(high_bit_message, Bytes.empty).should be_false
+        Beryl::Crypto::V1::EllipticCurveSignatureEncoding.decode(Bytes.empty, Beryl::Crypto::V1::SignatureFormat::DER, 32).should be_nil
+        public_key.verify(high_bit_message, Bytes[0x30_u8]).should be_false
+        Beryl::Crypto::V1::EllipticCurveSignatureEncoding.decode(Bytes[0x30_u8], Beryl::Crypto::V1::SignatureFormat::DER, 32).should be_nil
+      end
+    end
+  end
+end
+
+describe Beryl::Crypto::V1::P384::PublicKey do
+  describe "#verify" do
+    it "verifies a strict P-384 DER signature with high bit clear on s" do
+      key, message, der, _r_bytes, _s_bytes = p384_low_s_fixture
+      der.size.should eq(103) # 2 + (2 + 49) + (2 + 48)
+      Beryl::Crypto::V1::EllipticCurveSignatureEncoding.decode(der, Beryl::Crypto::V1::SignatureFormat::DER, 48).should_not be_nil
+      key.verify(message, der).should be_true
+    end
+
+    context "at the boundary" do
+      it "verifies a strict P-384 DER signature with 48 digits plus leading 0x00 on both r and s" do
+        key, message, der, _r_bytes, _s_bytes = p384_high_bit_fixture
+        der.size.should eq(104) # 2 + (2 + 49) + (2 + 49)
+        Beryl::Crypto::V1::EllipticCurveSignatureEncoding.decode(der, Beryl::Crypto::V1::SignatureFormat::DER, 48).should_not be_nil
+        key.verify(message, der).should be_true
+      end
+    end
+
+    context "just past the boundary" do
+      it "refuses a P-384 INTEGER with 49 significant digits" do
+        key, message, _der, r_bytes, s_bytes = p384_high_bit_fixture
+        r_49_digits = concat_bytes(Bytes[0x01_u8], r_bytes)
+        s_49_with_zero = concat_bytes(Bytes[0x00_u8], s_bytes)
+        too_wide_p384 = der_sequence(concat_bytes(der_integer_raw(r_49_digits), der_integer_raw(s_49_with_zero)))
+        key.verify(message, too_wide_p384).should be_false
+        Beryl::Crypto::V1::EllipticCurveSignatureEncoding.decode(too_wide_p384, Beryl::Crypto::V1::SignatureFormat::DER, 48).should be_nil
+      end
+
+      it "refuses a zero-length P-384 INTEGER" do
+        key, message, _der, _r_bytes, s_bytes = p384_high_bit_fixture
+        s_49_with_zero = concat_bytes(Bytes[0x00_u8], s_bytes)
+        zero_int = der_sequence(concat_bytes(der_integer_raw(Bytes.empty), der_integer_raw(s_49_with_zero)))
+        key.verify(message, zero_int).should be_false
+        Beryl::Crypto::V1::EllipticCurveSignatureEncoding.decode(zero_int, Beryl::Crypto::V1::SignatureFormat::DER, 48).should be_nil
+      end
+
+      it "refuses a negative P-384 INTEGER missing its leading 0x00" do
+        key, message, _der, r_bytes, s_bytes = p384_high_bit_fixture
+        s_49_with_zero = concat_bytes(Bytes[0x00_u8], s_bytes)
+        negative_r = der_sequence(concat_bytes(der_integer_raw(r_bytes), der_integer_raw(s_49_with_zero)))
+        key.verify(message, negative_r).should be_false
+        Beryl::Crypto::V1::EllipticCurveSignatureEncoding.decode(negative_r, Beryl::Crypto::V1::SignatureFormat::DER, 48).should be_nil
+      end
+
+      it "refuses a trailing byte after a P-384 SEQUENCE" do
+        key, message, der, _r_bytes, _s_bytes = p384_high_bit_fixture
+        trailing = concat_bytes(der, Bytes[0x00_u8])
+        key.verify(message, trailing).should be_false
+        Beryl::Crypto::V1::EllipticCurveSignatureEncoding.decode(trailing, Beryl::Crypto::V1::SignatureFormat::DER, 48).should be_nil
+      end
+    end
   end
 end
