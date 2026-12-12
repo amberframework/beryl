@@ -25,9 +25,11 @@ module HmacTimingCheck
     replay = measurement.replay
     replay.class_description = description
     list_of_runs = measurement.list_of_run_summaries.map do |summary|
-      "t #{summary.signed_t.round(2)} (#{summary.first_class_mean_nanoseconds.round(1)} ns against #{summary.second_class_mean_nanoseconds.round(1)} ns)"
+      "t #{summary.signed_t.round(2)} (#{summary.first_class_mean_nanoseconds.round(1)} ns [n=#{summary.first_class_count}] against #{summary.second_class_mean_nanoseconds.round(1)} ns [n=#{summary.second_class_count}])"
     end
-    STDOUT.puts "constant time, #{description}: #{measurement.measurements_per_class} measurements per class, " \
+    first_summary = measurement.list_of_run_summaries.first?
+    actual_counts = first_summary ? "#{first_summary.first_class_count}/#{first_summary.second_class_count}" : "0/0"
+    STDOUT.puts "constant time, #{description}: #{actual_counts} recorded measurements per class (requested #{measurement.measurements_per_class}), " \
                 "largest |t| per run = #{measurement.list_of_absolute_t.map(&.round(2)).join(", ")}, " \
                 "#{measurement.shows_no_leak? ? "no leak" : "leak"} by two runs of three (a leak shows as #{TimingLeakMeasurement::LEAK_THRESHOLD} or more); " \
                 "runs: #{list_of_runs.join(", ")}; #{replay.seed_and_stream}"

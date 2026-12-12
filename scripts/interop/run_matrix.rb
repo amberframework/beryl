@@ -40,6 +40,7 @@ require "optparse"
 require "socket"
 require "timeout"
 require "tmpdir"
+require_relative "chrome_cleanup"
 require_relative "test_certificates"
 
 REPOSITORY_ROOT = File.expand_path("../..", __dir__)
@@ -698,12 +699,11 @@ Dir.mktmpdir("beryl-interop") do |work|
       ensure
         stop_server(pid)
         # A helper that left the process group (one that called setsid)
-        # would outlive the kill; any process still naming the profile
-        # fails the cell and is killed before the profile is removed.
-        survivors, = Open3.capture2("pgrep", "-f", "--", "--user-data-dir=#{profile}")
-        unless survivors.strip.empty?
-          system("pkill", "-KILL", "-f", "--", "--user-data-dir=#{profile}")
-          output = "#{output}Chrome processes outlived the cell: #{survivors.split.join(", ")}\n"
+        # would outlive the kill; poll for up to 2 s after SIGKILL before
+        # counting any process still naming the profile as a survivor.
+        survivors = InteropChromeCleanup.wait_for_exit_or_kill(profile)
+        unless survivors.empty?
+          output = "#{output}Chrome processes outlived the cell: #{survivors.join(", ")}\n"
           has_survivors = true
         end
       end

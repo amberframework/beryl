@@ -27,11 +27,16 @@ class TimingLeakMeasurement
   # dudect's bound: |t| under this shows no leak at this sample size.
   LEAK_THRESHOLD = 4.5
 
-  WARM_UP_MEASUREMENT_COUNT = 10_240
-  BATCH_SIZE                =  1_024
-  CROP_THRESHOLD_COUNT      =    100
-  RUN_COUNT                 =      3
-  RUNS_TO_DECIDE            =      2
+  WARM_UP_MEASUREMENT_COUNT        = 10_240
+  BATCH_SIZE                       =  1_024
+  HALF_BATCH_SIZE                  = BATCH_SIZE // 2
+  CROP_THRESHOLD_COUNT             =        100
+  RUN_COUNT                        =          3
+  RUNS_TO_DECIDE                   =          2
+  MINIMUM_OBSERVATIONS_FOR_VERDICT = 10_000_i64
+  # Smallest requested count whose rounded-up batch count records at least
+  # `MINIMUM_OBSERVATIONS_FOR_VERDICT` observations per class (19 * 512 + 1 = 9,729 -> 10,240).
+  MINIMUM_MEASUREMENTS_FOR_VERDICT = (((MINIMUM_OBSERVATIONS_FOR_VERDICT - 1_i64) // HALF_BATCH_SIZE.to_i64) * HALF_BATCH_SIZE.to_i64 + 1_i64).to_i32
 
   # Mean and variance of one class under one threshold, kept as running sums.
   private struct RunningStatistic
@@ -57,9 +62,11 @@ class TimingLeakMeasurement
 
   # What one run measured: the largest |t| over the uncut data and every
   # threshold, the signed t at that place (negative when the first class
-  # ran faster), and each class's mean over the uncut data, in nanoseconds.
+  # ran faster), each class's mean over the uncut data in nanoseconds, and
+  # each class's actual recorded measurement count.
   record RunSummary, largest_absolute_t : Float64, signed_t : Float64,
-    first_class_mean_nanoseconds : Float64, second_class_mean_nanoseconds : Float64
+    first_class_mean_nanoseconds : Float64, second_class_mean_nanoseconds : Float64,
+    first_class_count : Int64, second_class_count : Int64
 
   # The largest |t| of each run, in the order they ran.
   getter list_of_absolute_t = [] of Float64
@@ -70,10 +77,25 @@ class TimingLeakMeasurement
   getter replay : TimingCheckReplay
 
   def initialize(@measurements_per_class : Int32, @generator : Random::PCG32, @replay : TimingCheckReplay = TimingCheckReplay.new)
+    if @measurements_per_class <= 0
+      raise ArgumentError.new("measurements_per_class must be positive, not #{@measurements_per_class}")
+    end
     # Index 0 holds the uncut data; index n holds what is under threshold n.
     @statistics_of_first_class = Array(RunningStatistic).new(CROP_THRESHOLD_COUNT + 1) { RunningStatistic.new }
     @statistics_of_second_class = Array(RunningStatistic).new(CROP_THRESHOLD_COUNT + 1) { RunningStatistic.new }
     @list_of_crop_thresholds = [] of Float64
+  end
+
+  # Returns the actual observation count per class recorded by one run for
+  # *requested* measurements per class, rounded up to a whole number of
+  # `HALF_BATCH_SIZE` balanced batches. Raises `ArgumentError` when
+  # *requested* is not positive.
+  def self.recorded_measurements_per_class(requested : Int32) : Int64
+    if requested <= 0
+      raise ArgumentError.new("measurements_per_class must be positive, not #{requested}")
+    end
+    half_batch = HALF_BATCH_SIZE.to_i64
+    ((requested.to_i64 + half_batch - 1_i64) // half_batch) * half_batch
   end
 
   # A measurement for the check numbered *stream*, with the generator it
@@ -82,6 +104,7 @@ class TimingLeakMeasurement
   # process already took *stream*: two checks on one stream would draw the
   # same inputs.
   def self.for_stream(measurements_per_class : Int32, stream : UInt64) : {TimingLeakMeasurement, Random::PCG32}
+    recorded_measurements_per_class(measurements_per_class)
     generator = TimingCheckReplay.claimed_generator(stream)
     {new(measurements_per_class, generator, TimingCheckReplay.new(stream)), generator}
   end
@@ -92,8 +115,11 @@ class TimingLeakMeasurement
   end
 
   # Measures until two runs agree: two under `LEAK_THRESHOLD` pass, two at
-  # or over it are a leak. Each run times the block
+  # or over it are a leak. Each run times the block at least
   # `measurements_per_class` times per class, in batches of `BATCH_SIZE`.
+  # Raises `ArgumentError` when the rounded observation count per class is
+  # below `MINIMUM_OBSERVATIONS_FOR_VERDICT` (`measurements_per_class < 9_729`),
+  # because Welch's t cannot reach a verdict on fewer than 10,000 samples.
   #
   # *fill_batch* is given the class of each slot of the coming batch (false
   # for the first class, true for the second) and lays out every slot's
@@ -101,6 +127,11 @@ class TimingLeakMeasurement
   # must do the same work for both classes. Only the block, which is given
   # the slot number, is timed.
   def run(fill_batch : Array(Bool) -> Nil, prepare : Int32 -> Nil, &timed : Int32 -> Nil) : Nil
+    if self.class.recorded_measurements_per_class(@measurements_per_class) < MINIMUM_OBSERVATIONS_FOR_VERDICT
+      raise ArgumentError.new(
+        "measurements_per_class must be at least #{MINIMUM_MEASUREMENTS_FOR_VERDICT} to record #{MINIMUM_OBSERVATIONS_FOR_VERDICT} observations per class for Welch's t, not #{@measurements_per_class}"
+      )
+    end
     @list_of_absolute_t.clear
     @list_of_run_summaries.clear
     until leak_run_count >= RUNS_TO_DECIDE || clean_run_count >= RUNS_TO_DECIDE
@@ -109,8 +140,12 @@ class TimingLeakMeasurement
   end
 
   # Measures exactly *run_count* runs, whatever they show, for a study that
-  # wants every run's numbers rather than a verdict.
+  # wants every run's numbers rather than a verdict. Raises `ArgumentError`
+  # when *run_count* is not positive.
   def run_exactly(run_count : Int32, fill_batch : Array(Bool) -> Nil, prepare : Int32 -> Nil, &timed : Int32 -> Nil) : Nil
+    if run_count <= 0
+      raise ArgumentError.new("run_count must be positive, not #{run_count}")
+    end
     @list_of_absolute_t.clear
     @list_of_run_summaries.clear
     run_count.times { record_run(measure_once(fill_batch, prepare, timed)) }
@@ -122,11 +157,19 @@ class TimingLeakMeasurement
   end
 
   private def leak_run_count : Int32
-    @list_of_absolute_t.count { |absolute_t| absolute_t >= LEAK_THRESHOLD }
+    @list_of_run_summaries.count do |summary|
+      summary.first_class_count >= MINIMUM_OBSERVATIONS_FOR_VERDICT &&
+        summary.second_class_count >= MINIMUM_OBSERVATIONS_FOR_VERDICT &&
+        summary.largest_absolute_t >= LEAK_THRESHOLD
+    end
   end
 
   private def clean_run_count : Int32
-    @list_of_absolute_t.count { |absolute_t| absolute_t < LEAK_THRESHOLD }
+    @list_of_run_summaries.count do |summary|
+      summary.first_class_count >= MINIMUM_OBSERVATIONS_FOR_VERDICT &&
+        summary.second_class_count >= MINIMUM_OBSERVATIONS_FOR_VERDICT &&
+        summary.largest_absolute_t < LEAK_THRESHOLD
+    end
   end
 
   # One run from fresh statistics: a warm-up that sets the crop thresholds,
@@ -147,19 +190,30 @@ class TimingLeakMeasurement
       list_of_warm_up_timings[(percentile * (list_of_warm_up_timings.size - 1)).to_i]
     end
 
-    (2_i64 * @measurements_per_class // BATCH_SIZE).times do
+    # Each batch carries exactly HALF_BATCH_SIZE slots of each class in a random
+    # permutation, and ceiling division ensures every run records at least
+    # @measurements_per_class observations in both classes.
+    batch_count = self.class.recorded_measurements_per_class(@measurements_per_class) // HALF_BATCH_SIZE.to_i64
+    batch_count.times do
       time_one_batch(list_of_classes, fill_batch, prepare, timed) { |slot, nanoseconds| record(list_of_classes[slot], nanoseconds) }
     end
 
     signed_t = (0..CROP_THRESHOLD_COUNT).map do |index|
       welch_t(@statistics_of_first_class[index], @statistics_of_second_class[index])
     end.max_by(&.abs)
-    RunSummary.new(signed_t.abs, signed_t, @statistics_of_first_class[0].mean, @statistics_of_second_class[0].mean)
+    RunSummary.new(signed_t.abs, signed_t, @statistics_of_first_class[0].mean, @statistics_of_second_class[0].mean,
+      @statistics_of_first_class[0].count, @statistics_of_second_class[0].count)
   end
 
   private def time_one_batch(list_of_classes : Array(Bool), fill_batch : Array(Bool) -> Nil, prepare : Int32 -> Nil,
                              timed : Int32 -> Nil, & : Int32, Float64 -> Nil) : Nil
-    BATCH_SIZE.times { |slot| list_of_classes[slot] = @generator.next_bool }
+    half_batch = BATCH_SIZE // 2
+    half_batch.times { |slot| list_of_classes[slot] = false }
+    (half_batch...BATCH_SIZE).each { |slot| list_of_classes[slot] = true }
+    (BATCH_SIZE - 1).downto(1) do |slot|
+      other = @generator.rand(slot + 1)
+      list_of_classes[slot], list_of_classes[other] = list_of_classes[other], list_of_classes[slot]
+    end
     fill_batch.call(list_of_classes)
     BATCH_SIZE.times do |slot|
       prepare.call(slot)
@@ -170,7 +224,8 @@ class TimingLeakMeasurement
     end
   end
 
-  # True when two runs stayed under `LEAK_THRESHOLD`.
+  # True when at least `RUNS_TO_DECIDE` runs recorded enough observations
+  # (`MINIMUM_OBSERVATIONS_FOR_VERDICT` per class) and stayed under `LEAK_THRESHOLD`.
   def shows_no_leak? : Bool
     clean_run_count >= RUNS_TO_DECIDE
   end
@@ -194,7 +249,7 @@ class TimingLeakMeasurement
 
   private def welch_t(first : RunningStatistic, second : RunningStatistic) : Float64
     # Too few samples under a threshold say nothing either way.
-    return 0.0 if first.count < 10_000 || second.count < 10_000
+    return 0.0 if first.count < MINIMUM_OBSERVATIONS_FOR_VERDICT || second.count < MINIMUM_OBSERVATIONS_FOR_VERDICT
 
     standard_error = Math.sqrt(first.variance / first.count + second.variance / second.count)
     return 0.0 if standard_error == 0.0
