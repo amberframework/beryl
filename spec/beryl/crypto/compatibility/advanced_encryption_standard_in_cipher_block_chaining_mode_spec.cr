@@ -72,6 +72,9 @@ describe Beryl::Crypto::Compatibility::AdvancedEncryptionStandardInCipherBlockCh
         cipher.decrypt(one_block, into: pkcs7_out, initialization_vector: iv).should eq(0)
 
         cipher.decrypt(Bytes.empty, into: Bytes.empty, initialization_vector: iv, padding: :none).should eq(0)
+        cipher.decrypt(Bytes.empty, into: "".to_slice, initialization_vector: iv, padding: :none).should eq(0)
+        cipher.decrypt(Bytes.empty, into: Bytes.empty, initialization_vector: iv, padding: :pkcs7).should be_nil
+        cipher.decrypt(Bytes.new(1, 0xaa_u8), into: Bytes.empty, initialization_vector: iv, padding: :none).should be_nil
 
         unpadded_block = cipher.encrypt(Bytes.new(16, 0x42_u8), initialization_vector: iv, padding: :none)
         unpadded_out = Bytes.new(16, 0x5a_u8)
@@ -80,18 +83,20 @@ describe Beryl::Crypto::Compatibility::AdvancedEncryptionStandardInCipherBlockCh
       end
     end
 
-    context "just past the boundary: malformed ciphertext lengths and empty PKCS#7 ciphertext wipe caller output" do
-      it "wipes non-zero destination buffers to all zeros and returns nil for lengths 1, 15, 17 under PKCS#7 and padding: :none" do
+    context "just past the boundary: malformed ciphertext lengths, empty PKCS#7, and read-only destinations" do
+      it "wipes non-zero writable destination buffers to all zeros and returns nil for lengths 1, 15, 17 under PKCS#7 and padding: :none" do
         cipher = AESCBC.new(Bytes.new(16, 7_u8))
         iv = Bytes.new(16, 3_u8)
 
         {AESCBC::Padding::PKCS7, AESCBC::Padding::None}.each do |padding|
           {1, 15, 17}.each do |bytesize|
             matching_buffer = Bytes.new(bytesize, 0x5a_u8)
+            matching_buffer.read_only?.should be_false
             cipher.decrypt(Bytes.new(bytesize, 0xaa_u8), into: matching_buffer, initialization_vector: iv, padding: padding).should be_nil
             matching_buffer.all?(0_u8).should be_true
 
             reusable_buffer = Bytes.new(32, 0x5a_u8)
+            reusable_buffer.read_only?.should be_false
             cipher.decrypt(Bytes.new(bytesize, 0xaa_u8), into: reusable_buffer, initialization_vector: iv, padding: padding).should be_nil
             reusable_buffer.all?(0_u8).should be_true
           end
@@ -107,6 +112,53 @@ describe Beryl::Crypto::Compatibility::AdvancedEncryptionStandardInCipherBlockCh
           cipher.decrypt(Bytes.new(16), into: Bytes.new(15), initialization_vector: iv, padding: :none)
         end
         error.message.should eq("the buffer holds 15 bytes, the ciphertext 16")
+      end
+
+      it "raises ArgumentError without writing when given a non-empty read-only destination slice" do
+        cipher = AESCBC.new(Bytes.new(16, 7_u8))
+        iv = Bytes.new(16, 3_u8)
+        valid_ciphertext = cipher.encrypt("message", initialization_vector: iv)
+
+        # 1-byte read-only slice (smallest non-empty read-only boundary) backed by mutable storage we can inspect.
+        one_byte_backing = Bytes[0x5a_u8]
+        one_byte_ro = Bytes.new(one_byte_backing.to_unsafe, 1, read_only: true)
+        one_byte_ro.read_only?.should be_true
+
+        {AESCBC::Padding::PKCS7, AESCBC::Padding::None}.each do |padding|
+          error = expect_raises(ArgumentError) do
+            cipher.decrypt(Bytes.new(1, 0xaa_u8), into: one_byte_ro, initialization_vector: iv, padding: padding)
+          end
+          error.message.should eq("cannot write to a read-only output buffer")
+          one_byte_backing.should eq(Bytes[0x5a_u8])
+        end
+
+        # 16-byte read-only String#to_slice across malformed lengths, empty PKCS#7, malformed padding, and valid ciphertext.
+        malformed_block = Bytes.new(16, 0x41_u8)
+        malformed_block[15] = 0_u8
+        malformed_padding_ciphertext = cipher.encrypt(malformed_block, initialization_vector: iv, padding: :none)
+        immutable_text = String.new(Bytes.new(16, 0x5a_u8))
+        ro_destination = immutable_text.to_slice
+        ro_destination.read_only?.should be_true
+        expected_bytes = Bytes.new(16, 0x5a_u8)
+
+        {
+          {Bytes.empty, AESCBC::Padding::PKCS7},
+          {Bytes.new(1, 0xaa_u8), AESCBC::Padding::PKCS7},
+          {Bytes.new(15, 0xaa_u8), AESCBC::Padding::PKCS7},
+          {Bytes.new(17, 0xaa_u8), AESCBC::Padding::PKCS7},
+          {Bytes.new(1, 0xaa_u8), AESCBC::Padding::None},
+          {Bytes.new(15, 0xaa_u8), AESCBC::Padding::None},
+          {Bytes.new(17, 0xaa_u8), AESCBC::Padding::None},
+          {malformed_padding_ciphertext, AESCBC::Padding::PKCS7},
+          {valid_ciphertext, AESCBC::Padding::PKCS7},
+          {valid_ciphertext, AESCBC::Padding::None},
+        }.each do |ciphertext, padding|
+          error = expect_raises(ArgumentError) do
+            cipher.decrypt(ciphertext, into: ro_destination, initialization_vector: iv, padding: padding)
+          end
+          error.message.should eq("cannot write to a read-only output buffer")
+          immutable_text.to_slice.should eq(expected_bytes)
+        end
       end
     end
 
@@ -172,13 +224,14 @@ describe Beryl::Crypto::Compatibility::AdvancedEncryptionStandardInCipherBlockCh
 
     it "wipes the buffer and returns nil when the padding is malformed" do
       cipher = AESCBC.new(Bytes.new(16, 1_u8))
-      ciphertext = cipher.encrypt("message", initialization_vector: Bytes.new(16))
+      iv = Bytes.new(16)
+      malformed_block = Bytes.new(16, 0x41_u8)
+      malformed_block[15] = 0_u8
+      ciphertext = cipher.encrypt(malformed_block, initialization_vector: iv, padding: :none)
       padded_plaintext = Bytes.new(16, 0x5a_u8)
-      other = AESCBC.new(Bytes.new(16, 2_u8))
-      refused = other.decrypt(ciphertext, into: padded_plaintext, initialization_vector: Bytes.new(16))
-      if refused.nil?
-        padded_plaintext.all?(0_u8).should be_true
-      end
+
+      cipher.decrypt(ciphertext, into: padded_plaintext, initialization_vector: iv).should be_nil
+      padded_plaintext.should eq(Bytes.new(16, 0_u8))
     end
 
     it "raises OutputSizeMismatch when the buffer is not the padded length" do

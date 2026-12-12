@@ -164,9 +164,15 @@ module Beryl::Crypto::Compatibility
     # `padding: :none` every byte is the plaintext, an empty ciphertext
     # returns `0`, and only a ciphertext that is not whole blocks returns
     # `nil` (with *padded_plaintext* wiped).
+    #
+    # Raises `ArgumentError` without writing when *padded_plaintext* is a
+    # non-empty read-only slice (such as `String#to_slice`). An empty
+    # read-only slice such as `Bytes.empty` is accepted because no bytes are
+    # written to it.
     def decrypt(ciphertext : Bytes, *, into padded_plaintext : Bytes, initialization_vector : Bytes,
                 padding : Padding = Padding::PKCS7) : Int32?
       ensure_initialization_vector_fits(initialization_vector)
+      ensure_destination_writable(padded_plaintext)
       if ciphertext.size % BLOCK_BYTESIZE != 0 || (ciphertext.empty? && !padding.none?)
         Beryl::Crypto::SecretWiping.wipe(padded_plaintext)
         return nil
@@ -261,6 +267,12 @@ module Beryl::Crypto::Compatibility
       raise Beryl::Crypto::NonceSizeMismatch.new(
         "a CBC initialization vector is #{BLOCK_BYTESIZE} bytes, not #{initialization_vector.size}"
       )
+    end
+
+    private def ensure_destination_writable(destination : Bytes) : Nil
+      return if destination.empty? || !destination.read_only?
+
+      raise ArgumentError.new("cannot write to a read-only output buffer")
     end
 
     # A message encrypted in parts. Each `update` returns the ciphertext of
