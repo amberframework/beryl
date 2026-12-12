@@ -299,7 +299,7 @@ describe Beryl::Certificates::ChainVerification do
             verifier.verify(leaf, [bad_int], identity: identity)
           end
           error.reason.should eq(Beryl::Certificates::FailureReason::NoTrustedPath)
-          error.message.should eq("no path from CN=issuer.example.com to a trust anchor passed every check: CN=Valid Int: #{expected_reason}")
+          error.message.should eq("no path from CN=issuer.example.com to a trust anchor passed every check: the intermediate CN=Valid Int: #{expected_reason}")
         end
       end
     end

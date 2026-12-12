@@ -145,7 +145,7 @@ describe Beryl::Certificates::CertificateRevocationList do
             identity: identity, time: this_update - 1.second, list_of_revocation_lists: [crl])
         end
         early_error.reason.should eq(Beryl::Certificates::FailureReason::Revoked)
-        early_error.message.should eq("no path from CN=crl.example.com to a trust anchor passed every check: a CRL from CN=CRL Window Root cannot be used: #{not_yet_reason}")
+        early_error.message.should eq("a CRL from CN=CRL Window Root cannot be used: #{not_yet_reason}")
 
         out_of_date_reason = "the CRL is out of date (nextUpdate is before the validation time)"
         crl.unusable_reason(root, next_update + 1.second).should eq(out_of_date_reason)
@@ -154,7 +154,7 @@ describe Beryl::Certificates::CertificateRevocationList do
             identity: identity, time: next_update + 1.second, list_of_revocation_lists: [crl])
         end
         late_error.reason.should eq(Beryl::Certificates::FailureReason::Revoked)
-        late_error.message.should eq("no path from CN=crl.example.com to a trust anchor passed every check: a CRL from CN=CRL Window Root cannot be used: #{out_of_date_reason}")
+        late_error.message.should eq("a CRL from CN=CRL Window Root cannot be used: #{out_of_date_reason}")
       end
     end
   end
