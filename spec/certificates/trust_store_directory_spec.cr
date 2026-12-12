@@ -76,7 +76,7 @@ describe Beryl::Certificates::TrustStore do
       end
     end
 
-    it "raises when the path is not a directory, or does not exist" do
+    it "raises when the path is not a directory, does not exist, or contains a null byte" do
       with_directory do |directory|
         File.write(directory / "5ad8a5d6.0", ROOT_PEMS[0])
         expect_raises(Beryl::Certificates::Error, /cannot read the certificate directory/) do
@@ -84,6 +84,9 @@ describe Beryl::Certificates::TrustStore do
         end
         expect_raises(Beryl::Certificates::Error, /cannot read the certificate directory/) do
           TrustStore.from_directory(directory / "absent")
+        end
+        expect_raises(Beryl::Certificates::Error, /cannot read the certificate directory: path contains a null byte/) do
+          TrustStore.from_directory("#{directory}\0ignored")
         end
       end
     end
@@ -302,6 +305,49 @@ describe Beryl::Certificates::TrustStore do
         end
       end
 
+      it "reads bounded files at the exact limit and at Int32::MAX without descriptor read buffering" do
+        # Verify Crystal's String.new(capacity) storage accepts Int32::MAX (unlike String::Builder).
+        String.check_capacity_in_bounds(Int32::MAX)
+        with_directory do |directory|
+          path = directory / "00000001.0"
+          exact_payload = "A" * 100
+          File.write(path, exact_payload)
+          # Exact limit with reported_size matching length, understated to 50, and understated to 0.
+          {100_i64, 50_i64, 0_i64}.each do |reported|
+            File.open(path, "r") do |file|
+              file.read_buffering?.should be_true
+              TrustStore.read_bounded_file(file, directory, path, reported, 100, 100_i64, 100).should eq(exact_payload)
+              file.read_buffering?.should be_false
+              {% if flag?(:unix) %}
+                LibC.lseek(file.fd, 0, IO::Seek::Current.value).should eq(100)
+              {% end %}
+            end
+          end
+
+          # Remaining aggregate allowance of 0 accepts a truly empty file.
+          empty_path = directory / "00000002.0"
+          File.write(empty_path, "")
+          File.open(empty_path, "r") do |file|
+            TrustStore.read_bounded_file(file, directory, empty_path, 0_i64, 100, 0_i64, 100).should eq("")
+            {% if flag?(:unix) %}
+              LibC.lseek(file.fd, 0, IO::Seek::Current.value).should eq(0)
+            {% end %}
+          end
+
+          # Largest representable Int32 limit works on both exact-size and chunked (reported_size: 0) paths.
+          root_path = directory / "00000003.0"
+          File.write(root_path, ROOT_PEMS[0])
+          {ROOT_PEMS[0].bytesize.to_i64, 0_i64}.each do |reported|
+            File.open(root_path, "r") do |file|
+              TrustStore.read_bounded_file(file, directory, root_path, reported, Int32::MAX, Int32::MAX.to_i64, Int32::MAX).should eq(ROOT_PEMS[0])
+              {% if flag?(:unix) %}
+                LibC.lseek(file.fd, 0, IO::Seek::Current.value).should eq(ROOT_PEMS[0].bytesize)
+              {% end %}
+            end
+          end
+        end
+      end
+
       it "reads hashed files whose sizes add up exactly to largest_total_bytesize (including a trailing 0-byte file)" do
         TrustStore::LARGEST_DIRECTORY_TOTAL_BYTESIZE.should eq(16 * 1_048_576)
         with_directory do |directory|
@@ -394,26 +440,53 @@ describe Beryl::Certificates::TrustStore do
         end
       end
 
-      it "disables descriptor read buffering so an understated file does not read ahead past the allowance + 1 byte" do
+      it "disables descriptor read buffering and detects overflow via one extra byte at limit + 1" do
         with_directory do |directory|
           path = directory / "00000001.0"
-          File.write(path, "#" * 65_536)
-          # Aggregate allowance (100 bytes) smaller than per-file limit, with understated size 0.
-          File.open(path, "r") do |file|
+          File.write(path, "#" * 101)
+          # Exactly limit + 1 (101 bytes) with reported_size at 100, 50, and 0 (aggregate cap).
+          {100_i64, 50_i64, 0_i64}.each do |reported|
+            File.open(path, "r") do |file|
+              file.read_buffering?.should be_true
+              expect_raises(Beryl::Certificates::Error, /pass 100 bytes together/) do
+                TrustStore.read_bounded_file(file, directory, path, reported, 1_000_000, 100_i64, 100)
+              end
+              file.read_buffering?.should be_false
+              {% if flag?(:unix) %}
+                LibC.lseek(file.fd, 0, IO::Seek::Current.value).should eq(101)
+              {% end %}
+            end
+          end
+
+          # Remaining aggregate allowance of 0 refuses a 1-byte file after reading 1 byte.
+          one_byte_path = directory / "00000002.0"
+          File.write(one_byte_path, "#")
+          File.open(one_byte_path, "r") do |file|
+            expect_raises(Beryl::Certificates::Error, /pass 100 bytes together/) do
+              TrustStore.read_bounded_file(file, directory, one_byte_path, 0_i64, 100, 0_i64, 100)
+            end
+            {% if flag?(:unix) %}
+              LibC.lseek(file.fd, 0, IO::Seek::Current.value).should eq(1)
+            {% end %}
+          end
+
+          # Large (64 KiB) understated file stops at 101 bytes for both aggregate and per-file caps.
+          large_path = directory / "00000003.0"
+          File.write(large_path, "#" * 65_536)
+          File.open(large_path, "r") do |file|
             file.read_buffering?.should be_true
             expect_raises(Beryl::Certificates::Error, /pass 100 bytes together/) do
-              TrustStore.read_bounded_file(file, directory, path, 0_i64, 1_000_000, 100_i64, 100)
+              TrustStore.read_bounded_file(file, directory, large_path, 0_i64, 1_000_000, 100_i64, 100)
             end
             file.read_buffering?.should be_false
             {% if flag?(:unix) %}
               LibC.lseek(file.fd, 0, IO::Seek::Current.value).should eq(101)
             {% end %}
           end
-          # Per-file allowance (100 bytes) smaller than aggregate limit, with understated size 0.
-          File.open(path, "r") do |file|
+          File.open(large_path, "r") do |file|
             file.read_buffering?.should be_true
-            expect_raises(Beryl::Certificates::Error, /00000001\.0 grew past 100 bytes while it was read/) do
-              TrustStore.read_bounded_file(file, directory, path, 0_i64, 100, 1_000_000_i64, 1_000_000)
+            expect_raises(Beryl::Certificates::Error, /00000003\.0 grew past 100 bytes while it was read/) do
+              TrustStore.read_bounded_file(file, directory, large_path, 0_i64, 100, 1_000_000_i64, 1_000_000)
             end
             file.read_buffering?.should be_false
             {% if flag?(:unix) %}

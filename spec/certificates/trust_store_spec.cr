@@ -99,9 +99,10 @@ describe Beryl::Certificates::TrustStore do
   end
 
   describe ".from_pem" do
-    it "reads valid PEM certificates and skips duplicate anchors" do
+    it "reads valid PEM certificates with an explicit largest_text_bytesize and deduplicates identical anchors" do
       root = Beryl::Certificates::TrustStore.mozilla.list_of_certificates.first.to_pem
-      store = Beryl::Certificates::TrustStore.from_pem(root + root)
+      joined = root + root
+      store = Beryl::Certificates::TrustStore.from_pem(joined, largest_text_bytesize: joined.bytesize)
       store.size.should eq(1)
     end
 

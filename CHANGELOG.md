@@ -10,14 +10,15 @@
   `largest_text_bytesize:` limit (default 4 MiB, matching
   `Encoding::PEM::LARGEST_TEXT_BYTESIZE`) so joined-PEM decoding matches
   `from_directory` across any size; when every entry is well-formed PEM
-  the store equals `from_pem(joined, largest_text_bytesize: joined.bytesize)`
-  of those entries joined with `"\n"`, and a file with a malformed block
-  is skipped whole. Hashed symlinks are followed; entries that cannot be
-  opened or are not regular files (a FIFO is never waited on) are skipped.
-  At most 1,024 hashed entries, 1 MiB per file and 16 MiB in all (both
-  file and aggregate limits checked before reading and bounded while
-  reading); past a limit, or for a limit below 1, it raises
-  `Certificates::Error`.
+  the store equals `from_pem(joined, largest_text_bytesize: Math.max(1, joined.bytesize))`
+  of those entries joined with `"\n"` (including an empty directory), and
+  a file with a malformed block is skipped whole. Hashed symlinks are
+  followed; entries that cannot be opened or are not regular files (a FIFO
+  is never waited on) are skipped. At most 1,024 hashed entries, 1 MiB per
+  file and 16 MiB in all (both file and aggregate limits checked before
+  reading and bounded while reading without descriptor read buffering);
+  past a limit, for a limit below 1, or for a path containing a null byte,
+  it raises `Certificates::Error`.
 - TLS: `secp384r1` key exchange (`NamedGroup::Secp384r1`,
   `Secp384r1Exchange`). `list_of_groups` previously defaulted to
   `[X25519MLKEM768, X25519, Secp256r1]` and now appends `Secp384r1` last

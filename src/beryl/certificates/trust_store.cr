@@ -123,10 +123,12 @@ module Beryl::Certificates
     #
     # Each entry is parsed with the same PEM decoder as `from_pem`. When every
     # entry is well-formed PEM, the store equals
-    # `from_pem(joined, largest_text_bytesize: joined.bytesize)` of those
-    # entries joined with `"\n"` in name order (and equals `from_pem(joined)`
-    # under its default 4 MiB cap whenever the joined text is at most
-    # `Encoding::PEM::LARGEST_TEXT_BYTESIZE`). An anchor named by more than
+    # `from_pem(joined, largest_text_bytesize: Math.max(1, joined.bytesize))`
+    # of those entries joined with `"\n"` in name order — including an empty
+    # directory, which yields an empty store equal to `from_pem("")` — and
+    # equals `from_pem(joined)` under its default 4 MiB cap whenever the
+    # joined text is at most `Encoding::PEM::LARGEST_TEXT_BYTESIZE`. An anchor
+    # named by more than
     # one hashed link is held once. A file whose PEM is malformed (a bad
     # block, a block never closed) is skipped whole, the certificates before
     # its bad block included, as `from_pem` refuses the whole text. A symlink
@@ -143,11 +145,12 @@ module Beryl::Certificates
     # a regular file (a directory, a device, a FIFO), and a file whose PEM is
     # malformed.
     #
-    # Raises `Error` when a limit is below 1, when *path* is not a readable
-    # directory, when it holds more than *largest_file_count* hashed entries,
-    # when one of them is larger than *largest_file_bytesize* (checked before
-    # reading and bounded while reading, for files such as `/proc` entries
-    # whose reported size is not their length), or when together they pass
+    # Raises `Error` when a limit is below 1, when *path* contains an embedded
+    # null byte or is not a readable directory, when it holds more than
+    # *largest_file_count* hashed entries, when one of them is larger than
+    # *largest_file_bytesize* (checked before reading and bounded while
+    # reading without descriptor read buffering, allocating at most the limit
+    # and probing one separate byte for overflow), or when together they pass
     # *largest_total_bytesize* (also checked before reading and bounded while
     # reading against the remaining aggregate allowance).
     def self.from_directory(path : Path | String, *,
@@ -157,6 +160,9 @@ module Beryl::Certificates
       {largest_file_count: largest_file_count, largest_file_bytesize: largest_file_bytesize,
        largest_total_bytesize: largest_total_bytesize}.each do |limit_name, limit|
         raise Error.new("#{limit_name} must be at least 1, not #{limit}") if limit < 1
+      end
+      if path.to_s.includes?('\0')
+        raise Error.new("cannot read the certificate directory: path contains a null byte")
       end
       directory = Path.new(path)
       list_of_names = list_of_certificate_file_names(directory, largest_file_count)
@@ -265,9 +271,12 @@ module Beryl::Certificates
     end
 
     # :nodoc:
-    # Reads *file* up to one byte past the smaller of *largest_file_bytesize*
-    # and *remaining_total_bytesize*, disabling read buffering on the
-    # descriptor first so the kernel read cannot advance past that allowance.
+    # Reads *file* up to the smaller of *largest_file_bytesize* and
+    # *remaining_total_bytesize*, disabling read buffering on the descriptor
+    # first so the kernel read cannot advance past that allowance. Allocates
+    # at most the smaller allowance for the payload buffer (avoiding
+    # `String::Builder` power-of-two doubling and its `Int32::MAX - 13`
+    # ceiling), then probes one separate stack byte to detect overflow.
     def self.read_bounded_file(file : IO::FileDescriptor,
                                directory : Path,
                                path : Path,
@@ -282,15 +291,96 @@ module Beryl::Certificates
         raise Error.new("the certificate files in #{directory} pass #{largest_total_bytesize} bytes together")
       end
       file.read_buffering = false
-      read_limit = Math.min(largest_file_bytesize.to_i64, remaining_total_bytesize)
-      text = IO::Sized.new(file, read_size: read_limit.to_u64 + 1).gets_to_end
-      if text.bytesize > largest_file_bytesize
+      read_limit = Math.min(largest_file_bytesize.to_i64, remaining_total_bytesize).to_i32
+      extra = uninitialized UInt8[1]
+      if read_limit == 0
+        if file.read(extra.to_slice) > 0
+          raise_read_overflow(directory, path, largest_file_bytesize, remaining_total_bytesize, largest_total_bytesize)
+        end
+        return ""
+      end
+
+      if reported_size > 0
+        # Fast path for regular files whose length matches reported_size:
+        # one exact String allocation (<= read_limit) and a 1-byte stack probe.
+        initial_size = reported_size.to_i32
+        first_bytes_read = 0
+        first_part = String.new(initial_size) do |ptr|
+          slice = Slice.new(ptr, initial_size)
+          while first_bytes_read < initial_size
+            chunk = file.read(slice[first_bytes_read, initial_size - first_bytes_read])
+            break if chunk == 0
+            first_bytes_read += chunk
+          end
+          {first_bytes_read, 0}
+        end
+        return first_part if first_bytes_read < initial_size
+        return first_part if file.read(extra.to_slice) == 0
+        if initial_size == read_limit
+          raise_read_overflow(directory, path, largest_file_bytesize, remaining_total_bytesize, largest_total_bytesize)
+        end
+        return read_bounded_chunks(file, first_part, extra[0], read_limit, directory, path, largest_file_bytesize, remaining_total_bytesize, largest_total_bytesize)
+      end
+
+      read_bounded_chunks(file, nil, nil, read_limit, directory, path, largest_file_bytesize, remaining_total_bytesize, largest_total_bytesize)
+    end
+
+    private def self.read_bounded_chunks(file : IO::FileDescriptor,
+                                         prefix : String?,
+                                         first_extra_byte : UInt8?,
+                                         read_limit : Int32,
+                                         directory : Path,
+                                         path : Path,
+                                         largest_file_bytesize : Int32,
+                                         remaining_total_bytesize : Int64,
+                                         largest_total_bytesize : Int32) : String
+      prefix_size = prefix ? prefix.bytesize : 0
+      # Grow in bounded chunks capped strictly at read_limit (never allocating
+      # more than read_limit bytes for the payload buffer).
+      initial_capacity = Math.min(Math.max(prefix_size.to_i64 + 4096, 4096_i64), read_limit.to_i64).to_i32
+      buffer = Bytes.new(initial_capacity)
+      bytes_read = 0
+      if prefix && prefix_size > 0
+        buffer.copy_from(prefix.to_unsafe, prefix_size)
+        bytes_read = prefix_size
+      end
+      if byte = first_extra_byte
+        buffer[bytes_read] = byte
+        bytes_read += 1
+      end
+      extra = uninitialized UInt8[1]
+      while bytes_read < read_limit
+        if bytes_read == buffer.size
+          # Probe one byte before growing so a file ending right at buffer.size
+          # does not reallocate.
+          break if file.read(extra.to_slice) == 0
+          next_capacity = Math.min(buffer.size.to_i64 * 2, read_limit.to_i64).to_i32
+          grown = Bytes.new(next_capacity)
+          grown.copy_from(buffer.to_unsafe, bytes_read)
+          buffer = grown
+          buffer[bytes_read] = extra[0]
+          bytes_read += 1
+          next
+        end
+        chunk = file.read(buffer[bytes_read, buffer.size - bytes_read])
+        break if chunk == 0
+        bytes_read += chunk
+      end
+      if bytes_read == read_limit && file.read(extra.to_slice) > 0
+        raise_read_overflow(directory, path, largest_file_bytesize, remaining_total_bytesize, largest_total_bytesize)
+      end
+      String.new(buffer[0, bytes_read])
+    end
+
+    private def self.raise_read_overflow(directory : Path,
+                                         path : Path,
+                                         largest_file_bytesize : Int32,
+                                         remaining_total_bytesize : Int64,
+                                         largest_total_bytesize : Int32) : NoReturn
+      if largest_file_bytesize.to_i64 <= remaining_total_bytesize
         raise Error.new("#{path} grew past #{largest_file_bytesize} bytes while it was read")
       end
-      if text.bytesize > remaining_total_bytesize
-        raise Error.new("the certificate files in #{directory} pass #{largest_total_bytesize} bytes together")
-      end
-      text
+      raise Error.new("the certificate files in #{directory} pass #{largest_total_bytesize} bytes together")
     end
 
     # Opens *path* for reading, following links, or returns nil (logged)
