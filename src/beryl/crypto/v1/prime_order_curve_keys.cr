@@ -95,7 +95,12 @@ module Beryl::Crypto::V1
       class PrivateKey
         @scalar : Bytes
         getter public_key : PublicKey
-        getter? is_wiped : Bool = false
+        @is_wiped = false
+
+        # True once this private key has been wiped with `wipe`.
+        def wiped? : Bool
+          @is_wiped
+        end
 
         # Returns a new key drawn from `Random::Secure` by rejection sampling
         # (FIPS 186-5 Appendix A.2.2).

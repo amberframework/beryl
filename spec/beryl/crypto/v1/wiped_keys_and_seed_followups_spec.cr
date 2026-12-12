@@ -35,6 +35,31 @@ private def expect_key_wiped(expected_message : String, &) : Nil
   error.message.should eq(expected_message)
 end
 
+private def assert_exchange_dup_shares_wipe_state(
+  peer_share : Bytes,
+  expected_message : String,
+  &build : -> Beryl::TLS::KeyExchange
+) : Nil
+  original = build.call
+  duplicate = original.dup
+  original.wiped?.should be_false
+  duplicate.wiped?.should be_false
+
+  original.wipe
+  original.wiped?.should be_true
+  duplicate.wiped?.should be_true
+  expect_key_wiped(expected_message) { duplicate.public_key_bytes }
+  expect_key_wiped(expected_message) { duplicate.shared_secret(peer_share) }
+
+  second_original = build.call
+  second_duplicate = second_original.dup
+  second_duplicate.wipe
+  second_duplicate.wiped?.should be_true
+  second_original.wiped?.should be_true
+  expect_key_wiped(expected_message) { second_original.public_key_bytes }
+  expect_key_wiped(expected_message) { second_original.shared_secret(peer_share) }
+end
+
 private def make_test_session_ticket(
   *,
   suite : Beryl::TLS::CipherSuite,
@@ -65,10 +90,10 @@ describe Beryl::Crypto::V1::DiffieHellmanOverCurve25519::PrivateKey do
     end
 
     context "at the boundary: live key before wipe" do
-      it "reports is_wiped? as false and returns a usable peer key" do
+      it "reports wiped? as false and returns a usable peer key" do
         key = Beryl::Crypto::V1::X25519::PrivateKey.generate
         peer = Beryl::Crypto::V1::X25519::PrivateKey.generate
-        key.is_wiped?.should be_false
+        key.wiped?.should be_false
         peer.shared_secret(key.public_key).should_not be_nil
       end
     end
@@ -132,9 +157,9 @@ describe Beryl::Crypto::V1::DiffieHellmanOverCurve25519::PrivateKey do
         expected.should_not be_nil
 
         original.wipe
-        original.is_wiped?.should be_true
+        original.wiped?.should be_true
         original.to_slice.all?(&.zero?).should be_true
-        duplicate.is_wiped?.should be_false
+        duplicate.wiped?.should be_false
         duplicate.shared_secret(peer).should eq(expected)
 
         second_original = Beryl::Crypto::V1::X25519::PrivateKey.generate
@@ -143,8 +168,8 @@ describe Beryl::Crypto::V1::DiffieHellmanOverCurve25519::PrivateKey do
         second_expected.should_not be_nil
 
         second_duplicate.wipe
-        second_duplicate.is_wiped?.should be_true
-        second_original.is_wiped?.should be_false
+        second_duplicate.wiped?.should be_true
+        second_original.wiped?.should be_false
         second_original.shared_secret(peer).should eq(second_expected)
       end
     end
@@ -171,7 +196,7 @@ end
         peer = {{ entry[0] }}::PrivateKey.generate.public_key
         digest = {{ entry[2] }}.digest("before wipe")
         nonce = Bytes.new({{ entry[3] }}) { |index| index == {{ entry[3] }} - 1 ? 7_u8 : 0_u8 }
-        key.is_wiped?.should be_false
+        key.wiped?.should be_false
         key.sign("before wipe").should_not be_empty
         key.sign_with_nonce(digest, nonce).should_not be_empty
         key.shared_secret(peer).size.should eq({{ entry[3] }})
@@ -185,8 +210,8 @@ end
           expected = original.shared_secret(peer)
 
           original.wipe
-          original.is_wiped?.should be_true
-          duplicate.is_wiped?.should be_false
+          original.wiped?.should be_true
+          duplicate.wiped?.should be_false
           duplicate.shared_secret(peer).should eq(expected)
           duplicate.sign("duplicate still works").should_not be_empty
 
@@ -195,8 +220,8 @@ end
           second_expected = second_original.shared_secret(peer)
 
           second_duplicate.wipe
-          second_duplicate.is_wiped?.should be_true
-          second_original.is_wiped?.should be_false
+          second_duplicate.wiped?.should be_true
+          second_original.wiped?.should be_false
           second_original.shared_secret(peer).should eq(second_expected)
           second_original.sign("original still works").should_not be_empty
         end
@@ -210,7 +235,7 @@ end
           nonce = Bytes.new({{ entry[3] }}) { |index| index == {{ entry[3] }} - 1 ? 7_u8 : 0_u8 }
 
           key.wipe
-          key.is_wiped?.should be_true
+          key.wiped?.should be_true
           key.to_slice.all?(&.zero?).should be_true
 
           error = expect_raises(Beryl::Crypto::KeyWiped) { key.sign("after wipe") }
@@ -280,7 +305,7 @@ end
       it "decapsulates a valid ciphertext before wiping" do
         key = {{ entry[0] }}::DecapsulationKey.generate
         encapsulation = key.encapsulation_key.encapsulate
-        key.is_wiped?.should be_false
+        key.wiped?.should be_false
         key.decapsulate(encapsulation.ciphertext).should eq(encapsulation.shared_secret)
       end
 
@@ -298,7 +323,7 @@ end
           key = {{ entry[0] }}::DecapsulationKey.generate
           encapsulation = key.encapsulation_key.encapsulate
           key.wipe
-          key.is_wiped?.should be_true
+          key.wiped?.should be_true
           key.seed.should be_nil
 
           error = expect_raises(Beryl::Crypto::KeyWiped) { key.decapsulate(encapsulation.ciphertext) }
@@ -426,9 +451,9 @@ describe Beryl::TLS::KeyExchange do
     end
 
     context "at the boundary: live exchange before wipe" do
-      it "reports is_wiped? as false" do
+      it "reports wiped? as false" do
         exchange : Beryl::TLS::KeyExchange = Beryl::TLS::X25519Exchange.new(Beryl::Crypto::V1::X25519::PrivateKey.generate)
-        exchange.is_wiped?.should be_false
+        exchange.wiped?.should be_false
       end
     end
 
@@ -454,9 +479,9 @@ describe Beryl::TLS::X25519Exchange do
     end
 
     context "at the boundary: live exchange state" do
-      it "reports is_wiped? as false before wipe" do
+      it "reports wiped? as false before wipe" do
         exchange = Beryl::TLS::X25519Exchange.new(Beryl::Crypto::V1::X25519::PrivateKey.generate)
-        exchange.is_wiped?.should be_false
+        exchange.wiped?.should be_false
       end
     end
 
@@ -465,11 +490,18 @@ describe Beryl::TLS::X25519Exchange do
         exchange = Beryl::TLS::X25519Exchange.new(Beryl::Crypto::V1::X25519::PrivateKey.generate)
         peer = Beryl::Crypto::V1::X25519::PrivateKey.generate.public_key.to_slice
         exchange.wipe
-        exchange.is_wiped?.should be_true
+        exchange.wiped?.should be_true
 
         error = expect_raises(Beryl::Crypto::KeyWiped) { exchange.shared_secret(peer) }
         error.message.should eq("this X25519 key exchange was wiped")
         expect_key_wiped("this X25519 key exchange was wiped") { exchange.public_key_bytes }
+      end
+
+      it "keeps duplicated exchanges consistent when either copy is wiped" do
+        peer = Beryl::Crypto::V1::X25519::PrivateKey.generate.public_key.to_slice
+        assert_exchange_dup_shares_wipe_state(peer, "this X25519 key exchange was wiped") do
+          Beryl::TLS::X25519Exchange.new(Beryl::Crypto::V1::X25519::PrivateKey.generate)
+        end
       end
     end
   end
@@ -485,9 +517,9 @@ describe Beryl::TLS::Secp256r1Exchange do
     end
 
     context "at the boundary: live exchange state" do
-      it "reports is_wiped? as false before wipe" do
+      it "reports wiped? as false before wipe" do
         exchange = Beryl::TLS::Secp256r1Exchange.new(Beryl::Crypto::V1::P256::PrivateKey.generate)
-        exchange.is_wiped?.should be_false
+        exchange.wiped?.should be_false
       end
     end
 
@@ -496,11 +528,18 @@ describe Beryl::TLS::Secp256r1Exchange do
         exchange = Beryl::TLS::Secp256r1Exchange.new(Beryl::Crypto::V1::P256::PrivateKey.generate)
         peer = Beryl::Crypto::V1::P256::PrivateKey.generate.public_key.to_uncompressed
         exchange.wipe
-        exchange.is_wiped?.should be_true
+        exchange.wiped?.should be_true
 
         error = expect_raises(Beryl::Crypto::KeyWiped) { exchange.shared_secret(peer) }
         error.message.should eq("this Secp256r1 key exchange was wiped")
         expect_key_wiped("this Secp256r1 key exchange was wiped") { exchange.public_key_bytes }
+      end
+
+      it "keeps duplicated exchanges consistent when either copy is wiped" do
+        peer = Beryl::Crypto::V1::P256::PrivateKey.generate.public_key.to_uncompressed
+        assert_exchange_dup_shares_wipe_state(peer, "this Secp256r1 key exchange was wiped") do
+          Beryl::TLS::Secp256r1Exchange.new(Beryl::Crypto::V1::P256::PrivateKey.generate)
+        end
       end
     end
   end
@@ -516,9 +555,9 @@ describe Beryl::TLS::Secp384r1Exchange do
     end
 
     context "at the boundary: live exchange state" do
-      it "reports is_wiped? as false before wipe" do
+      it "reports wiped? as false before wipe" do
         exchange = Beryl::TLS::Secp384r1Exchange.new(Beryl::Crypto::V1::P384::PrivateKey.generate)
-        exchange.is_wiped?.should be_false
+        exchange.wiped?.should be_false
       end
     end
 
@@ -527,17 +566,57 @@ describe Beryl::TLS::Secp384r1Exchange do
         exchange = Beryl::TLS::Secp384r1Exchange.new(Beryl::Crypto::V1::P384::PrivateKey.generate)
         peer = Beryl::Crypto::V1::P384::PrivateKey.generate.public_key.to_uncompressed
         exchange.wipe
-        exchange.is_wiped?.should be_true
+        exchange.wiped?.should be_true
 
         error = expect_raises(Beryl::Crypto::KeyWiped) { exchange.shared_secret(peer) }
         error.message.should eq("this Secp384r1 key exchange was wiped")
         expect_key_wiped("this Secp384r1 key exchange was wiped") { exchange.public_key_bytes }
+      end
+
+      it "keeps duplicated exchanges consistent when either copy is wiped" do
+        peer = Beryl::Crypto::V1::P384::PrivateKey.generate.public_key.to_uncompressed
+        assert_exchange_dup_shares_wipe_state(peer, "this Secp384r1 key exchange was wiped") do
+          Beryl::TLS::Secp384r1Exchange.new(Beryl::Crypto::V1::P384::PrivateKey.generate)
+        end
       end
     end
   end
 end
 
 describe Beryl::TLS::X25519MLKEM768Exchange do
+  describe "#wiped?" do
+    it "reports false while both component keys are live" do
+      exchange = Beryl::TLS::X25519MLKEM768Exchange.new(
+        Beryl::Crypto::V1::MLKEM768::DecapsulationKey.generate,
+        Beryl::Crypto::V1::X25519::PrivateKey.generate,
+      )
+      exchange.wiped?.should be_false
+    end
+
+    context "at the boundary: live exchange before wipe" do
+      it "stays false until wipe or either component key is wiped" do
+        exchange = Beryl::TLS::X25519MLKEM768Exchange.new(
+          Beryl::Crypto::V1::MLKEM768::DecapsulationKey.generate,
+          Beryl::Crypto::V1::X25519::PrivateKey.generate,
+        )
+        exchange.wiped?.should be_false
+      end
+    end
+
+    context "just past the boundary: after wiping the exchange" do
+      it "reports true and refuses subsequent use with KeyWiped" do
+        exchange = Beryl::TLS::X25519MLKEM768Exchange.new(
+          Beryl::Crypto::V1::MLKEM768::DecapsulationKey.generate,
+          Beryl::Crypto::V1::X25519::PrivateKey.generate,
+        )
+        exchange.wipe
+        exchange.wiped?.should be_true
+        error = expect_raises(Beryl::Crypto::KeyWiped) { exchange.public_key_bytes }
+        error.message.should eq("this X25519MLKEM768 key exchange was wiped")
+      end
+    end
+  end
+
   describe "#shared_secret" do
     it "produces public_key_bytes and derives the shared secret before wiping" do
       kem_key = Beryl::Crypto::V1::MLKEM768::DecapsulationKey.generate
@@ -550,12 +629,12 @@ describe Beryl::TLS::X25519MLKEM768Exchange do
     end
 
     context "at the boundary: live exchange state" do
-      it "reports is_wiped? as false before wipe" do
+      it "reports wiped? as false before wipe" do
         exchange = Beryl::TLS::X25519MLKEM768Exchange.new(
           Beryl::Crypto::V1::MLKEM768::DecapsulationKey.generate,
           Beryl::Crypto::V1::X25519::PrivateKey.generate,
         )
-        exchange.is_wiped?.should be_false
+        exchange.wiped?.should be_false
       end
     end
 
@@ -567,11 +646,37 @@ describe Beryl::TLS::X25519MLKEM768Exchange do
         )
         server_share = Bytes.new(Beryl::TLS::X25519MLKEM768Exchange::SERVER_KEY_EXCHANGE_BYTESIZE)
         exchange.wipe
-        exchange.is_wiped?.should be_true
+        exchange.wiped?.should be_true
 
         error = expect_raises(Beryl::Crypto::KeyWiped) { exchange.shared_secret(server_share) }
         error.message.should eq("this X25519MLKEM768 key exchange was wiped")
         expect_key_wiped("this X25519MLKEM768 key exchange was wiped") { exchange.public_key_bytes }
+      end
+
+      it "keeps duplicated exchanges consistent when either copy or either underlying key is wiped" do
+        server_share = Bytes.new(Beryl::TLS::X25519MLKEM768Exchange::SERVER_KEY_EXCHANGE_BYTESIZE)
+        assert_exchange_dup_shares_wipe_state(server_share, "this X25519MLKEM768 key exchange was wiped") do
+          Beryl::TLS::X25519MLKEM768Exchange.new(
+            Beryl::Crypto::V1::MLKEM768::DecapsulationKey.generate,
+            Beryl::Crypto::V1::X25519::PrivateKey.generate,
+          )
+        end
+
+        kem_only_key = Beryl::Crypto::V1::MLKEM768::DecapsulationKey.generate
+        x25519_live_key = Beryl::Crypto::V1::X25519::PrivateKey.generate
+        kem_wiped_exchange = Beryl::TLS::X25519MLKEM768Exchange.new(kem_only_key, x25519_live_key)
+        kem_only_key.wipe
+        kem_wiped_exchange.wiped?.should be_true
+        expect_key_wiped("this X25519MLKEM768 key exchange was wiped") { kem_wiped_exchange.public_key_bytes }
+        expect_key_wiped("this X25519MLKEM768 key exchange was wiped") { kem_wiped_exchange.shared_secret(server_share) }
+
+        kem_live_key = Beryl::Crypto::V1::MLKEM768::DecapsulationKey.generate
+        x25519_only_key = Beryl::Crypto::V1::X25519::PrivateKey.generate
+        x25519_wiped_exchange = Beryl::TLS::X25519MLKEM768Exchange.new(kem_live_key, x25519_only_key)
+        x25519_only_key.wipe
+        x25519_wiped_exchange.wiped?.should be_true
+        expect_key_wiped("this X25519MLKEM768 key exchange was wiped") { x25519_wiped_exchange.public_key_bytes }
+        expect_key_wiped("this X25519MLKEM768 key exchange was wiped") { x25519_wiped_exchange.shared_secret(server_share) }
       end
     end
   end
@@ -588,9 +693,9 @@ describe Beryl::TLS::MLKEM1024Exchange do
     end
 
     context "at the boundary: live exchange state" do
-      it "reports is_wiped? as false before wipe" do
+      it "reports wiped? as false before wipe" do
         exchange = Beryl::TLS::MLKEM1024Exchange.new(Beryl::Crypto::V1::MLKEM1024::DecapsulationKey.generate)
-        exchange.is_wiped?.should be_false
+        exchange.wiped?.should be_false
       end
     end
 
@@ -599,11 +704,18 @@ describe Beryl::TLS::MLKEM1024Exchange do
         exchange = Beryl::TLS::MLKEM1024Exchange.new(Beryl::Crypto::V1::MLKEM1024::DecapsulationKey.generate)
         server_share = Bytes.new(Beryl::TLS::MLKEM1024Exchange::SERVER_KEY_EXCHANGE_BYTESIZE)
         exchange.wipe
-        exchange.is_wiped?.should be_true
+        exchange.wiped?.should be_true
 
         error = expect_raises(Beryl::Crypto::KeyWiped) { exchange.shared_secret(server_share) }
         error.message.should eq("this MLKEM1024 key exchange was wiped")
         expect_key_wiped("this MLKEM1024 key exchange was wiped") { exchange.public_key_bytes }
+      end
+
+      it "keeps duplicated exchanges consistent when either copy is wiped" do
+        server_share = Bytes.new(Beryl::TLS::MLKEM1024Exchange::SERVER_KEY_EXCHANGE_BYTESIZE)
+        assert_exchange_dup_shares_wipe_state(server_share, "this MLKEM1024 key exchange was wiped") do
+          Beryl::TLS::MLKEM1024Exchange.new(Beryl::Crypto::V1::MLKEM1024::DecapsulationKey.generate)
+        end
       end
     end
   end
@@ -627,9 +739,9 @@ describe Beryl::TLS::ClientHandshake do
         server.should be_a(Beryl::TLS::Socket::Server)
       end
 
-      mlkem_key.is_wiped?.should be_true
-      hybrid_x25519_key.is_wiped?.should be_true
-      standalone_x25519_key.is_wiped?.should be_true
+      mlkem_key.wiped?.should be_true
+      hybrid_x25519_key.wiped?.should be_true
+      standalone_x25519_key.wiped?.should be_true
     end
 
     context "at the boundary: rejected cached session tickets taken before compatibility checks" do
@@ -727,11 +839,11 @@ describe Beryl::TLS::ClientHandshake do
         end
         error.message.should eq("simulated ClientHello write failure")
 
-        mlkem_key.is_wiped?.should be_true
+        mlkem_key.wiped?.should be_true
         mlkem_key.to_slice[0, 1152].all?(&.zero?).should be_true
-        hybrid_x25519_key.is_wiped?.should be_true
+        hybrid_x25519_key.wiped?.should be_true
         hybrid_x25519_key.to_slice.all?(&.zero?).should be_true
-        standalone_x25519_key.is_wiped?.should be_true
+        standalone_x25519_key.wiped?.should be_true
         standalone_x25519_key.to_slice.all?(&.zero?).should be_true
         accepted_psk.all?(&.zero?).should be_true
       end
@@ -778,7 +890,7 @@ describe Beryl::TLS::ClientHandshake do
         offer = Beryl::TLS::ClientHandshake::Offer.new(client_hello, message, [exchange] of Beryl::TLS::KeyExchange, nil)
         outcome = Beryl::TLS::ClientHandshake.new(record_layer, client_context, "localhost").complete(offer)
         outcome.cipher_suite.should eq(Beryl::TLS::CipherSuite::TLS_AES_128_GCM_SHA256)
-        x25519_key.is_wiped?.should be_true
+        x25519_key.wiped?.should be_true
         x25519_key.to_slice.all?(&.zero?).should be_true
       ensure
         client_io.close unless client_io.closed?
@@ -799,7 +911,7 @@ describe Beryl::TLS::ClientHandshake do
         handshake = Beryl::TLS::ClientHandshake.new(Beryl::TLS::RecordLayer.new(IO::Memory.new), client_context, "localhost")
         error = expect_raises(IO::EOFError) { handshake.complete(offer) }
         error.message.should eq("End of file reached")
-        x25519_key.is_wiped?.should be_true
+        x25519_key.wiped?.should be_true
         x25519_key.to_slice.all?(&.zero?).should be_true
       end
     end
@@ -820,7 +932,7 @@ describe Beryl::TLS::ClientHandshake do
         handshake = Beryl::TLS::ClientHandshake.new(Beryl::TLS::RecordLayer.new(IO::Memory.new), client_context, "localhost")
         error = expect_raises(IO::EOFError) { handshake.complete(offer) }
         error.message.should eq("End of file reached")
-        x25519_key.is_wiped?.should be_true
+        x25519_key.wiped?.should be_true
         x25519_key.to_slice.all?(&.zero?).should be_true
         psk.all?(&.zero?).should be_true
       end

@@ -56,7 +56,12 @@ module Beryl::Crypto::V1
     # time they are used.
     class PrivateKey
       @secret : Bytes
-      getter? is_wiped : Bool = false
+      @is_wiped = false
+
+      # True once this private key has been wiped with `wipe`.
+      def wiped? : Bool
+        @is_wiped
+      end
 
       # Returns a new private key from `Random::Secure`.
       def self.generate : self

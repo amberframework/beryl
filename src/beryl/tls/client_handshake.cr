@@ -485,8 +485,10 @@ module Beryl::TLS
       ticket = @context.session_cache.take(hostname)
       return nil unless ticket
       # Resumption skips certificate checks, so a ticket is used only by a
-      # context with a compatible cipher-suite hash, the same verifier, and
-      # matching CNSA 2.0 profile status. A rejected ticket's PSK is wiped
+      # context with a compatible cipher-suite hash, the same verifier, and,
+      # when this context requires the CNSA 2.0 profile, a ticket established
+      # under that profile (a general context may still resume a
+      # profile-established ticket). A rejected ticket's PSK is wiped
       # immediately instead of waiting for the handshake to finish.
       if !@context.list_of_cipher_suites.any? { |suite| suite.hash_algorithm == ticket.cipher_suite.hash_algorithm } ||
          !ticket.certificate_verifier.same?(@context.certificate_verifier) ||

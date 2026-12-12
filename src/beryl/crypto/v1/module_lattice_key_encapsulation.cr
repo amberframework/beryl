@@ -262,9 +262,14 @@ module Beryl::Crypto::V1
         # d ‖ z, kept when the key came from its seeds.
         @seed = StaticArray(UInt8, 64).new(0_u8)
         @has_seed = false
-        getter? is_wiped : Bool = false
+        @is_wiped = false
 
         getter encapsulation_key : EncapsulationKey
+
+        # True once this decapsulation key has been wiped with `wipe`.
+        def wiped? : Bool
+          @is_wiped
+        end
 
         # Returns a new key from 32-byte seeds d and z drawn from
         # `Random::Secure` (ML-KEM.KeyGen, FIPS 203 Algorithm 19).

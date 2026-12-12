@@ -54,7 +54,6 @@ module Beryl::TLS
     record Response, server_key_exchange : Bytes, shared_secret : Bytes
 
     getter group : NamedGroup
-    getter? is_wiped : Bool = false
 
     def initialize(@group : NamedGroup)
     end
@@ -118,13 +117,16 @@ module Beryl::TLS
     # order (§4.2.8.2, RFC 7748 §6.1).
     abstract def shared_secret(peer_key_exchange : Bytes) : Bytes
 
+    # True once any private key held by this exchange has been wiped.
+    abstract def wiped? : Bool
+
     # Overwrites the private keys with zeros. Calling it again does
     # nothing more; `public_key_bytes` and `shared_secret` raise
     # `Beryl::Crypto::KeyWiped` afterward.
     abstract def wipe : Nil
 
     protected def refuse_if_wiped : Nil
-      raise Crypto::KeyWiped.new("this #{@group} key exchange was wiped") if @is_wiped
+      raise Crypto::KeyWiped.new("this #{@group} key exchange was wiped") if wiped?
     end
   end
 
@@ -148,8 +150,12 @@ module Beryl::TLS
         raise Error.new("an X25519 share of small order", AlertDescription::IllegalParameter)
     end
 
+    # True once the X25519 private key has been wiped.
+    def wiped? : Bool
+      @private_key.wiped?
+    end
+
     def wipe : Nil
-      @is_wiped = true
       @private_key.wipe
     end
   end
@@ -191,8 +197,12 @@ module Beryl::TLS
       end
     end
 
+    # True once either the ML-KEM-768 decapsulation key or the X25519 private key has been wiped.
+    def wiped? : Bool
+      @decapsulation_key.wiped? || @x25519_key.wiped?
+    end
+
     def wipe : Nil
-      @is_wiped = true
       @decapsulation_key.wipe
       @x25519_key.wipe
     end
@@ -295,8 +305,12 @@ module Beryl::TLS
       @decapsulation_key.decapsulate(peer_key_exchange)
     end
 
+    # True once the ML-KEM-1024 decapsulation key has been wiped.
+    def wiped? : Bool
+      @decapsulation_key.wiped?
+    end
+
     def wipe : Nil
-      @is_wiped = true
       @decapsulation_key.wipe
     end
 
@@ -336,8 +350,12 @@ module Beryl::TLS
       @private_key.shared_secret(peer)
     end
 
+    # True once the P-256 private key has been wiped.
+    def wiped? : Bool
+      @private_key.wiped?
+    end
+
     def wipe : Nil
-      @is_wiped = true
       @private_key.wipe
     end
   end
@@ -373,9 +391,13 @@ module Beryl::TLS
       @private_key.shared_secret(peer)
     end
 
+    # True once the P-384 private key has been wiped.
+    def wiped? : Bool
+      @private_key.wiped?
+    end
+
     # Overwrites the P-384 private scalar with zeros.
     def wipe : Nil
-      @is_wiped = true
       @private_key.wipe
     end
   end
