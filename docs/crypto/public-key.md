@@ -11,7 +11,7 @@ Status: milestone B3 (make it work) of the Beryl cryptography plan, and mileston
 | `X25519` | `DiffieHellmanOverCurve25519` | key agreement | RFC 7748 |
 | `Ed25519` | `EdwardsCurveSignaturesOverCurve25519` | signing and verification (pure Ed25519) | RFC 8032 |
 | `P256` | `EllipticCurveP256` | ECDSA signing (RFC 6979 nonces) and verification, ECDH | FIPS 186-5, SP 800-186, RFC 6979, SEC 1 |
-| `P384` | `EllipticCurveP384` | ECDSA verification | FIPS 186-5, SP 800-186 |
+| `P384` | `EllipticCurveP384` | ECDSA with SHA-384 and RFC 6979 nonces, ECDH | FIPS 186-5, SP 800-186 |
 
 ```crystal
 require "beryl"
@@ -41,7 +41,7 @@ Bytes that are not a key raise `Beryl::Crypto::InvalidPublicKey` or `InvalidPriv
 - **ECDSA signatures are strict DER:** short length forms only, minimal positive INTEGERs, nothing after the SEQUENCE.
 - **Hybrid points (prefix 0x06 or 0x07) are refused**, as RFC 5480 §2.2 requires; OpenSSL reads them. The differential checks that Beryl refuses each one and that OpenSSL's verdict equals Beryl's on the same point written uncompressed.
 - **P-256 signing is deterministic** (RFC 6979 with HMAC over the curve's hash), so a broken random source cannot leak the key through a repeated nonce.
-- **P-384 is verification only** (certificate chains need it); signing waits for a user.
+- **P-384** signs and agrees on keys with the same constant-time code as P-256 (`define_prime_order_curve_keys`); its ECDH is the `secp384r1` TLS key exchange a peer may ask for. Its timing checks (generator multiplication and shared secret, scalar 1 against random scalars; signing, nonce 1 against random nonces) run beside P-256's in `spec/constant_time/public_key_timing_spec.cr`, and the Valgrind and LLVM IR secret-flow probes cover its key generation, signing and ECDH.
 
 ### How the code avoids leaking secrets
 
@@ -60,7 +60,7 @@ Bytes that are not a key raise `Beryl::Crypto::InvalidPublicKey` or `InvalidPriv
 
 ### How it is tested
 
-#### Published vectors: 2,957 cases
+#### Published vectors: 3,747 cases
 
 | Algorithm | NIST CAVP | RFC | Wycheproof | Total |
 |---|---|---|---|---|
@@ -68,9 +68,10 @@ Bytes that are not a key raise `Beryl::Crypto::InvalidPublicKey` or `InvalidPriv
 | Ed25519 | | 5 | 210 | 215 |
 | P-256 ECDH | | | 355 | 355 |
 | P-256 ECDSA | 157 | 10 | 746 | 913 |
+| P-384 ECDH | | | 790 | 790 |
 | P-384 ECDSA | 157 | 10 | 784 | 951 |
 
-The slow suite (`--tag slow`) also runs the RFC 7748 iteration to 1,000,000 steps. Every Wycheproof `valid` case is accepted and every `invalid` case refused; `acceptable` cases are printed with the decision taken. Two Wycheproof files (`x25519_test.json`, `ecdh_secp256r1_ecpoint_test.json`) carry private-key fields that match the commit secret scan, so they are not committed; `scripts/fetch_vectors.rb --missing` installs them and checks their sha256.
+The slow suite (`--tag slow`) also runs the RFC 7748 iteration to 1,000,000 steps. Every Wycheproof `valid` case is accepted and every `invalid` case refused; `acceptable` cases are printed with the decision taken. Three Wycheproof files (`x25519_test.json`, `ecdh_secp256r1_ecpoint_test.json`, `ecdh_secp384r1_ecpoint_test.json`) carry private-key fields that match the commit secret scan, so they are not committed; `scripts/fetch_vectors.rb --missing` installs them and checks their sha256.
 
 #### Differential against OpenSSL
 
@@ -82,12 +83,13 @@ The slow suite (`--tag slow`) also runs the RFC 7748 iteration to 1,000,000 step
 | Ed25519 | 200,000 (key, signature, verdict) | 200,000 | 0 |
 | P-256 ECDH | 200,000 | altered points | 0 |
 | P-256 ECDSA | 200,000 (each side verifies the other) | 200,000 | 0 |
-| P-384 ECDSA | 200,000 | 200,000 | 0 |
+| P-384 ECDH | 200,000 | altered points | 0 |
+| P-384 ECDSA | 200,000 (each side verifies the other) | 200,000 | 0 |
 | Wycheproof, X25519 and Ed25519 | every case | | same verdict as OpenSSL |
 
 #### Constant time, three methods
 
-- **Timing** (`spec/constant_time/public_key_timing_spec.cr`, dudect method, |t| below 4.5): X25519 multiplication and public key, Ed25519 key derivation and signing, P-256 generator and shared-secret multiplication, signing and the RFC 6979 nonce, each under a fixed secret (all zero, or 1) against random secrets. 1,000,000 measurements per class on the build Mac; CI runs 100,000, pinned to one core, and logs the processor. Each check is decided by two runs out of three, each a fresh measurement: two runs under 4.5 pass, two at 4.5 or more are a leak.
+- **Timing** (`spec/constant_time/public_key_timing_spec.cr`, dudect method, |t| below 4.5): X25519 multiplication and public key, Ed25519 key derivation and signing, P-256 and P-384 generator and shared-secret multiplication and signing, and the RFC 6979 nonce, each under a fixed secret (all zero, or 1) against random secrets. 1,000,000 measurements per class on the build Mac; CI runs 100,000, pinned to one core, and logs the processor. Each check is decided by two runs out of three, each a fresh measurement: two runs under 4.5 pass, two at 4.5 or more are a leak.
 - **Memory checker** (`spec/probes/secret_taint.cr` under Valgrind): the keys, seeds and scalars are undefined memory; Memcheck reports any branch or address computed from them. The points where a verdict or a signature is meant to become public tell Memcheck so.
 - **Compiled code** (`scripts/check_secret_flow.rb` on the optimized LLVM IR): secrets passed by value (limbs, points) are followed as well as those in buffers; a planted table lookup indexed by a limb must be reported.
 
