@@ -239,8 +239,9 @@ module Beryl::Certificates
     # it cannot be opened or is not a regular file. Enforces both
     # *largest_file_bytesize* and *remaining_total_bytesize* before reading
     # (from the open descriptor's reported size) and again while reading (at
-    # most one byte past the smaller applicable allowance), so a large or
-    # growing file cannot allocate past either limit.
+    # most one byte past the smaller applicable allowance, with descriptor
+    # read buffering disabled), so a large or growing file cannot allocate or
+    # read ahead past either limit.
     private def self.read_certificate_file(directory : Path,
                                            name : String,
                                            largest_file_bytesize : Int32,
@@ -255,26 +256,41 @@ module Beryl::Certificates
           Log.debug { "skipped #{path}: it is a #{file_status.type.to_s.downcase}, not a regular file" }
           return nil
         end
-        if file_status.size > largest_file_bytesize
-          raise Error.new("#{path} has #{file_status.size} bytes; the limit for a certificate file is #{largest_file_bytesize}")
-        end
-        if file_status.size > remaining_total_bytesize
-          raise Error.new("the certificate files in #{directory} pass #{largest_total_bytesize} bytes together")
-        end
-        read_limit = Math.min(largest_file_bytesize.to_i64, remaining_total_bytesize)
-        text = IO::Sized.new(file, read_size: read_limit.to_u64 + 1).gets_to_end
-        if text.bytesize > largest_file_bytesize
-          raise Error.new("#{path} grew past #{largest_file_bytesize} bytes while it was read")
-        end
-        if text.bytesize > remaining_total_bytesize
-          raise Error.new("the certificate files in #{directory} pass #{largest_total_bytesize} bytes together")
-        end
-        text
+        read_bounded_file(file, directory, path, file_status.size, largest_file_bytesize, remaining_total_bytesize, largest_total_bytesize)
       rescue error : IO::Error
         raise Error.new("cannot read the certificate file #{path}: #{error.message}")
       ensure
         file.close
       end
+    end
+
+    # :nodoc:
+    # Reads *file* up to one byte past the smaller of *largest_file_bytesize*
+    # and *remaining_total_bytesize*, disabling read buffering on the
+    # descriptor first so the kernel read cannot advance past that allowance.
+    def self.read_bounded_file(file : IO::FileDescriptor,
+                               directory : Path,
+                               path : Path,
+                               reported_size : Int64,
+                               largest_file_bytesize : Int32,
+                               remaining_total_bytesize : Int64,
+                               largest_total_bytesize : Int32) : String
+      if reported_size > largest_file_bytesize
+        raise Error.new("#{path} has #{reported_size} bytes; the limit for a certificate file is #{largest_file_bytesize}")
+      end
+      if reported_size > remaining_total_bytesize
+        raise Error.new("the certificate files in #{directory} pass #{largest_total_bytesize} bytes together")
+      end
+      file.read_buffering = false
+      read_limit = Math.min(largest_file_bytesize.to_i64, remaining_total_bytesize)
+      text = IO::Sized.new(file, read_size: read_limit.to_u64 + 1).gets_to_end
+      if text.bytesize > largest_file_bytesize
+        raise Error.new("#{path} grew past #{largest_file_bytesize} bytes while it was read")
+      end
+      if text.bytesize > remaining_total_bytesize
+        raise Error.new("the certificate files in #{directory} pass #{largest_total_bytesize} bytes together")
+      end
+      text
     end
 
     # Opens *path* for reading, following links, or returns nil (logged)

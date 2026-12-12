@@ -115,6 +115,13 @@ describe Beryl::Certificates::TrustStore do
         padded = root + ("#" * (above_default - root.bytesize))
         Beryl::Certificates::TrustStore.from_pem(padded, largest_text_bytesize: above_default).size.should eq(1)
       end
+
+      it "reads a known valid root with largest_text_bytesize: Int32::MAX and returns the exact anchor" do
+        root_certificate = Beryl::Certificates::TrustStore.mozilla.list_of_certificates.first
+        store = Beryl::Certificates::TrustStore.from_pem(root_certificate.to_pem, largest_text_bytesize: Int32::MAX)
+        store.size.should eq(1)
+        store.list_of_certificates.map(&.encoded).should eq([root_certificate.encoded])
+      end
     end
 
     context "just past the boundary: largest_text_bytesize" do

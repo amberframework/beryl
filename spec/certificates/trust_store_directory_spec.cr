@@ -394,6 +394,35 @@ describe Beryl::Certificates::TrustStore do
         end
       end
 
+      it "disables descriptor read buffering so an understated file does not read ahead past the allowance + 1 byte" do
+        with_directory do |directory|
+          path = directory / "00000001.0"
+          File.write(path, "#" * 65_536)
+          # Aggregate allowance (100 bytes) smaller than per-file limit, with understated size 0.
+          File.open(path, "r") do |file|
+            file.read_buffering?.should be_true
+            expect_raises(Beryl::Certificates::Error, /pass 100 bytes together/) do
+              TrustStore.read_bounded_file(file, directory, path, 0_i64, 1_000_000, 100_i64, 100)
+            end
+            file.read_buffering?.should be_false
+            {% if flag?(:unix) %}
+              LibC.lseek(file.fd, 0, IO::Seek::Current.value).should eq(101)
+            {% end %}
+          end
+          # Per-file allowance (100 bytes) smaller than aggregate limit, with understated size 0.
+          File.open(path, "r") do |file|
+            file.read_buffering?.should be_true
+            expect_raises(Beryl::Certificates::Error, /00000001\.0 grew past 100 bytes while it was read/) do
+              TrustStore.read_bounded_file(file, directory, path, 0_i64, 100, 1_000_000_i64, 1_000_000)
+            end
+            file.read_buffering?.should be_false
+            {% if flag?(:unix) %}
+              LibC.lseek(file.fd, 0, IO::Seek::Current.value).should eq(101)
+            {% end %}
+          end
+        end
+      end
+
       {% if flag?(:linux) %}
         it "catches a file whose size is not its length (/proc/self/maps) at both per-file and aggregate read-time caps" do
           with_directory do |directory|
