@@ -48,7 +48,7 @@ Beryl::Certificates.verify_server_chain(chain, hostname: "example.com") # => the
 The calls on `Beryl::Crypto` always use the algorithm Beryl recommends today. `Beryl::Crypto::V1` names each algorithm exactly, and `Beryl::Crypto::Compatibility` holds the old ones that existing formats still need.
 
 > [!NOTE]
-> Beryl is opt-in today. It becomes a default in Amber once its own gates pass, and every pull request must pass them to merge. Beryl has the hashes, MACs, AEADs, public-key algorithms and certificate validation below, and TLS 1.3 as a client and a server ([docs/tls.md](docs/tls.md), [CHANGELOG.md](CHANGELOG.md)).
+> Beryl is opt-in today. It becomes a default in Amber once its own gates pass, and every pull request must pass the gates that cover its changed paths to merge (pushes to `main` and release pull requests run them all). Beryl has the hashes, MACs, AEADs, public-key algorithms and certificate validation below, and TLS 1.3 as a client and a server ([docs/tls.md](docs/tls.md), [CHANGELOG.md](CHANGELOG.md)).
 
 ## What's inside
 
@@ -161,12 +161,13 @@ Every row, with operations per second and its paired 95% interval, and how to re
 
 ```mermaid
 flowchart LR
-    pr(["Pull request"]) --> vectors["Published vectors<br/>NIST CAVP, RFCs, Wycheproof,<br/>x509-limbo"]
-    pr --> diff["Differential against OpenSSL<br/>ciphers, curves, RSA,<br/>certificates, random inputs"]
-    pr --> ct["Constant time, three ways<br/>dudect timing, Valgrind taint,<br/>LLVM IR checker"]
-    pr --> fiat["fiat-crypto equality<br/>every field function and<br/>its assembly"]
-    pr --> link["Linkage probe<br/>no libssl, no libcrypto"]
-    pr --> fuzz["DER fuzzer<br/>1,000,000 mutated inputs"]
+    pr(["Pull request / main"]) --> select["Path selector<br/>affected checks on PRs,<br/>all checks on main & release"]
+    select --> vectors["Published vectors<br/>NIST CAVP, ACVP, RFCs,<br/>Wycheproof, x509-limbo"]
+    select --> diff["Differential against OpenSSL<br/>ciphers, curves, RSA, ML-KEM,<br/>certificates, random inputs"]
+    select --> ct["Constant time, three ways<br/>dudect timing, Valgrind taint,<br/>LLVM IR checker"]
+    select --> fiat["fiat-crypto equality<br/>every field function and<br/>its assembly"]
+    select --> link["Linkage probe<br/>no libssl, no libcrypto"]
+    select --> fuzz["DER & TLS fuzzers, interop<br/>1,000,000 DER, 200,000 TLS,<br/>OpenSSL/curl/Go, BoGo, tlsfuzzer"]
     vectors --> merge(["Merge"])
     diff --> merge
     ct --> merge
@@ -176,12 +177,12 @@ flowchart LR
     classDef step fill:#FFFDF9,stroke:#D9AD7E,color:#211914
     classDef brass fill:#FFC777,stroke:#A93D08,color:#211914
     classDef gate fill:#F47A16,stroke:#A93D08,color:#211914
-    class vectors,diff,fiat,link,fuzz step
+    class select,vectors,diff,fiat,link,fuzz step
     class pr,merge brass
     class ct gate
 ```
 
-CI runs these on Linux x86-64 and Linux AArch64 for every pull request ([ci.yml](.github/workflows/ci.yml)); the one exception is the hash differential, below.
+CI ([ci.yml](.github/workflows/ci.yml)) runs the complete suite on Linux x86-64 and Linux AArch64 on every push to `main`, manual dispatch, release-branch pull request, and shared-core change (with the hash differential on request, below); other pull requests run every check affected by their changed paths ([scripts/ci_changes.rb](scripts/ci_changes.rb)) and fall back to the complete suite if selection fails.
 
 - **Published vectors and Wycheproof.** 4,957 cases for the hashes and MACs, 2,957 for the curves, the NIST CAVP and Wycheproof files for the ciphers and RSA, and 5,947 Wycheproof cases whose keys are read from DER. Every vector file is pinned by sha256 and checked again before it is read.
 - **x509-limbo.** Of its 9,807 cases, 9,799 run and every one matches its expected result, the six ML-DSA cases of RFC 9881 among them; the 8 skipped are printed with the reason.
