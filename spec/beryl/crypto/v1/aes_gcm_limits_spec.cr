@@ -151,24 +151,54 @@ describe Beryl::Crypto::V1::AuthenticatedEncryption do
           error.message.should eq(expected_8)
         end
 
-        # Overflow-safe pre-allocation rejection: a synthetic Int32::MAX slice is
-        # never dereferenced or allocated and never raises OverflowError.
+        # Overflow-safe pre-allocation rejection: synthetic Int32::MAX slices
+        # combined with nonempty AAD (widened Int64 length strictly > Int32::MAX)
+        # are rejected before allocation for both 4-byte and 8-byte tags.
         huge_slice = Slice.new(Pointer(UInt8).null, Int32::MAX)
-        error = expect_raises(Beryl::Crypto::MessageTooLong) do
-          cipher4.encrypt(huge_slice, nonce: nonce4)
-        end
-        error.message.should eq("AES-GCM with a 4-byte tag takes at most 1024 bytes of message and associated data, not #{Int32::MAX}")
+        aad_100 = Bytes.new(100, 0x11_u8)
+        widened_encrypt = Int32::MAX.to_i64 + aad_100.size
 
-        error = expect_raises(Beryl::Crypto::MessageTooLong) do
-          cipher4.encrypt(huge_slice, into: Bytes.empty, nonce: nonce4)
+        [{cipher4, 4, "a", 1024, nonce4}, {cipher8, 8, "an", 32_768, nonce8}].each do |short_cipher, tag_size, article, cap, short_nonce|
+          expected_huge = "AES-GCM with #{article} #{tag_size}-byte tag takes at most #{cap} bytes of message and associated data, not #{widened_encrypt}"
+          error = expect_raises(Beryl::Crypto::MessageTooLong) do
+            short_cipher.encrypt(huge_slice, nonce: short_nonce, associated_data: aad_100)
+          end
+          error.message.should eq(expected_huge)
+
+          error = expect_raises(Beryl::Crypto::MessageTooLong) do
+            short_cipher.encrypt(huge_slice, into: Bytes.empty, nonce: short_nonce, associated_data: aad_100)
+          end
+          error.message.should eq(expected_huge)
         end
-        error.message.should eq("AES-GCM with a 4-byte tag takes at most 1024 bytes of message and associated data, not #{Int32::MAX}")
+
+        # Shared AEAD output-size edges at exact Int32::MAX and Int32::MAX + 1:
+        # for a 16-byte tag, Int32::MAX - 16 (2,147,483,631) is the largest
+        # valid plaintext length and Int32::MAX - 15 (2,147,483,632) is the
+        # first invalid length.
+        Beryl::Crypto::V1::AuthenticatedEncryption.checked_encrypted_bytesize(Int32::MAX - 16, 16).should eq(Int32::MAX)
+        error = expect_raises(Beryl::Crypto::MessageTooLong) do
+          Beryl::Crypto::V1::AuthenticatedEncryption.checked_encrypted_bytesize(Int32::MAX - 15, 16)
+        end
+        error.message.should eq("the encrypted message is #{Int32::MAX.to_i64 + 1} bytes, which exceeds the largest slice size")
 
         cipher16 = Beryl::Crypto::V1::AESGCM.new(key8)
+        max_valid_plaintext = Slice.new(Pointer(UInt8).null, Int32::MAX - 16)
+        first_invalid_plaintext = Slice.new(Pointer(UInt8).null, Int32::MAX - 15)
+
         error = expect_raises(Beryl::Crypto::MessageTooLong) do
-          cipher16.encrypt(huge_slice, nonce: nonce8)
+          cipher16.encrypt(first_invalid_plaintext, nonce: nonce8)
         end
-        error.message.should eq("the encrypted message is #{Int32::MAX.to_i64 + 16} bytes, which exceeds the largest slice size")
+        error.message.should eq("the encrypted message is #{Int32::MAX.to_i64 + 1} bytes, which exceeds the largest slice size")
+
+        error = expect_raises(Beryl::Crypto::OutputSizeMismatch) do
+          cipher16.encrypt(max_valid_plaintext, into: Bytes.empty, nonce: nonce8)
+        end
+        error.message.should eq("the encrypted message is #{Int32::MAX} bytes, the buffer holds 0")
+
+        error = expect_raises(Beryl::Crypto::OutputSizeMismatch) do
+          cipher16.encrypt(first_invalid_plaintext, into: Bytes.empty, nonce: nonce8)
+        end
+        error.message.should eq("the encrypted message is #{Int32::MAX.to_i64 + 1} bytes, the buffer holds 0")
       end
 
       it "refuses the (2^32 + 1)th encryption for every nonce length in both mixed orders with InvocationLimitReached (§8.3)" do
@@ -277,12 +307,20 @@ describe Beryl::Crypto::V1::AuthenticatedEncryption do
           marker.all?(&.zero?).should be_true
         end
 
-        # Pre-allocation rejection on allocating decrypt with synthetic Int32::MAX slice.
+        # Pre-allocation overflow-safe rejection on allocating decrypt for both
+        # 4-byte and 8-byte tags with nonempty AAD exceeding Int32::MAX combined.
         huge_sealed = Slice.new(Pointer(UInt8).null, Int32::MAX)
+        aad_100 = Bytes.new(100, 0x11_u8)
         error = expect_raises(Beryl::Crypto::MessageTooLong) do
-          cipher4.decrypt(huge_sealed, nonce: nonce4)
+          cipher4.decrypt(huge_sealed, nonce: nonce4, associated_data: aad_100)
         end
-        error.message.should eq("AES-GCM with a 4-byte tag takes at most 1024 bytes of message and associated data, not #{Int32::MAX - 4}")
+        error.message.should eq("AES-GCM with a 4-byte tag takes at most 1024 bytes of message and associated data, not #{Int32::MAX.to_i64 - 4 + 100}")
+
+        cipher8_huge = Beryl::Crypto::V1::AESGCM.new(Bytes.new(32, 0x51_u8), tag_bytesize: 8)
+        error = expect_raises(Beryl::Crypto::MessageTooLong) do
+          cipher8_huge.decrypt(huge_sealed, nonce: nonce4, associated_data: aad_100)
+        end
+        error.message.should eq("AES-GCM with an 8-byte tag takes at most 32768 bytes of message and associated data, not #{Int32::MAX.to_i64 - 8 + 100}")
 
         # 2,049th decryption (4-byte tag) after end-to-end 2,048 decryptions.
         fresh = Beryl::Crypto::V1::AESGCM.new(key4, tag_bytesize: 4)
@@ -435,6 +473,20 @@ describe Beryl::Crypto::V1::AuthenticatedEncryption do
           cipher8.authentic?(sealed_64, nonce: nonce8)
         end
         error.message.should eq("AES-GCM with an 8-byte tag allows at most 4294967296 decryptions under one key (SP 800-38D Appendix C)")
+
+        # Overflow-safe pre-allocation rejection on authentic? for both short
+        # tag sizes with nonempty AAD exceeding Int32::MAX combined.
+        huge_sealed = Slice.new(Pointer(UInt8).null, Int32::MAX)
+        aad_100 = Bytes.new(100, 0x11_u8)
+        error = expect_raises(Beryl::Crypto::MessageTooLong) do
+          cipher4.authentic?(huge_sealed, nonce: nonce4, associated_data: aad_100)
+        end
+        error.message.should eq("AES-GCM with a 4-byte tag takes at most 1024 bytes of message and associated data, not #{Int32::MAX.to_i64 - 4 + 100}")
+
+        error = expect_raises(Beryl::Crypto::MessageTooLong) do
+          cipher8.authentic?(huge_sealed, nonce: nonce8, associated_data: aad_100)
+        end
+        error.message.should eq("AES-GCM with an 8-byte tag takes at most 32768 bytes of message and associated data, not #{Int32::MAX.to_i64 - 8 + 100}")
       end
     end
   end

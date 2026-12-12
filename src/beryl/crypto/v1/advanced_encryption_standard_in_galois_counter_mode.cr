@@ -39,13 +39,17 @@ module Beryl::Crypto::V1
 
     # SP 800-38D Appendix C Table 1 (32-bit tags, row 6): at most 2^10 bytes
     # of ciphertext and associated data per packet, and at most 2^11
-    # authenticated decryptions under one key.
+    # authenticated decryptions under one key. Accounting is per cipher
+    # instance; callers sharing one key across instances remain responsible
+    # for enforcing the aggregate decryption limit across them.
     SHORT_TAG_32_BIT_LARGEST_PACKET_BYTESIZE = 1_024
     SHORT_TAG_32_BIT_MOST_DECRYPTIONS        = 1_u64 << 11
 
     # SP 800-38D Appendix C Table 2 (64-bit tags, row 1): at most 2^15 bytes
     # of ciphertext and associated data per packet, and at most 2^32
-    # authenticated decryptions under one key.
+    # authenticated decryptions under one key. Accounting is per cipher
+    # instance; callers sharing one key across instances remain responsible
+    # for enforcing the aggregate decryption limit across them.
     SHORT_TAG_64_BIT_LARGEST_PACKET_BYTESIZE = 32_768
     SHORT_TAG_64_BIT_MOST_DECRYPTIONS        = 1_u64 << 32
 

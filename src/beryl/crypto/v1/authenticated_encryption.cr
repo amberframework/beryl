@@ -111,6 +111,18 @@ module Beryl::Crypto::V1
       compute_tag(nonce, associated_data, ciphertext, full_tag)
     end
 
+    # :nodoc:
+    #
+    # Returns the encrypted slice size (`plaintext_bytesize + tag_bytesize`) as
+    # `Int32`, or raises `MessageTooLong` when it exceeds `Int32::MAX`.
+    def self.checked_encrypted_bytesize(plaintext_bytesize : Int32, tag_bytesize : Int32) : Int32
+      expected_size = plaintext_bytesize.to_i64 + tag_bytesize
+      if expected_size > Int32::MAX
+        raise MessageTooLong.new("the encrypted message is #{expected_size} bytes, which exceeds the largest slice size")
+      end
+      expected_size.to_i32
+    end
+
     # Returns *plaintext* encrypted under *nonce*: the ciphertext, then the
     # tag.
     def encrypt(plaintext : Bytes | String, *, nonce : Bytes, associated_data : Bytes | String = Bytes.empty) : Bytes
@@ -119,11 +131,8 @@ module Beryl::Crypto::V1
       ensure_nonce_is_accepted(nonce)
       associated_data_bytes = associated_data.to_slice
       ensure_encryption_packet_size_is_within_limits(plaintext_bytes.size, associated_data_bytes.size)
-      expected_size = plaintext_bytes.size.to_i64 + @tag_bytesize
-      if expected_size > Int32::MAX
-        raise MessageTooLong.new("the encrypted message is #{expected_size} bytes, which exceeds the largest slice size")
-      end
-      ciphertext_and_tag = Bytes.new(expected_size.to_i32)
+      expected_size = AuthenticatedEncryption.checked_encrypted_bytesize(plaintext_bytes.size, @tag_bytesize)
+      ciphertext_and_tag = Bytes.new(expected_size)
       encrypt(plaintext_bytes, into: ciphertext_and_tag, nonce: nonce, associated_data: associated_data_bytes)
       ciphertext_and_tag
     end
