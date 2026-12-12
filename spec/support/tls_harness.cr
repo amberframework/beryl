@@ -20,11 +20,52 @@ module TlsHarness
     end
   end
 
+  # Reads through *io* and counts the plaintext handshake records the peer
+  # sent: before the handshake keys, each is one ClientHello.
+  class ClientHelloCountingIO < IO
+    getter received = IO::Memory.new
+
+    def initialize(@io : IO)
+    end
+
+    def read(slice : Bytes) : Int32
+      count = @io.read(slice)
+      @received.write(slice[0, count])
+      count
+    end
+
+    def write(slice : Bytes) : Nil
+      @io.write(slice)
+    end
+
+    def flush : Nil
+      @io.flush
+    end
+
+    def close : Nil
+      @io.close
+    end
+
+    # The number of ClientHello records read: plaintext handshake records
+    # (type 22) whose first message is a ClientHello (type 1).
+    def client_hello_count : Int32
+      bytes = @received.to_slice
+      count = 0
+      offset = 0
+      while offset + 5 <= bytes.size
+        count += 1 if bytes[offset] == 22 && offset + 5 < bytes.size && bytes[offset + 5] == 1
+        offset += 5 + ((bytes[offset + 3].to_i << 8) | bytes[offset + 4].to_i)
+      end
+      count
+    end
+  end
+
   # Randomness that hands out queued values first, then real ones.
   class FixedRandomness < Beryl::TLS::HandshakeRandomness
     getter list_of_byte_strings = [] of Bytes
     getter list_of_x25519_keys = [] of Beryl::Crypto::V1::X25519::PrivateKey
     getter list_of_p256_keys = [] of Beryl::Crypto::V1::P256::PrivateKey
+    getter list_of_p384_keys = [] of Beryl::Crypto::V1::P384::PrivateKey
     getter list_of_mlkem768_keys = [] of Beryl::Crypto::V1::MLKEM768::DecapsulationKey
     getter list_of_mlkem1024_keys = [] of Beryl::Crypto::V1::MLKEM1024::DecapsulationKey
 
@@ -42,6 +83,10 @@ module TlsHarness
 
     def generate_p256_key : Beryl::Crypto::V1::P256::PrivateKey
       @list_of_p256_keys.shift? || super
+    end
+
+    def generate_p384_key : Beryl::Crypto::V1::P384::PrivateKey
+      @list_of_p384_keys.shift? || super
     end
 
     def generate_mlkem768_key : Beryl::Crypto::V1::MLKEM768::DecapsulationKey
