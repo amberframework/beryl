@@ -102,11 +102,27 @@ describe TimingLeakMeasurement do
       measurement.list_of_run_summaries.size.should eq(3)
       measurement.list_of_absolute_t.size.should eq(3)
       measurement.list_of_run_summaries.each do |summary|
+        summary.first_class_count.should eq(10_240_i64)
+        summary.second_class_count.should eq(10_240_i64)
         summary.signed_t.should be > TimingLeakMeasurement::LEAK_THRESHOLD
         summary.first_class_mean_nanoseconds.should be > summary.second_class_mean_nanoseconds
       end
       measurement.shows_no_leak?.should be_false
       measurement.replay.stream.should eq(90_u64)
+    end
+
+    it "rounds non-multiple requests up so both classes reach at least the requested measurement count" do
+      measurement, _ = TimingLeakMeasurement.for_stream(1_000, 91_u64)
+      fill_batch = ->(_list_of_classes : Array(Bool)) { nil }
+      prepare = ->(_slot : Int32) { nil }
+
+      measurement.run_exactly(1, fill_batch, prepare) { |_slot| }
+
+      summary = measurement.list_of_run_summaries.first
+      summary.first_class_count.should eq(1_024_i64)
+      summary.second_class_count.should eq(1_024_i64)
+      summary.first_class_count.should be >= 1_000_i64
+      summary.second_class_count.should be >= 1_000_i64
     end
   end
 end

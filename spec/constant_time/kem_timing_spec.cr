@@ -1,4 +1,5 @@
 require "./hmac_timing_spec"
+require "../support/mlkem_timing_check_helper"
 
 # Constant-time check of ML-KEM-768 and ML-KEM-1024, by timing (see `TimingLeakMeasurement`).
 #
@@ -13,8 +14,9 @@ require "./hmac_timing_spec"
 #     the check that the re-encryption comparison and the choice between K′
 #     and J(z ‖ c) take one time whatever the verdict;
 #   - a valid ciphertext against an invalid one that decrypts to the same
-#     m′, so G(m′ ‖ h) and K-PKE.Encrypt run on identical inputs and only
-#     the comparison and secret choice differ;
+#     m′, a fixed-message end-to-end decapsulation measurement: G(m′ ‖ h)
+#     and K-PKE.Encrypt run on identical inputs while K-PKE.Decrypt and
+#     J(z ‖ c) still process the two distinct ciphertexts;
 #   - key generation (K-PKE.KeyGen) under all-zero σ and z against random
 #     σ and z, with ρ held fixed: ρ is public and the matrix sampler may take
 #     longer for one ρ than another, as FIPS 203 allows.
@@ -105,23 +107,36 @@ if RequestedSpecTag.includes?("constant_time")
       end
 
       it "decapsulates a valid ciphertext in the same time as an invalid one that decrypts to the same m′" do
-        measurement, generator = KemTimingCheck.new_measurement(54_u64 + {{ stream_offset }})
+        stream = 54_u64 + {{ stream_offset }}
+        measurement, generator = KemTimingCheck.new_measurement(stream)
         key = KemTimingCheck.key_from_seed({{ kem }}, measurement, generator)
         # Flip bit 0 of byte 0 (the least significant bit of the first compressed
         # u coefficient) so the perturbation to w is tiny and K-PKE.Decrypt still
         # recovers the exact same m′. Both classes then run G(m′ ‖ h) and
-        # K-PKE.Encrypt on identical inputs, isolating the re-encryption
-        # comparison and constant-time choice between K′ and J(z ‖ c).
+        # K-PKE.Encrypt on identical inputs in a fixed-message end-to-end
+        # decapsulation measurement (K-PKE.Decrypt and J(z ‖ c) still see the
+        # distinct ciphertexts).
         message = Bytes.new({{ kem }}::SEED_SIZE)
         valid_ciphertext = Bytes.empty
         invalid_ciphertext = Bytes.empty
-        loop do
+        found = false
+        1_024.times do
           generator.random_bytes(message)
           valid_ciphertext = key.encapsulation_key.encapsulate(message).ciphertext
+          unless key.decrypts_to_expected_message_for_timing_check?(valid_ciphertext, message)
+            fail "#{{{ kem }}::PARAMETER_SET_NAME} valid ciphertext did not decrypt to its encapsulated message " \
+                 "(BERYL_CONSTANT_TIME_SEED=#{TimingCheckReplay.seed_text}, stream #{stream})"
+          end
           invalid_ciphertext = valid_ciphertext.dup
           invalid_ciphertext[0] ^= 1_u8
-          break if key.decrypt_message_for_check(valid_ciphertext) == message &&
-                   key.decrypt_message_for_check(invalid_ciphertext) == message
+          if key.decrypts_to_expected_message_for_timing_check?(invalid_ciphertext, message)
+            found = true
+            break
+          end
+        end
+        unless found
+          fail "could not construct a fixed-m′ invalid ciphertext for #{{{ kem }}::PARAMETER_SET_NAME} within 1024 attempts " \
+               "(BERYL_CONSTANT_TIME_SEED=#{TimingCheckReplay.seed_text}, stream #{stream})"
         end
         measurement.replay.note("message m′", message)
         measurement.replay.note("valid ciphertext", valid_ciphertext)

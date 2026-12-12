@@ -96,6 +96,13 @@ module Beryl::Crypto::V1
         nil
       end
 
+      # Returns an independent copy of the private key with its own secret
+      # storage. Raises `KeyWiped` after `wipe`.
+      def dup : self
+        refuse_if_wiped
+        self.class.new(@secret)
+      end
+
       # Returns a copy of the private key's 32 bytes.
       def to_slice : Bytes
         @secret.dup

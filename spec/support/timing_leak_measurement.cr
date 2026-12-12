@@ -57,9 +57,11 @@ class TimingLeakMeasurement
 
   # What one run measured: the largest |t| over the uncut data and every
   # threshold, the signed t at that place (negative when the first class
-  # ran faster), and each class's mean over the uncut data, in nanoseconds.
+  # ran faster), each class's mean over the uncut data in nanoseconds, and
+  # each class's actual recorded measurement count.
   record RunSummary, largest_absolute_t : Float64, signed_t : Float64,
-    first_class_mean_nanoseconds : Float64, second_class_mean_nanoseconds : Float64
+    first_class_mean_nanoseconds : Float64, second_class_mean_nanoseconds : Float64,
+    first_class_count : Int64, second_class_count : Int64
 
   # The largest |t| of each run, in the order they ran.
   getter list_of_absolute_t = [] of Float64
@@ -147,19 +149,31 @@ class TimingLeakMeasurement
       list_of_warm_up_timings[(percentile * (list_of_warm_up_timings.size - 1)).to_i]
     end
 
-    (2_i64 * @measurements_per_class // BATCH_SIZE).times do
+    # Each batch carries exactly half_batch slots of each class in a random
+    # permutation, and ceiling division ensures every run records at least
+    # @measurements_per_class observations in both classes.
+    half_batch = BATCH_SIZE // 2
+    batch_count = (@measurements_per_class.to_i64 + half_batch - 1) // half_batch
+    batch_count.times do
       time_one_batch(list_of_classes, fill_batch, prepare, timed) { |slot, nanoseconds| record(list_of_classes[slot], nanoseconds) }
     end
 
     signed_t = (0..CROP_THRESHOLD_COUNT).map do |index|
       welch_t(@statistics_of_first_class[index], @statistics_of_second_class[index])
     end.max_by(&.abs)
-    RunSummary.new(signed_t.abs, signed_t, @statistics_of_first_class[0].mean, @statistics_of_second_class[0].mean)
+    RunSummary.new(signed_t.abs, signed_t, @statistics_of_first_class[0].mean, @statistics_of_second_class[0].mean,
+      @statistics_of_first_class[0].count, @statistics_of_second_class[0].count)
   end
 
   private def time_one_batch(list_of_classes : Array(Bool), fill_batch : Array(Bool) -> Nil, prepare : Int32 -> Nil,
                              timed : Int32 -> Nil, & : Int32, Float64 -> Nil) : Nil
-    BATCH_SIZE.times { |slot| list_of_classes[slot] = @generator.next_bool }
+    half_batch = BATCH_SIZE // 2
+    half_batch.times { |slot| list_of_classes[slot] = false }
+    (half_batch...BATCH_SIZE).each { |slot| list_of_classes[slot] = true }
+    (BATCH_SIZE - 1).downto(1) do |slot|
+      other = @generator.rand(slot + 1)
+      list_of_classes[slot], list_of_classes[other] = list_of_classes[other], list_of_classes[slot]
+    end
     fill_batch.call(list_of_classes)
     BATCH_SIZE.times do |slot|
       prepare.call(slot)

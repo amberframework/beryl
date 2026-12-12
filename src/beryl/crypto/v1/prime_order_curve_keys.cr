@@ -207,6 +207,13 @@ module Beryl::Crypto::V1
           end
         end
 
+        # Returns an independent copy of the private key with its own secret
+        # storage. Raises `KeyWiped` after `wipe`.
+        def dup : self
+          refuse_if_wiped
+          self.class.new(@scalar)
+        end
+
         # Returns a copy of the big-endian scalar.
         def to_slice : Bytes
           @scalar.dup

@@ -478,22 +478,6 @@ module Beryl::Crypto::V1
           end
         end
 
-        # :nodoc:
-        #
-        # K-PKE.Decrypt (FIPS 203 Algorithm 15), returning the 32-byte m′
-        # before re-encryption. The timing check calls it during setup (outside
-        # the timed block) to verify that an altered ciphertext still decrypts
-        # to the same m′ as its valid counterpart.
-        def decrypt_message_for_check(ciphertext : Bytes) : Bytes
-          refuse_if_wiped
-          unless ciphertext.size == CIPHERTEXT_SIZE
-            raise CiphertextSizeMismatch.new("an #{PARAMETER_SET_NAME} ciphertext is #{CIPHERTEXT_SIZE} bytes, not #{ciphertext.size}")
-          end
-          message = Bytes.new(SEED_SIZE)
-          DataIndependentTiming.run { decrypt(message, ciphertext) }
-          message
-        end
-
         # K-PKE.Decrypt (FIPS 203 Algorithm 15): writes the 32-byte message
         # that *ciphertext* decrypts to into *message*.
         private def decrypt(message : Bytes, ciphertext : Bytes) : Nil
