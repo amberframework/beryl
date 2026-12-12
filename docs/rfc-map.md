@@ -336,15 +336,15 @@ Certificate and CRL parsing and the path validation `ChainVerification` runs (We
 | subjectAltName non-empty, criticality by subject | RFC 5280 4.2.1.6 | `src/beryl/certificates/extensions.cr:106-108`, `src/beryl/certificates/chain_verification.cr:221-222`, `src/beryl/certificates/chain_verification.cr:321-333` | `spec/certificates/x509_limbo_spec.cr` (`rfc5280::san::*`, `webpki::san::*`, verdict only); `spec/certificates/encoding_spec.cr`: "matches DNS names as RFC 9525 §6.3 says" | at least 1 name; critical exactly when the subject is empty | partial: an empty SAN ("a subject alternative name extension with no name") not asserted | [CERT-23](#cert-23) in [#190](https://github.com/amberframework/beryl/issues/190) |
 | Name constraints: well-formed, applied to every name below the issuer | RFC 5280 4.2.1.10, 6.1.4(g) | `src/beryl/certificates/name_constraint_check.cr:43-80`, `src/beryl/certificates/name_constraint_check.cr:111-138`, `src/beryl/certificates/chain_verification.cr:521-536` | `spec/certificates/x509_limbo_spec.cr` (`rfc5280::nc::*`, `webpki::nc::*`, verdict only) | iPAddress constraint of 8 bytes (IPv4) or 32 bytes (IPv6) with a contiguous mask; no name constraints on a leaf | no: the 8 / 32-byte rule is not asserted at 7, 9, 31 or 33 bytes | [CERT-24](#cert-24) in [#190](https://github.com/amberframework/beryl/issues/190) |
 | Name constraint comparison budget | RFC 5280 6.1.4(g) (no limit set); Beryl plan §4 | `src/beryl/certificates/chain_verification.cr:91`, `src/beryl/certificates/chain_verification.cr:100`, `src/beryl/certificates/name_constraint_check.cr:38-39`, `src/beryl/certificates/name_constraint_check.cr:182-185` | none | 250,000 comparisons per verification (`ChainVerification::Limits#largest_name_constraint_comparison_count`); raises `VerificationFailed` with `BudgetExceeded` | no | [CERT-25](#cert-25) in [#190](https://github.com/amberframework/beryl/issues/190) |
-| Path building depth | RFC 5280 6.1 (no limit set); Beryl plan §4 | `src/beryl/certificates/chain_verification.cr:81`, `src/beryl/certificates/chain_verification.cr:95`, `src/beryl/certificates/chain_verification.cr:439` | none | 8 intermediates on one path (`ChainVerification::Limits#largest_path_depth`); a deeper path is not tried, ending in `NoTrustedPath` | no | [CERT-26](#cert-26) in [#190](https://github.com/amberframework/beryl/issues/190) |
-| Signature checks while building paths | RFC 5280 6.1 (no limit set); Beryl plan §4 | `src/beryl/certificates/chain_verification.cr:83`, `src/beryl/certificates/chain_verification.cr:96`, `src/beryl/certificates/chain_verification.cr:493-509` | `spec/certificates/issuer_name_fallback_spec.cr`: "keeps the signature-count limit when many same-named intermediates offer no key identifier to sort by", "still tries the candidate whose subject key identifier matches first when the leaf has one" | 100 signature checks (`ChainVerification::Limits#largest_signature_check_count`); raises `VerificationFailed` with `BudgetExceeded` | partial: refusal with 7 candidates under a limit of 3 and success within 3; exactly N accepted and N + 1 refused not asserted | [CERT-27](#cert-27) in [#190](https://github.com/amberframework/beryl/issues/190) |
-| Elapsed-time budget for one verification | RFC 5280 6.1 (no limit set); Beryl plan §4 | `src/beryl/certificates/chain_verification.cr:85`, `src/beryl/certificates/chain_verification.cr:97`, `src/beryl/certificates/chain_verification.cr:467-470` | none (x509-limbo widens it to 5 seconds in debug builds) | 50 ms (`ChainVerification::Limits#largest_elapsed_time`); raises `VerificationFailed` with `BudgetExceeded` | no | [CERT-28](#cert-28) in [#190](https://github.com/amberframework/beryl/issues/190) |
-| Certificates presented, count | RFC 5280 6.1 (no limit set); Beryl plan §4 | `src/beryl/certificates/chain_verification.cr:87`, `src/beryl/certificates/chain_verification.cr:98`, `src/beryl/certificates/chain_verification.cr:135-140` | none | 64 certificates, leaf included (`ChainVerification::Limits#largest_presented_certificate_count`); raises `VerificationFailed` with `TooManyCertificates` | no | [CERT-29](#cert-29) in [#190](https://github.com/amberframework/beryl/issues/190) |
-| Certificates presented, bytes | RFC 5280 6.1 (no limit set); Beryl plan §4 | `src/beryl/certificates/chain_verification.cr:89`, `src/beryl/certificates/chain_verification.cr:99`, `src/beryl/certificates/chain_verification.cr:135-140` | none | 65,536 bytes of DER, leaf included (`ChainVerification::Limits#largest_presented_bytesize`); raises `VerificationFailed` with `TooManyCertificates` | no | [CERT-30](#cert-30) in [#190](https://github.com/amberframework/beryl/issues/190) |
-| Caller's bound on intermediates | RFC 5280 6.1.1 (max_path_length input) | `src/beryl/certificates/chain_verification.cr:124-134`, `src/beryl/certificates/chain_verification.cr:520-523` | `spec/certificates/x509_limbo_spec.cr` (`pathlen::max-chain-depth-0`, `::max-chain-depth-0-exhausted`, `::max-chain-depth-1`, `::max-chain-depth-1-exhausted`, `::max-chain-depth-1-self-issued`, verdict only) | `largest_intermediate_count:` argument; self-issued intermediates not counted | partial: N accepted and N + 1 refused by verdict only, at N = 0 and 1; the reason is not asserted | [CERT-31](#cert-31) in [#190](https://github.com/amberframework/beryl/issues/190) |
+| Path building depth | RFC 5280 6.1 (no limit set); Beryl plan §4 | `src/beryl/certificates/chain_verification.cr:83`, `src/beryl/certificates/chain_verification.cr:97`, `src/beryl/certificates/chain_verification.cr:446` | `spec/certificates/chain_verification_limits_spec.cr`: "verifies 0 and 8 intermediates under the default limit, refuses 9, and enforces a custom limit of 2 vs 3" | 8 intermediates on one path (`ChainVerification::Limits#largest_path_depth`); a deeper path is not tried, ending in `NoTrustedPath` | yes: 0, 8 accepted & 9 refused under default; 2 accepted & 3 refused under custom limit |  |
+| Signature checks while building paths | RFC 5280 6.1 (no limit set); Beryl plan §4 | `src/beryl/certificates/chain_verification.cr:85`, `src/beryl/certificates/chain_verification.cr:98`, `src/beryl/certificates/chain_verification.cr:500-516` | `spec/certificates/issuer_name_fallback_spec.cr`: "verifies when exact N signature checks suffice and raises BudgetExceeded on N + 1" | 100 signature checks (`ChainVerification::Limits#largest_signature_check_count`); raises `VerificationFailed` with `BudgetExceeded` | yes: exact N accepted and N + 1 refused with `BudgetExceeded` and exact message |  |
+| Elapsed-time budget for one verification | RFC 5280 6.1 (no limit set); Beryl plan §4 | `src/beryl/certificates/chain_verification.cr:87`, `src/beryl/certificates/chain_verification.cr:99`, `src/beryl/certificates/chain_verification.cr:474-477` | `spec/certificates/chain_verification_limits_spec.cr`: "continues at exact 50 ms, raises BudgetExceeded at 50 ms + 1 ns, and refuses immediately under a zero budget" | 50 ms (`ChainVerification::Limits#largest_elapsed_time`); raises `VerificationFailed` with `BudgetExceeded` | yes: exact 50 ms accepted, 50 ms + 1 ns and zero budget refused with `BudgetExceeded` via injectable clock |  |
+| Certificates presented, count | RFC 5280 6.1 (no limit set); Beryl plan §4 | `src/beryl/certificates/chain_verification.cr:89`, `src/beryl/certificates/chain_verification.cr:100`, `src/beryl/certificates/chain_verification.cr:140-146` | `spec/certificates/chain_verification_limits_spec.cr`: "accepts 1 and 64 presented certificates, refuses 65, and enforces exact bytesize S vs S - 1" | 64 certificates, leaf included (`ChainVerification::Limits#largest_presented_certificate_count`); raises `VerificationFailed` with `TooManyCertificates` | yes: 1 and 64 accepted, 65 refused with `TooManyCertificates` and exact message |  |
+| Certificates presented, bytes | RFC 5280 6.1 (no limit set); Beryl plan §4 | `src/beryl/certificates/chain_verification.cr:91`, `src/beryl/certificates/chain_verification.cr:101`, `src/beryl/certificates/chain_verification.cr:140-146` | `spec/certificates/chain_verification_limits_spec.cr`: "accepts 1 and 64 presented certificates, refuses 65, and enforces exact bytesize S vs S - 1" | 65,536 bytes of DER, leaf included (`ChainVerification::Limits#largest_presented_bytesize`); raises `VerificationFailed` with `TooManyCertificates` | yes: exact size S accepted and S - 1 refused with `TooManyCertificates` and exact message |  |
+| Caller's bound on intermediates | RFC 5280 6.1.1 (max_path_length input) | `src/beryl/certificates/chain_verification.cr:129-140`, `src/beryl/certificates/chain_verification.cr:527-530` | `spec/certificates/x509_limbo_spec.cr`; `spec/certificates/chain_verification_limits_spec.cr`: "accepts 0 under limit 0 and 1 under limit 1, and refuses 1 under 0 and 2 under 1 with exact message" | `largest_intermediate_count:` argument; self-issued intermediates not counted | yes: 0/1 accepted and 1/2 refused with `NoTrustedPath` and exact message |  |
 | Issuer profile: cA, critical basicConstraints, keyCertSign, subject key identifier on intermediates | RFC 5280 4.2.1.2, 4.2.1.3, 4.2.1.9, 6.1.4(k), (n) | `src/beryl/certificates/chain_verification.cr:244-302` | `spec/certificates/x509_limbo_spec.cr` (verdict only); `spec/certificates/issuer_name_fallback_spec.cr` | rules, no numeric limit | partial: x509-limbo verdicts only, never the reason | [CERT-44](#cert-44) in [#190](https://github.com/amberframework/beryl/issues/190) |
 | SHA-1 and MD5 certificate signatures refused | RFC 9155, RFC 6151 (with RFC 5280 4.1.1.2) | `src/beryl/certificates/chain_verification.cr:184-192` | `spec/certificates/sha1_signature_refusal_spec.cr`: "refuses a leaf signed with sha1WithRSAEncryption, naming SHA-1", "refuses an intermediate signed with ecdsa-with-SHA1, naming SHA-1" | algorithm set, no numeric limit | yes: SHA-1 leaf and intermediate refused naming SHA-1; every SHA-1 and MD5 algorithm identifier named; SHA-256 chains accepted |  |
-| CRL reading | RFC 5280 5.1, 5.1.2.1 | `src/beryl/certificates/certificate_revocation_list.cr:26`, `src/beryl/certificates/certificate_revocation_list.cr:39-129` | `spec/certificates/x509_limbo_spec.cr` (`crl::structure::*`, verdict only) | 16 MiB per CRL (`CertificateRevocationList::DEFAULT_LIMITS`, `largest_input_bytesize`); version v2 only | no: the 16 MiB edge is not asserted | [CERT-32](#cert-32) in [#190](https://github.com/amberframework/beryl/issues/190) |
+| CRL reading | RFC 5280 5.1, 5.1.2.1 | `src/beryl/certificates/certificate_revocation_list.cr:26`, `src/beryl/certificates/certificate_revocation_list.cr:39-129` | `spec/certificates/x509_limbo_spec.cr`; `spec/certificates/certificate_revocation_list_spec.cr`: "defaults to 16 MiB, accepts a CRL at exact size S, and refuses S - 1 with MalformedCertificate" | 16 MiB per CRL (`CertificateRevocationList::DEFAULT_LIMITS`, `largest_input_bytesize`); version v2 only | yes: default 16 MiB constant, exact size S accepted, and S - 1 refused with exact `MalformedCertificate` asserted |  |
 | CRL use: signature, cRLSign, thisUpdate and nextUpdate, CRL number, critical extensions, duplicate serials | RFC 5280 5.1.2.4, 5.1.2.5, 5.2.3, 6.3.3 | `src/beryl/certificates/certificate_revocation_list.cr:139-169`, `src/beryl/certificates/chain_verification.cr:538-553` | `spec/certificates/x509_limbo_spec.cr` (`crl::temporal::this-update-in-future`, `::next-update-in-past`, `crl::crlnumber-missing`, `crl::issuer-missing-crlsign` and others, verdict only) | thisUpdate <= time <= nextUpdate (whole seconds) | partial: a future thisUpdate and a past nextUpdate refused by verdict only; the exact-second edges and the reasons are not asserted | [CERT-33](#cert-33) in [#190](https://github.com/amberframework/beryl/issues/190) |
 
 ## RFC 9525 (obsoletes RFC 6125): Service identity
@@ -625,83 +625,6 @@ leaf with 1 purpose (serverAuth) accepted for ServerAuthentication; leaf with an
 - Spec goes in: spec/certificates/chain_verification_limits_spec.cr (new)
 
 with the limit set to N (say 4) and a chain needing exactly N comparisons, verification succeeds; with one more needed it raises `VerificationFailed` with `BudgetExceeded` "path building stopped at its budget: name constraint comparisons"; a default-limit case with 1 comparison passes.
-
-### CERT-26
-
-**path depth of 8 intermediates (RFC 5280 6.1)**
-
-- Feature and source: `PathSearch#find`. `src/beryl/certificates/chain_verification.cr:81,95,439`.
-- Standard: none set; Beryl bound.
-- Code today: 8 (`ChainVerification::Limits#largest_path_depth`).
-- Spec goes in: spec/certificates/chain_verification_limits_spec.cr (new)
-
-a leaf with 8 intermediates to a root verifies; with 9 it raises `VerificationFailed` with `NoTrustedPath`; with 0 intermediates (leaf issued by the root) verifies. Use `largest_path_depth: 2` for a fast variant (2 verifies, 3 refused).
-
-### CERT-27
-
-**signature check budget of 100 (RFC 5280 6.1)**
-
-- Feature and source: `PathSearch#signature_verifies?`. `src/beryl/certificates/chain_verification.cr:83,96,493-509`.
-- Standard: none set; Beryl bound.
-- Code today: 100 (`largest_signature_check_count`).
-- Spec goes in: spec/certificates/issuer_name_fallback_spec.cr
-
-a chain needing exactly N signature checks under `largest_signature_check_count: N` verifies; one needing N + 1 raises `VerificationFailed` with `BudgetExceeded` "path building stopped at its budget: N signatures checked".
-
-### CERT-28
-
-**verification time budget of 50 ms (RFC 5280 6.1)**
-
-- Feature and source: `PathSearch#check_time`. `src/beryl/certificates/chain_verification.cr:85,97,467-470`.
-- Standard: none set; Beryl bound.
-- Code today: 50 ms (`largest_elapsed_time`), measured with `Time.instant` directly.
-- Spec goes in: spec/certificates/chain_verification_limits_spec.cr (new)
-
-needs a clock seam (an injectable instant source). With an injected clock: elapsed exactly 50 ms continues; 50 ms + 1 ns raises `VerificationFailed` with `BudgetExceeded` "path building stopped at its budget: 50.0 ms elapsed"; a zero budget refuses at the first check.
-
-### CERT-29
-
-**presented certificate count of 64 (RFC 5280 6.1)**
-
-- Feature and source: `ChainVerification#verify`. `src/beryl/certificates/chain_verification.cr:87,98,135-140`.
-- Standard: none set; Beryl bound.
-- Code today: 64, leaf included (`largest_presented_certificate_count`).
-- Spec goes in: spec/certificates/chain_verification_limits_spec.cr (new)
-
-leaf + 63 intermediates passes the count check (then fails or passes on path, assert the reason is not `TooManyCertificates`); leaf + 64 raises `VerificationFailed` with `TooManyCertificates` "65 certificates of N bytes were presented; the limits are 64 and 65536"; leaf alone (1) passes.
-
-### CERT-30
-
-**presented chain size of 65,536 bytes (RFC 5280 6.1)**
-
-- Feature and source: same check. `src/beryl/certificates/chain_verification.cr:89,99,135-140`.
-- Standard: none set; Beryl bound.
-- Code today: 65,536 bytes (`largest_presented_bytesize`).
-- Spec goes in: spec/certificates/chain_verification_limits_spec.cr (new)
-
-with `largest_presented_bytesize:` set to the exact size of a leaf + intermediate chain, verification proceeds (reason not `TooManyCertificates`); with that size less one it raises `TooManyCertificates`.
-
-### CERT-31
-
-**caller's intermediate bound with its failure message (RFC 5280 6.1.1)**
-
-- Feature and source: `path_violation`. `src/beryl/certificates/chain_verification.cr:520-523`.
-- Standard: RFC 5280 6.1.1(k) max_path_length input.
-- Code today: `largest_intermediate_count:` argument, self-issued not counted.
-- Spec goes in: spec/certificates/chain_verification_limits_spec.cr (new)
-
-N = 1 with 1 intermediate verifies; N = 1 with 2 raises `NoTrustedPath` whose message contains "the path has 2 intermediates; at most 1 were allowed"; N = 0 with 0 verifies and with 1 refused (x509-limbo asserts verdicts only).
-
-### CERT-32
-
-**CRL size limit of 16 MiB (RFC 5280 5)**
-
-- Feature and source: `CertificateRevocationList.new`. `src/beryl/certificates/certificate_revocation_list.cr:26`, `:39-53`.
-- Standard: none set; Beryl bound.
-- Code today: 16,777,216 bytes (`CertificateRevocationList::DEFAULT_LIMITS`).
-- Spec goes in: new spec/certificates/certificate_revocation_list_spec.cr
-
-a CRL at a custom `limits: DER::Limits.new(largest_input_bytesize: S)` equal to its size parses; S - 1 raises `MalformedCertificate` "the CRL is malformed: the input has S bytes; the limit is S - 1"; assert the default constant equals 16 MiB.
 
 ### CERT-33
 
