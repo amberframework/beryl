@@ -106,7 +106,7 @@ describe Beryl::Crypto::V1::ModuleLatticeDigitalSignature::PolynomialRing do
   end
 end
 
-{% for size, sizes in {44 => {1312, 2560, 2420}, 65 => {1952, 4032, 3309}, 87 => {2592, 4896, 4627}} %}
+{% for size, sizes in {44 => {1312, 2560, 2420, 4, 4, 2, 3}, 65 => {1952, 4032, 3309, 6, 5, 4, 4}, 87 => {2592, 4896, 4627, 8, 7, 2, 3}} %}
   {% dsa = "Beryl::Crypto::V1::MLDSA#{size}".id %}
 
   describe {{ dsa }} do
@@ -167,7 +167,12 @@ end
       key = {{ dsa }}::SigningKey.generate
       key.sign("message").should_not eq(key.sign("message"))
       key.sign_with_randomness_for_vectors("message", Bytes.empty, Bytes.new(32)).should eq(key.sign_with_randomness_for_vectors("message", Bytes.empty, Bytes.new(32)))
-      expect_raises(Beryl::Crypto::KeySizeMismatch) { key.sign_with_randomness_for_vectors("message", Bytes.empty, Bytes.new(31)) }
+      expect_raises(Beryl::Crypto::KeySizeMismatch, /\AML-DSA signing randomness is 32 bytes, not 31\z/) do
+        key.sign_with_randomness_for_vectors("message", Bytes.empty, Bytes.new(31))
+      end
+      expect_raises(Beryl::Crypto::KeySizeMismatch, /\AML-DSA signing randomness is 32 bytes, not 33\z/) do
+        key.sign_with_randomness_for_vectors("message", Bytes.empty, Bytes.new(33))
+      end
     end
 
     it "keeps the seed of a generated key, and none for a key read from its expanded form" do
@@ -180,27 +185,98 @@ end
       copy.seed.should be_nil
       copy.verification_key.should eq(key.verification_key)
       key.verification_key.verify("message", copy.sign("message")).should be_true
-      expect_raises(Beryl::Crypto::KeySizeMismatch) { {{ dsa }}::SigningKey.from_seed(Bytes.new(31)) }
+      expect_raises(Beryl::Crypto::KeySizeMismatch, /\Aan ML-DSA seed is 32 bytes, not 31\z/) do
+        {{ dsa }}::SigningKey.from_seed(Bytes.new(31))
+      end
+      expect_raises(Beryl::Crypto::KeySizeMismatch, /\Aan ML-DSA seed is 32 bytes, not 33\z/) do
+        {{ dsa }}::SigningKey.from_seed(Bytes.new(33))
+      end
     end
 
     it "refuses keys of the wrong size, and a private key whose parts disagree" do
-      key = {{ dsa }}::SigningKey.generate
+      key = {{ dsa }}::SigningKey.from_seed(Bytes.new(32, 7_u8))
       expanded = key.to_slice
-      expect_raises(Beryl::Crypto::InvalidPublicKey) { {{ dsa }}::VerificationKey.new(Bytes.new({{ sizes[0] }} - 1)) }
-      expect_raises(Beryl::Crypto::InvalidPrivateKey) { {{ dsa }}::SigningKey.new(expanded[0, expanded.size - 1]) }
+      {{ dsa }}::SigningKey.new(expanded).to_slice.should eq(expanded)
+      expect_raises(Beryl::Crypto::InvalidPublicKey, /\Aan ML-DSA-{{ size }} public key is {{ sizes[0] }} bytes, not {{ sizes[0] - 1 }}\z/) do
+        {{ dsa }}::VerificationKey.new(Bytes.new({{ sizes[0] }} - 1))
+      end
+      expect_raises(Beryl::Crypto::InvalidPublicKey, /\Aan ML-DSA-{{ size }} public key is {{ sizes[0] }} bytes, not {{ sizes[0] + 1 }}\z/) do
+        {{ dsa }}::VerificationKey.new(Bytes.new({{ sizes[0] }} + 1))
+      end
+      expect_raises(Beryl::Crypto::InvalidPrivateKey, /\Aan ML-DSA-{{ size }} private key is {{ sizes[1] }} bytes, not {{ sizes[1] - 1 }}\z/) do
+        {{ dsa }}::SigningKey.new(expanded[0, expanded.size - 1])
+      end
+      expect_raises(Beryl::Crypto::InvalidPrivateKey, /\Aan ML-DSA-{{ size }} private key is {{ sizes[1] }} bytes, not {{ sizes[1] + 1 }}\z/) do
+        {{ dsa }}::SigningKey.new(expanded + Bytes[0])
+      end
       # tr, at bytes 64...128.
       altered = expanded.dup
       altered[64] ^= 1_u8
-      expect_raises(Beryl::Crypto::InvalidPrivateKey) { {{ dsa }}::SigningKey.new(altered) }
+      expect_raises(Beryl::Crypto::InvalidPrivateKey, /\Athis ML-DSA-{{ size }} private key's t₀ or tr does not match its ρ, s₁ and s₂\z/) do
+        {{ dsa }}::SigningKey.new(altered)
+      end
       # The last byte of t₀.
       altered = expanded.dup
       altered[altered.size - 1] ^= 1_u8
-      expect_raises(Beryl::Crypto::InvalidPrivateKey) { {{ dsa }}::SigningKey.new(altered) }
-      # The first coefficient of s₁ set to the largest packed value, which
-      # is past 2η for η = 2 and η = 4 alike.
-      altered = expanded.dup
-      altered[128] |= 0x0f_u8
-      expect_raises(Beryl::Crypto::InvalidPrivateKey) { {{ dsa }}::SigningKey.new(altered) }
+      expect_raises(Beryl::Crypto::InvalidPrivateKey, /\Athis ML-DSA-{{ size }} private key's t₀ or tr does not match its ρ, s₁ and s₂\z/) do
+        {{ dsa }}::SigningKey.new(altered)
+      end
+
+      # s₁ and s₂ packed coefficient boundaries (FIPS 204 §7.2): packed η - s
+      # must be in 0..2η; 2η + 1 and the field's top fail the range check.
+      rows = {{ sizes[3] }}
+      columns = {{ sizes[4] }}
+      eta = {{ sizes[5] }}
+      eta_bit_count = {{ sizes[6] }}
+      packed_mask = ((1 << eta_bit_count) - 1).to_u8
+      secret_polynomial_bytesize = 32 * eta_bit_count
+      first_secret_offset = 128
+      second_secret_offset = first_secret_offset + columns * secret_polynomial_bytesize
+
+      # Verify this valid key itself carries both extreme coefficients (+η and -η)
+      # in both s₁ and s₂, proving packed 0 and packed 2η are accepted in valid keys.
+      first_secret = Slice(Int32).new(columns * 256)
+      columns.times do |index|
+        Ring.unpack_offset(first_secret.to_unsafe + index * 256, expanded[first_secret_offset + index * secret_polynomial_bytesize, secret_polynomial_bytesize], eta_bit_count, eta)
+      end
+      second_secret = Slice(Int32).new(rows * 256)
+      rows.times do |index|
+        Ring.unpack_offset(second_secret.to_unsafe + index * 256, expanded[second_secret_offset + index * secret_polynomial_bytesize, secret_polynomial_bytesize], eta_bit_count, eta)
+      end
+      first_secret.includes?(eta).should be_true
+      first_secret.includes?(-eta).should be_true
+      second_secret.includes?(eta).should be_true
+      second_secret.includes?(-eta).should be_true
+
+      range_error = /\Athis ML-DSA-{{ size }} private key holds a coefficient of s₁ or s₂ outside −η\.\.η\z/
+      consistency_error = /\Athis ML-DSA-{{ size }} private key's t₀ or tr does not match its ρ, s₁ and s₂\z/
+
+      {first_secret_offset, second_secret_offset}.each do |secret_offset|
+        original_packed = expanded[secret_offset] & packed_mask
+
+        # Packed 0 (s = +η) and packed 2η (s = -η) pass the range check
+        # (succeeding if unchanged, or reaching the t₀/tr consistency check if changed).
+        {0_u8, (2 * eta).to_u8}.each do |packed_value|
+          candidate = expanded.dup
+          candidate[secret_offset] = (candidate[secret_offset] & ~packed_mask) | packed_value
+          if packed_value == original_packed
+            {{ dsa }}::SigningKey.new(candidate).to_slice.should eq(expanded)
+          else
+            expect_raises(Beryl::Crypto::InvalidPrivateKey, consistency_error) do
+              {{ dsa }}::SigningKey.new(candidate)
+            end
+          end
+        end
+
+        # One step outside (2η + 1) and the field's top (2^eta_bit_count - 1) fail the range check.
+        {(2 * eta + 1).to_u8, packed_mask}.each do |packed_value|
+          candidate = expanded.dup
+          candidate[secret_offset] = (candidate[secret_offset] & ~packed_mask) | packed_value
+          expect_raises(Beryl::Crypto::InvalidPrivateKey, range_error) do
+            {{ dsa }}::SigningKey.new(candidate)
+          end
+        end
+      end
     end
 
     it "holds no secret and refuses to sign after it is wiped" do

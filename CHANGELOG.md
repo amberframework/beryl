@@ -2,6 +2,105 @@
 
 ## Unreleased
 
+## 0.2.12 (2026-12-12)
+
+Two security fixes in the Compatibility AES-CTR and AES-CBC APIs, plus
+`secp384r1` TLS key exchange, `P384::PrivateKey` signing and ECDH,
+`TLS::Socket#io`, CNSA 2.0 profile follow-ups, ChaCha20 CPUID vector
+verification, changed-path CI selection, and RFC/FIPS/X.509 boundary test
+suites. The two security fixes address (1) an AES-CTR block-count `Int32`
+overflow that could wrap the counter and reuse keystream on very large
+inputs (#263), and (2) an AES-CBC decryption failure path that returned
+`nil` without zeroing the caller's destination buffer, leaving partial or
+prior plaintext on failure (#264). Exposure is limited to direct callers of
+the 0.2.11 `Compatibility::AESCTR` and `Compatibility::AESCBC` APIs: TLS
+1.3 and all other in-tree paths (`src/beryl/tls/`, `src/beryl/certificates/`,
+`src/beryl/crypto/v1/`) use `V1::AESGCM` and `V1::ChaCha20Poly1305` and do
+not call these Compatibility APIs. Update promptly if you call
+`Compatibility::AESCTR` or `Compatibility::AESCBC` directly, or for
+`secp384r1` key exchange and `TLS::Socket#io`.
+
+- Security — AES-CTR (`Compatibility::AESCTR`): fixes an `Int32` block-count
+  overflow in `#xor_keystream` before conversion to `UInt64`, which could
+  otherwise wrap the counter and reuse keystream on very large inputs
+  (`remaining >= Int32::MAX - 15`, 2,147,483,632 bytes). Adds
+  `AESCTR.block_count_for` and `AESCTR.step_for` with `UInt64` counter math
+  and boundary specs at the largest fitting input and one block past it.
+  Exposure is limited to direct callers of `Compatibility::AESCTR`
+  introduced in 0.2.11; TLS and other in-tree paths do not call it. (#263)
+- Security — AES-CBC (`Compatibility::AESCBC`): fixes `#decrypt(..., into:)`
+  returning `nil` before wiping the caller's destination buffer on malformed
+  ciphertext lengths (under `padding: :pkcs7` or `padding: :none`) or empty
+  PKCS#7 ciphertext, which could leave partial or prior plaintext in a
+  reused destination buffer on failure. Validates non-empty destination
+  slices are writable before any write or wipe (`ArgumentError` without
+  modifying backing storage for non-empty read-only slices such as
+  `String#to_slice`, while still accepting `Bytes.empty`), widens
+  `padded_bytesize` and streaming `Encryption`/`Decryption` size arithmetic
+  to `Int64` (raising `Beryl::Crypto::MessageTooLong` past `Int32::MAX` and
+  `ArgumentError` on invalid counts), moves `Decryption#final` pending-block
+  cleanup into `ensure` so retained bytes are zeroed on every exit, and
+  fixes conflicting empty-input streaming docs. Exposure is limited to
+  direct callers of `Compatibility::AESCBC` (the `padding: :none` and
+  streaming APIs arrived in 0.2.11); TLS and other in-tree paths do not call
+  it. (#264)
+- TLS: `secp384r1` key exchange (`NamedGroup::Secp384r1`,
+  `Secp384r1Exchange`). `list_of_groups` previously defaulted to
+  `[X25519MLKEM768, X25519, Secp256r1]` and now appends `Secp384r1` last
+  on both sides (`[X25519MLKEM768, X25519, Secp256r1, Secp384r1]`); the
+  client still sends no share for it, so the default stays
+  X25519MLKEM768. A server that takes secp384r1 alone gets it through a
+  HelloRetryRequest, and a client that offers it alone gets it from a
+  Beryl server. A share other than a 97-byte uncompressed point on the
+  curve ends the handshake with `illegal_parameter`. (#212)
+- TLS: each connection that does not negotiate a post-quantum group
+  (`X25519MLKEM768` or `MLKEM1024`) now logs one warning to `beryl.tls`
+  naming the group it used (previously classical connections wrote no log
+  entry, so operators with the default `:info` log level will now see
+  this line). The connection goes ahead. (#212)
+- Crypto: `P384::PrivateKey` (key generation, ECDSA signing with SHA-384
+  and RFC 6979 nonces, ECDH), on the constant-time code P-256 uses.
+  Checked by RFC 6979 A.2.6, CAVP SigGen and Wycheproof
+  `ecdh_secp384r1_ecpoint_test.json`, the timing and secret-flow probes,
+  and the libcrypto differential. (#212)
+- TLS: adds the public read-only `Beryl::TLS::Socket#io : IO` accessor
+  returning the underlying transport so callers no longer need direct
+  instance-variable access (`socket.@io`). (#244)
+- TLS & Certificates: CNSA 2.0 profile follow-ups aligning `TLS::Context`,
+  `WebPkiVerifier`, and documentation. (#246)
+- Crypto: verifies ChaCha20 processor-instruction dispatch against an
+  independent portable reference and RFC 8439 §2.3.2 / §2.4.2 vectors. (#243)
+- CI: adds pull-request concurrency cancellation and changed-path check
+  selection (`scripts/ci_changes.rb`) that fails closed to the full suite on
+  selector errors, renames, shared helpers, release branches, and pushes to
+  `main`. (#253)
+- Boundary specs: adds boundary test suites and updates `docs/rfc-map.md`
+  across hashes, MACs and KDFs (FIPS 180-4, RFC 1321, FIPS 202, RFC 2104,
+  RFC 5869, RFC 8018), ciphers and AEADs (FIPS 197, SP 800-38A, RFC 5116,
+  RFC 8439, XChaCha20-Poly1305), public-key and post-quantum primitives
+  (FIPS 203 ML-KEM, FIPS 204 ML-DSA, RFC 8017 RSA, X.690 DER, RFC 7748
+  X25519, RFC 8032 Ed25519, SEC 1 EC, FIPS 186-5 ECDSA, IEEE 1363 ECDSA,
+  RFC 3279 strict DER ECDSA), TLS 1.3 handshake, SNI, ALPN, PSK and
+  certificates (RFC 6066, RFC 7301, RFC 8446), and X.509 certificate
+  verification limits (RFC 5280). (#219, #220, #221, #222, #223, #224, #225,
+  #226, #227, #228, #229, #230, #231, #232, #233, #234, #236, #237, #238,
+  #239, #240, #241, #242, #247, #248, #256, #257)
+
+## 0.2.11 (2026-12-11)
+
+New hashes and AES modes, and faster compiles. SHA3-224, SHA3-384 and
+SHA-512/224 join the hashes; AES-CTR is new, and AES-CBC takes whole
+blocks without padding and a message in parts. The assembly macros build
+their text in linear time, so type inference of a program that uses the
+hashes and ciphers allocates a third to two thirds less. A certificate
+that carries a critical policyConstraints extension now fails
+verification, and a TLS write longer than a key's remaining record limit
+now splits across KeyUpdates. Update for the new algorithms, the faster
+builds, or the TLS key-limit fix, and check the certificate change if you
+verify chains that carry that extension. Constant-time checks now draw
+every input from a logged seed, and CI replays a failed check on a fresh
+runner before it fails the build.
+
 - Constant-time checks: every timing check draws its key, fixed input and
   random inputs from one seed (`BERYL_CONSTANT_TIME_SEED`, printed on each
   report line) and prints the seed, stream, classes and inputs when it
@@ -18,7 +117,7 @@
   signing under the nonce 1, the generator multiplication by 1) is in
   docs/crypto/module-lattice-signatures.md and docs/crypto/public-key.md:
   the ML-DSA difference needs an all-zero s₁, which no key has, and the
-  remaining differences follow the host, not the code.
+  remaining differences follow the host, not the code. (#218)
 - Compile time: the ARMv8 and x86-64 assembly macros collect their text as
   an array of pieces and join it once, where they added each piece to a
   growing string (which copied the whole string on every addition).
@@ -28,25 +127,40 @@
   1,836 MB to 1,202 MB for a reference web application on arm64. The
   assembly is byte for byte what it was: a new spec
   (`spec/beryl/crypto/assembly_templates_spec.cr`) builds every expansion
-  for both processors and compares it with the recorded text.
+  for both processors and compares it with the recorded text. (#216)
 - Hashes: SHA3-224 and SHA3-384 (FIPS 202, `V1::SHA3_224` and
   `V1::SHA3_384`) and SHA-512/224 (FIPS 180-4 §6.6, `V1::SHA512_224`),
   each a `::Digest`. They pass the NIST CAVP short-message, long-message
   and Monte Carlo files, which are pinned by sha256 like the others, and
   OpenSSL's digests at the lengths where their padding changes shape.
-  SHA-512/224 runs on the same SHA-512 instructions as SHA-512.
+  SHA-512/224 runs on the same SHA-512 instructions as SHA-512. (#211)
 - Ciphers: AES-CTR (`Compatibility::AESCTR`, SP 800-38A §6.5) under
   16, 24 and 32-byte keys, counting a 16-byte initial counter block up
   as one 128-bit number that wraps at 2^128 as OpenSSL does. It runs on
   the counter-mode code AES-GCM already uses, cut where the counter's
-  last four bytes wrap.
+  last four bytes wrap. (#214)
 - Ciphers: AES-CBC takes `padding: :none` (a message of whole blocks,
   `MessageNotWholeBlocks` otherwise), and AES-CBC and AES-CTR take a
   message in parts with `start_encryption` and `start_decryption`
   (`update`, then `final`). New errors `MessageNotWholeBlocks` and
   `StreamEnded`. Both modes pass the SP 800-38A Appendix F examples,
   whole and split at every byte, and the cipher differential against
-  libcrypto, which now covers them.
+  libcrypto, which now covers them. (#214)
+- TLS: `TLS::Socket` now enforces `Limits#largest_record_count_per_key`
+  across a single long write instead of checking it once per write. A
+  write spanning more records than the sending key has left is sealed in
+  parts with a KeyUpdate between them, with the retiring KeyUpdate as the
+  one record sealed past the limit (RFC 8446 §5.5). Outgoing fragment
+  sizing from a peer's `record_size_limit` now goes through one method,
+  `RecordLayer.largest_fragment_bytesize_within`, shared by
+  `ServerHandshake` and `Socket`. New boundary specs cover the TLS 1.3
+  record layer (RFC 8446 §§5, 5.1, 5.2, 5.3, 5.5 and 6: content types,
+  plaintext, ciphertext and inner-plaintext length limits, the 2^64 - 2
+  sequence-number cap, per-key record limits and split long writes,
+  change_cipher_spec shape, and 2-byte alert records) and RFC 8449 §4
+  `record_size_limit` (accepted range 64..65,535 and outgoing fragment
+  caps), checking the error class, message and alert description on every
+  refusal. (#209)
 - Certificates: refuse a critical policyConstraints extension Beryl does
   not process (RFC 5280 §4.2). Beryl does not run the certificate policy
   processing of RFC 5280 §6.1 that acts on requireExplicitPolicy and
@@ -55,7 +169,7 @@
   carries it critical (leaf, intermediate or trust anchor) now fails
   verification with "an unknown critical extension". A non-critical
   policyConstraints was already refused (RFC 5280 §4.2.1.11 requires it
-  critical).
+  critical). (#192)
 
 ## 0.2.10 (2026-12-08)
 
@@ -135,6 +249,10 @@ takes its write lock once instead of three times.
   sealed by 0.2.8 (format 2) and gives its client a full handshake, so
   servers that share a ticket key during a rolling upgrade refuse each
   other's tickets until all of them run 0.2.9. (#74)
+- TLS: `Context#list_of_signature_schemes=` on both `Context::Client` and
+  `Context::Server` validates the list at assignment time, raising
+  `ArgumentError` if it is empty or names any scheme Beryl does not verify
+  for TLS 1.3 `CertificateVerify`. (#74, #76)
 - ML-DSA in certificates (RFC 9881) and in TLS (draft-ietf-tls-mldsa).
   Chain verification accepts ML-DSA-44, -65 and -87 keys and signatures,
   with the key usage rule of RFC 9881 §5; `Certificates.read_private_key`

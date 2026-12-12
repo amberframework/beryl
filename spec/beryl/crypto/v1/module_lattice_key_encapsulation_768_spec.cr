@@ -106,25 +106,94 @@ describe Beryl::Crypto::V1::ModuleLatticeKeyEncapsulation768 do
 
     it "refuses an encapsulation key of the wrong size or with a coefficient not below q" do
       encoded = MLKEM768::DecapsulationKey.generate.encapsulation_key.to_slice
-      expect_raises(Beryl::Crypto::InvalidEncapsulationKey) { MLKEM768::EncapsulationKey.new(encoded[0, 1183]) }
-      # The first coefficient set to 3329 = q.
-      encoded[0] = 0x01_u8
-      encoded[1] = (encoded[1] & 0xf0_u8) | 0x0d_u8
-      expect_raises(Beryl::Crypto::InvalidEncapsulationKey) { MLKEM768::EncapsulationKey.new(encoded) }
+      MLKEM768::EncapsulationKey.new(encoded).to_slice.should eq(encoded)
+      expect_raises(Beryl::Crypto::InvalidEncapsulationKey, /\Aan ML-KEM-768 encapsulation key is 1184 bytes, not 1183\z/) do
+        MLKEM768::EncapsulationKey.new(encoded[0, 1183])
+      end
+      expect_raises(Beryl::Crypto::InvalidEncapsulationKey, /\Aan ML-KEM-768 encapsulation key is 1184 bytes, not 1185\z/) do
+        MLKEM768::EncapsulationKey.new(encoded + Bytes[0])
+      end
+
+      # First 12-bit coefficient (even position): 0 and q - 1 (3328) accepted; q (3329) and 4095 refused.
+      {0, 3328}.each do |coefficient|
+        candidate = encoded.dup
+        candidate[0] = (coefficient & 0xff).to_u8
+        candidate[1] = (candidate[1] & 0xf0_u8) | ((coefficient >> 8) & 0x0f).to_u8
+        MLKEM768::EncapsulationKey.new(candidate).to_slice.should eq(candidate)
+      end
+      {3329, 4095}.each do |coefficient|
+        candidate = encoded.dup
+        candidate[0] = (coefficient & 0xff).to_u8
+        candidate[1] = (candidate[1] & 0xf0_u8) | ((coefficient >> 8) & 0x0f).to_u8
+        expect_raises(
+          Beryl::Crypto::InvalidEncapsulationKey,
+          /\Aan ML-KEM-768 encapsulation key holds a coefficient not below q \(FIPS 203 §7\.2\)\z/
+        ) do
+          MLKEM768::EncapsulationKey.new(candidate)
+        end
+      end
+
+      # Second 12-bit coefficient (odd position): 0 and q - 1 (3328) accepted; q (3329) and 4095 refused.
+      {0, 3328}.each do |coefficient|
+        candidate = encoded.dup
+        candidate[1] = (candidate[1] & 0x0f_u8) | ((coefficient & 0x0f) << 4).to_u8
+        candidate[2] = ((coefficient >> 4) & 0xff).to_u8
+        MLKEM768::EncapsulationKey.new(candidate).to_slice.should eq(candidate)
+      end
+      {3329, 4095}.each do |coefficient|
+        candidate = encoded.dup
+        candidate[1] = (candidate[1] & 0x0f_u8) | ((coefficient & 0x0f) << 4).to_u8
+        candidate[2] = ((coefficient >> 4) & 0xff).to_u8
+        expect_raises(
+          Beryl::Crypto::InvalidEncapsulationKey,
+          /\Aan ML-KEM-768 encapsulation key holds a coefficient not below q \(FIPS 203 §7\.2\)\z/
+        ) do
+          MLKEM768::EncapsulationKey.new(candidate)
+        end
+      end
     end
 
     it "refuses a decapsulation key of the wrong size or whose hash does not match" do
       expanded = MLKEM768::DecapsulationKey.generate.to_slice
-      expect_raises(Beryl::Crypto::InvalidDecapsulationKey) { MLKEM768::DecapsulationKey.new(expanded[0, 2399]) }
+      MLKEM768::DecapsulationKey.new(expanded).to_slice.should eq(expanded)
+      expect_raises(Beryl::Crypto::InvalidDecapsulationKey, /\Aan ML-KEM-768 decapsulation key is 2400 bytes, not 2399\z/) do
+        MLKEM768::DecapsulationKey.new(expanded[0, 2399])
+      end
+      expect_raises(Beryl::Crypto::InvalidDecapsulationKey, /\Aan ML-KEM-768 decapsulation key is 2400 bytes, not 2401\z/) do
+        MLKEM768::DecapsulationKey.new(expanded + Bytes[0])
+      end
       expanded[2336] ^= 1_u8
-      expect_raises(Beryl::Crypto::InvalidDecapsulationKey) { MLKEM768::DecapsulationKey.new(expanded) }
+      expect_raises(
+        Beryl::Crypto::InvalidDecapsulationKey,
+        /\Athe hash inside this ML-KEM-768 decapsulation key does not match its encapsulation key \(FIPS 203 §7\.3\)\z/
+      ) do
+        MLKEM768::DecapsulationKey.new(expanded)
+      end
     end
 
     it "refuses seeds and messages that are not 32 bytes" do
-      expect_raises(Beryl::Crypto::KeySizeMismatch) { MLKEM768::DecapsulationKey.from_seed(Bytes.new(31), Bytes.new(32)) }
-      expect_raises(Beryl::Crypto::KeySizeMismatch) { MLKEM768::DecapsulationKey.from_seed(Bytes.new(32), Bytes.new(33)) }
-      encapsulation_key = MLKEM768::DecapsulationKey.generate.encapsulation_key
-      expect_raises(Beryl::Crypto::KeySizeMismatch) { encapsulation_key.encapsulate(Bytes.new(31)) }
+      key = MLKEM768::DecapsulationKey.from_seed(Bytes.new(32, 1_u8), Bytes.new(32, 2_u8))
+      encapsulation_key = key.encapsulation_key
+      encapsulation_key.encapsulate(Bytes.new(32, 3_u8)).ciphertext.size.should eq(MLKEM768::CIPHERTEXT_SIZE)
+
+      expect_raises(Beryl::Crypto::KeySizeMismatch, /\AML-KEM seeds d and z are 32 bytes each, not 31 and 32\z/) do
+        MLKEM768::DecapsulationKey.from_seed(Bytes.new(31), Bytes.new(32))
+      end
+      expect_raises(Beryl::Crypto::KeySizeMismatch, /\AML-KEM seeds d and z are 32 bytes each, not 33 and 32\z/) do
+        MLKEM768::DecapsulationKey.from_seed(Bytes.new(33), Bytes.new(32))
+      end
+      expect_raises(Beryl::Crypto::KeySizeMismatch, /\AML-KEM seeds d and z are 32 bytes each, not 32 and 31\z/) do
+        MLKEM768::DecapsulationKey.from_seed(Bytes.new(32), Bytes.new(31))
+      end
+      expect_raises(Beryl::Crypto::KeySizeMismatch, /\AML-KEM seeds d and z are 32 bytes each, not 32 and 33\z/) do
+        MLKEM768::DecapsulationKey.from_seed(Bytes.new(32), Bytes.new(33))
+      end
+      expect_raises(Beryl::Crypto::KeySizeMismatch, /\Aan ML-KEM message is 32 bytes, not 31\z/) do
+        encapsulation_key.encapsulate(Bytes.new(31))
+      end
+      expect_raises(Beryl::Crypto::KeySizeMismatch, /\Aan ML-KEM message is 32 bytes, not 33\z/) do
+        encapsulation_key.encapsulate(Bytes.new(33))
+      end
     end
 
     it "refuses wrong sizes in the K-PKE internals with a Beryl::Crypto::Error" do
@@ -173,8 +242,56 @@ describe "SHA-3 and SHAKE streaming" do
     reader.reset.update("abc").squeeze(32).should eq(Beryl::Crypto::V1::SHAKE256.digest("abc", 32))
   end
 
-  it "refuses a negative output size with a Beryl::Crypto::Error" do
-    expect_raises(Beryl::Crypto::OutputSizeMismatch) { Beryl::Crypto::V1::SHAKE128.new.squeeze(-1) }
+  it "writes a SHA-3 digest only into a buffer of exactly the digest size (FIPS 202 section 6.1)" do
+    {
+      {Beryl::Crypto::V1::SHA3_224, 28},
+      {Beryl::Crypto::V1::SHA3_256, 32},
+      {Beryl::Crypto::V1::SHA3_384, 48},
+      {Beryl::Crypto::V1::SHA3_512, 64},
+    }.each do |hash_class, digest_bytesize|
+      expected = hash_class.digest("abc")
+      expected.size.should eq(digest_bytesize)
+
+      # Exact digest size (smallest and largest valid).
+      exact_buffer = Bytes.new(digest_bytesize)
+      hash_class.new.update("abc").final(exact_buffer)
+      exact_buffer.should eq(expected)
+
+      # One step below and one step above.
+      expect_raises(Beryl::Crypto::OutputSizeMismatch, /\Athe digest is #{digest_bytesize} bytes, the buffer holds #{digest_bytesize - 1}\z/) do
+        hash_class.new.update("abc").final(Bytes.new(digest_bytesize - 1))
+      end
+      expect_raises(Beryl::Crypto::OutputSizeMismatch, /\Athe digest is #{digest_bytesize} bytes, the buffer holds #{digest_bytesize + 1}\z/) do
+        hash_class.new.update("abc").final(Bytes.new(digest_bytesize + 1))
+      end
+    end
+  end
+
+  it "accepts a 0-byte SHAKE output and refuses a negative output size (FIPS 202 section 6.2)" do
+    {Beryl::Crypto::V1::SHAKE128, Beryl::Crypto::V1::SHAKE256}.each do |xof_class|
+      expected = xof_class.digest("abc", 32)
+
+      # Smallest valid: 0 bytes leaves the output stream at byte 0.
+      xof_class.digest("abc", 0).should eq(Bytes.empty)
+
+      reader = xof_class.new.update("abc")
+      reader.squeeze(0).should eq(Bytes.empty)
+      reader.squeezing?.should be_true
+      reader.squeeze(32).should eq(expected)
+
+      slice_reader = xof_class.new.update("abc")
+      slice_reader.squeeze(Bytes.empty)
+      slice_reader.squeezing?.should be_true
+      slice_reader.squeeze(32).should eq(expected)
+
+      # One step below: -1 raises OutputSizeMismatch with the exact message.
+      expect_raises(Beryl::Crypto::OutputSizeMismatch, /\Acannot read -1 bytes of output\z/) do
+        xof_class.new.squeeze(-1)
+      end
+      expect_raises(Beryl::Crypto::OutputSizeMismatch, /\Acannot read -1 bytes of output\z/) do
+        xof_class.digest("abc", -1)
+      end
+    end
   end
 
   it "resets a SHA-3 digest to start again" do
