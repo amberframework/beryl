@@ -12,7 +12,7 @@ on:
         default: false
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -52,7 +52,7 @@ jobs:
   spec:
     name: Specs, published vectors, linkage
     needs: changes
-    if: needs.changes.outputs.spec == 'true'
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.spec != 'false') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
@@ -142,7 +142,7 @@ jobs:
     # assumed. The compiler comes from its release tarball, checked by sha256.
     name: Specs on Crystal 1.19.0, the declared floor
     needs: changes
-    if: needs.changes.outputs.spec == 'true'
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.spec != 'false') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     env:
@@ -187,7 +187,7 @@ jobs:
   constant-time-first-runner:
     name: Constant-time checks, first runner
     needs: changes
-    if: needs.changes.outputs.constant_time == 'true'
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.constant_time != 'false') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     outputs:
@@ -276,7 +276,7 @@ jobs:
   constant-time:
     name: Constant-time checks
     needs: [changes, constant-time-first-runner]
-    if: always() && needs.changes.outputs.constant_time == 'true'
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.constant_time != 'false') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -339,7 +339,7 @@ jobs:
   aarch64:
     name: Linux on AArch64 (hash and cipher instructions found at run time)
     needs: changes
-    if: needs.changes.outputs.spec == 'true'
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.spec != 'false') }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
     steps:
@@ -409,7 +409,7 @@ jobs:
   rsa-constant-time-2048:
     name: Constant-time timing check, RSA ((2048 bits))
     needs: changes
-    if: needs.changes.outputs.rsa == 'true'
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.rsa != 'false') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
@@ -440,7 +440,7 @@ jobs:
   rsa-constant-time-3072:
     name: Constant-time timing check, RSA ((3072 bits))
     needs: changes
-    if: needs.changes.outputs.rsa == 'true'
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.rsa != 'false') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
@@ -450,7 +450,7 @@ jobs:
   rsa-constant-time-4096:
     name: Constant-time timing check, RSA ((4096 bits))
     needs: changes
-    if: needs.changes.outputs.rsa == 'true'
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.rsa != 'false') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
@@ -460,7 +460,7 @@ jobs:
   rsa-constant-time-oaep:
     name: Constant-time timing check, RSA (OAEP)
     needs: changes
-    if: needs.changes.outputs.rsa == 'true'
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.rsa != 'false') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
@@ -470,7 +470,7 @@ jobs:
   rsa-differential-x86-64:
     name: Differential against libcrypto, RSA (ubuntu-24.04)
     needs: changes
-    if: needs.changes.outputs.rsa == 'true'
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.rsa != 'false') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps: &rsa-differential-steps
@@ -506,7 +506,7 @@ jobs:
   rsa-differential-aarch64:
     name: Differential against libcrypto, RSA (ubuntu-24.04-arm)
     needs: changes
-    if: needs.changes.outputs.rsa == 'true'
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.rsa != 'false') }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     steps: *rsa-differential-steps
@@ -514,7 +514,7 @@ jobs:
   cipher-differential-x86-64:
     name: Differential against libcrypto, ciphers (the code the processor selects on ubuntu-24.04)
     needs: changes
-    if: needs.changes.outputs.ciphers == 'true'
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.ciphers != 'false') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
@@ -550,7 +550,7 @@ jobs:
   cipher-differential-portable:
     name: Differential against libcrypto, ciphers (portable ciphers alone on ubuntu-24.04)
     needs: changes
-    if: needs.changes.outputs.ciphers == 'true'
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.ciphers != 'false') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
@@ -560,7 +560,7 @@ jobs:
   cipher-differential-aarch64:
     name: Differential against libcrypto, ciphers (the code the processor selects on ubuntu-24.04-arm)
     needs: changes
-    if: needs.changes.outputs.ciphers == 'true'
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.ciphers != 'false') }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     env:
@@ -570,7 +570,7 @@ jobs:
   curve-differential-x86-64:
     name: Differential against libcrypto, curves (ubuntu-24.04)
     needs: changes
-    if: needs.changes.outputs.curves == 'true'
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.curves != 'false') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps: &curve-differential-steps
@@ -595,7 +595,7 @@ jobs:
   curve-differential-aarch64:
     name: Differential against libcrypto, curves (ubuntu-24.04-arm)
     needs: changes
-    if: needs.changes.outputs.curves == 'true'
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.curves != 'false') }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     steps: *curve-differential-steps
@@ -603,7 +603,7 @@ jobs:
   kem-differential-x86-64:
     name: Differential against libcrypto 4.1.0, SHA-3, SHAKE, ML-KEM-768 and ML-KEM-1024 (ubuntu-24.04)
     needs: changes
-    if: needs.changes.outputs.kem == 'true'
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.kem != 'false') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps: &kem-differential-steps
@@ -630,7 +630,7 @@ jobs:
   kem-differential-aarch64:
     name: Differential against libcrypto 4.1.0, SHA-3, SHAKE, ML-KEM-768 and ML-KEM-1024 (ubuntu-24.04-arm)
     needs: changes
-    if: needs.changes.outputs.kem == 'true'
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.kem != 'false') }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     steps: *kem-differential-steps
@@ -638,7 +638,7 @@ jobs:
   certificates:
     name: Certificates against libcrypto, and the DER fuzzer
     needs: changes
-    if: needs.changes.outputs.certificates == 'true'
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.certificates != 'false') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -673,7 +673,7 @@ jobs:
   tls-fuzz:
     name: TLS handshake fuzzer
     needs: changes
-    if: needs.changes.outputs.tls == 'true'
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.tls != 'false') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -694,7 +694,7 @@ jobs:
   tls-interop:
     name: TLS against OpenSSL, curl and Go (pinned and checked by sha256)
     needs: changes
-    if: needs.changes.outputs.tls == 'true'
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.tls != 'false') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -715,7 +715,7 @@ jobs:
   tls-bogo:
     name: TLS against BoringSSL's test suite, BoGo (pinned commit)
     needs: changes
-    if: needs.changes.outputs.tls == 'true'
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.tls != 'false') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -734,7 +734,7 @@ jobs:
   tls-tlsfuzzer:
     name: TLS against tlsfuzzer's TLS 1.3 scripts (pinned commits)
     needs: changes
-    if: needs.changes.outputs.tls == 'true'
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.tls != 'false') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:

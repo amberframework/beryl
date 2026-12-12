@@ -27,7 +27,8 @@
 # spec/beryl/ or spec/certificates/ enables spec alone. A documentation-only or
 # version-references-only change enables none of the compute groups, so each
 # required check marks skipped at once. Any unrecognized or shared core path
-# enables every group (fail-closed).
+# enables every group (fail-closed), and if the selector job fails or emits an
+# incomplete output, every compute job runs in full.
 #
 # Ruby 2.6 or later, standard library only.
 
@@ -248,10 +249,10 @@ class CiChanges
     end
 
     # Differential and constant-time specs and probes.
-    if %w[spec/differential/libcrypto_rsa_differential_spec.cr spec/constant_time/rsa_timing_spec.cr
-          spec/support/rsa_key_components.cr].include?(path)
+    if %w[spec/differential/libcrypto_rsa_differential_spec.cr spec/constant_time/rsa_timing_spec.cr].include?(path)
       return %w[spec rsa]
     end
+    return %w[spec rsa certificates tls] if path == "spec/support/rsa_key_components.cr"
     return %w[spec ciphers] if path == "spec/differential/libcrypto_cipher_differential_spec.cr"
     return %w[spec curves] if path == "spec/differential/libcrypto_curve_differential_spec.cr"
     return %w[spec kem] if path == "spec/differential/libcrypto_kem_differential_spec.cr"
@@ -269,15 +270,14 @@ class CiChanges
       return %w[spec constant_time]
     end
 
-    if path == "scripts/fetch_vectors.rb" || path == "spec/support/wycheproof.cr" ||
+    if %w[scripts/fetch_vectors.rb spec/support/vector_file.cr spec/support/wycheproof.cr].include?(path) ||
        path.start_with?("spec/vectors/")
       return %w[spec constant_time rsa curves certificates]
     end
 
     if %w[spec/support/acvp.cr spec/support/cavp_ecdsa_file.cr spec/support/cavp_response_file.cr
-          spec/support/key_material_views.cr spec/support/module_lattice_digital_signature_vectors.cr
           spec/support/rfc_hex_dump.cr spec/support/rfc_labeled_fields.cr
-          spec/support/rfc_text_vectors.cr spec/support/vector_case_count.cr spec/support/vector_file.cr].include?(path)
+          spec/support/rfc_text_vectors.cr].include?(path)
       return %w[spec]
     end
 
@@ -301,7 +301,9 @@ class CiChanges
   def self.changed_paths_from_git(repository_root, base_sha, head_sha)
     validate_commit_sha("BASE_SHA", base_sha)
     validate_commit_sha("HEAD_SHA", head_sha)
-    output, status = Open3.capture2("git", "-C", repository_root, "diff", "--name-only", "-z", "#{base_sha}...#{head_sha}")
+    output, status = Open3.capture2(
+      "git", "-C", repository_root, "diff", "--no-renames", "--name-only", "-z", "#{base_sha}...#{head_sha}"
+    )
     return nil unless status.success?
 
     paths = output.split("\0").reject(&:empty?)

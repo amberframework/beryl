@@ -120,6 +120,72 @@ class CiChangesUnitAndBoundaryTest < Minitest::Test
     assert_equal %w[spec kem tls], enabled_groups(selection)
   end
 
+  def test_shared_vector_file_reader_selects_rsa_timing_and_curve_differentials
+    selection = CiChanges.select_for_paths(["spec/support/vector_file.cr"])
+    assert_equal %w[spec constant_time rsa curves certificates], enabled_groups(selection)
+
+    rsa_helper_selection = CiChanges.select_for_paths(["spec/support/rsa_key_components.cr"])
+    assert_equal %w[spec rsa certificates tls], enabled_groups(rsa_helper_selection)
+  end
+
+  def test_every_spec_support_helper_enables_all_non_unit_job_groups_that_consume_it
+    support_files = Dir.glob("spec/support/*.cr", base: REPOSITORY_ROOT).sort
+    refute_empty support_files
+
+    group_sources = {
+      "constant_time" => Dir.glob("spec/probes/{secret_flow,secret_taint,processor_dispatch}.cr", base: REPOSITORY_ROOT) +
+                         (Dir.glob("spec/constant_time/*.cr", base: REPOSITORY_ROOT) - ["spec/constant_time/rsa_timing_spec.cr"]),
+      "rsa" => %w[spec/constant_time/rsa_timing_spec.cr spec/differential/libcrypto_rsa_differential_spec.cr],
+      "ciphers" => %w[spec/beryl/crypto/processor_cipher_instructions_spec.cr
+                      spec/differential/libcrypto_cipher_differential_spec.cr],
+      "curves" => %w[spec/differential/libcrypto_curve_differential_spec.cr],
+      "kem" => %w[spec/differential/libcrypto_kem_differential_spec.cr],
+      "certificates" => %w[spec/differential/libcrypto_certificate_differential.cr
+                           spec/fuzz/der_parser_fuzz.cr spec/fuzz/certificate_corpus.cr],
+      "tls" => %w[spec/fuzz/tls_handshake_fuzz.cr] + Dir.glob("spec/bogo/*.cr", base: REPOSITORY_ROOT),
+    }
+
+    support_contents = support_files.each_with_object({}) do |support_path, map|
+      map[support_path] = File.read(File.join(REPOSITORY_ROOT, support_path), encoding: "UTF-8")
+    end
+
+    support_files.each do |support_path|
+      content = support_contents.fetch(support_path)
+      selection = CiChanges.select_for_paths([support_path])
+      assert selection.fetch("spec"), "expected spec=true for #{support_path}"
+
+      # Helpers that reopen Beryl types or register global Spec hooks run inside every spec_helper consumer.
+      if content.match?(/^\s*(?:module|class|struct)\s+Beryl\b/) || content.match?(/\bSpec\.(?:before|after|around)_/)
+        assert_equal CiChanges::GROUPS, enabled_groups(selection),
+                     "expected #{support_path} (reopens Beryl or hooks Spec) to fail closed to all groups"
+        next
+      end
+
+      basename = File.basename(support_path, ".cr")
+      # Include transitive support files that `require "./<basename>"`.
+      dependent_support = support_files.select do |other_path|
+        other_path != support_path &&
+          support_contents.fetch(other_path).match?(/^\s*require\s+"\.\/*#{Regexp.escape(basename)}"/)
+      end
+      declared_types = ([support_path] + dependent_support).flat_map do |path|
+        support_contents.fetch(path).scan(/^\s*(?:module|class|struct)\s+([A-Z][A-Za-z0-9_]*)\b/).flatten
+      end.uniq - %w[Beryl Crypto V1 Compatibility TLS Certificates Encoding Suite Step Authority]
+
+      group_sources.each do |group, consumer_paths|
+        used_by_group = consumer_paths.any? do |consumer_path|
+          text = File.read(File.join(REPOSITORY_ROOT, consumer_path), encoding: "UTF-8")
+          ([basename] + dependent_support.map { |dep| File.basename(dep, ".cr") }).any? do |stem|
+            text.match?(/require\s+"[^"]*support\/#{Regexp.escape(stem)}"/)
+          end || declared_types.any? { |type_name| text.match?(/\b#{Regexp.escape(type_name)}\b/) }
+        end
+        if used_by_group
+          assert selection.fetch(group),
+                 "expected #{support_path} to enable #{group} (referenced by #{group} suite)"
+        end
+      end
+    end
+  end
+
   def test_shared_core_workflow_and_unknown_paths_fail_closed_to_all_groups
     %w[
       .github/workflows/ci.yml
@@ -135,6 +201,10 @@ class CiChangesUnitAndBoundaryTest < Minitest::Test
       src/beryl/crypto/v1/secure_hash_with_256_bit_digest.cr
       src/beryl/crypto/v1/hash_based_key_derivation_function.cr
       spec/spec_helper.cr
+      spec/support/key_material_views.cr
+      spec/support/module_lattice_digital_signature_vectors.cr
+      spec/support/requested_spec_tag.cr
+      spec/support/vector_case_count.cr
       src/beryl/new_unmapped_module.cr
     ].each do |path|
       selection = CiChanges.select_for_paths([path])
@@ -300,6 +370,186 @@ class CiChangesUnitAndBoundaryTest < Minitest::Test
     end
   end
 
+  def test_git_rename_feeds_both_old_and_new_paths_and_treats_renamed_source_as_source_change
+    Dir.mktmpdir("ci-changes-rename-") do |dir|
+      git(dir, "init", "-q")
+      git(dir, "config", "user.email", "ci@example.com")
+      git(dir, "config", "user.name", "CI Test")
+      git(dir, "config", "diff.renames", "true")
+
+      FileUtils.mkdir_p(File.join(dir, "docs"))
+      FileUtils.mkdir_p(File.join(dir, "src/beryl/crypto/v1"))
+      FileUtils.mkdir_p(File.join(dir, "src/beryl/tls"))
+      source_body = (1..20).map { |line_number| "# RSA source line #{line_number}" }.join("\n") + "\n"
+      File.write(File.join(dir, "README.md"), (1..20).map { |n| "readme line #{n}" }.join("\n") + "\n")
+      File.write(File.join(dir, "src/beryl/crypto/v1/rivest_shamir_adleman.cr"), source_body)
+      File.write(File.join(dir, "src/beryl/tls/socket.cr"), (1..20).map { |n| "tls line #{n}" }.join("\n") + "\n")
+      git(dir, "add", ".")
+      git(dir, "commit", "-q", "-m", "initial")
+      base_sha = git_rev_parse(dir, "HEAD")
+
+      # 1. Moving a tracked source file into docs/ must still feed the deleted source path into selection.
+      git(dir, "checkout", "-q", "-b", "rename-source-to-docs", base_sha)
+      git(dir, "mv", "src/beryl/crypto/v1/rivest_shamir_adleman.cr", "docs/rsa.md")
+      git(dir, "commit", "-q", "-m", "move rsa source into docs")
+      source_to_docs_sha = git_rev_parse(dir, "HEAD")
+
+      renamed_paths = CiChanges.changed_paths_from_git(dir, base_sha, source_to_docs_sha)
+      assert_equal ["docs/rsa.md", "src/beryl/crypto/v1/rivest_shamir_adleman.cr"], renamed_paths.sort
+      assert_equal %w[spec constant_time rsa certificates tls],
+                   enabled_groups(CiChanges.select_for_paths(renamed_paths))
+
+      FileUtils.mkdir_p(File.join(dir, "scripts"))
+      FileUtils.cp(SCRIPT, File.join(dir, "scripts/ci_changes.rb"))
+      env = {
+        "EVENT_NAME" => "pull_request",
+        "HEAD_REF" => "rename-source-to-docs",
+        "BASE_SHA" => base_sha,
+        "HEAD_SHA" => source_to_docs_sha,
+      }
+      stdout, _stderr, status = Open3.capture3(env, RbConfig.ruby, File.join(dir, "scripts/ci_changes.rb"), "github-output")
+      assert status.success?
+      parsed = parse_github_output(stdout)
+      %w[spec constant_time rsa certificates tls].each do |expected_group|
+        assert_equal "true", parsed[expected_group], "expected #{expected_group}=true when source file renamed to docs/"
+      end
+
+      # 2. Moving a documentation file into src/ must select the new source destination (failing closed).
+      git(dir, "checkout", "-q", "-b", "rename-docs-to-source", base_sha)
+      git(dir, "mv", "README.md", "src/beryl/moved_from_readme.cr")
+      git(dir, "commit", "-q", "-m", "move readme into src")
+      docs_to_source_sha = git_rev_parse(dir, "HEAD")
+
+      docs_to_source_paths = CiChanges.changed_paths_from_git(dir, base_sha, docs_to_source_sha)
+      assert_equal ["README.md", "src/beryl/moved_from_readme.cr"], docs_to_source_paths.sort
+      assert_equal CiChanges::GROUPS, enabled_groups(CiChanges.select_for_paths(docs_to_source_paths))
+    end
+  end
+
+  def test_concurrency_groups_isolate_main_pushes_and_manual_runs_while_grouping_pull_requests
+    ci_path = File.join(REPOSITORY_ROOT, ".github/workflows/ci.yml")
+    version_wf_path = File.join(REPOSITORY_ROOT, ".github/workflows/version-references.yml")
+    ci_yaml = load_yaml_with_aliases(File.read(ci_path, encoding: "UTF-8"))
+    version_yaml = load_yaml_with_aliases(File.read(version_wf_path, encoding: "UTF-8"))
+
+    expected_group = "${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}"
+    expected_cancel = "${{ github.event_name == 'pull_request' }}"
+
+    [[ci_yaml, "CI"], [version_yaml, "Version references"]].each do |workflow, workflow_name|
+      concurrency = workflow.fetch("concurrency")
+      assert_equal expected_group, concurrency.fetch("group")
+      assert_equal expected_cancel, concurrency.fetch("cancel-in-progress")
+
+      # Two pushes on the same pull request share one group and cancel superseded runs.
+      pr_first = evaluate_workflow_concurrency(concurrency, workflow: workflow_name, event_name: "pull_request", pr_number: 253, run_id: "48870001")
+      pr_second = evaluate_workflow_concurrency(concurrency, workflow: workflow_name, event_name: "pull_request", pr_number: 253, run_id: "48870002")
+      other_pr = evaluate_workflow_concurrency(concurrency, workflow: workflow_name, event_name: "pull_request", pr_number: 254, run_id: "48870003")
+      assert_equal "#{workflow_name}-pr-253", pr_first.fetch(:group)
+      assert_equal pr_first.fetch(:group), pr_second.fetch(:group)
+      refute_equal pr_first.fetch(:group), other_pr.fetch(:group)
+      assert_equal true, pr_first.fetch(:cancel_in_progress)
+
+      # Overlapping main pushes and manual dispatches get distinct run_id groups and never cancel each other.
+      non_pr_runs = [
+        evaluate_workflow_concurrency(concurrency, workflow: workflow_name, event_name: "push", pr_number: nil, run_id: "48880001"),
+        evaluate_workflow_concurrency(concurrency, workflow: workflow_name, event_name: "push", pr_number: nil, run_id: "48880002"),
+        evaluate_workflow_concurrency(concurrency, workflow: workflow_name, event_name: "push", pr_number: nil, run_id: "48880003"),
+        evaluate_workflow_concurrency(concurrency, workflow: workflow_name, event_name: "workflow_dispatch", pr_number: nil, run_id: "48880004"),
+        evaluate_workflow_concurrency(concurrency, workflow: workflow_name, event_name: "workflow_dispatch", pr_number: nil, run_id: "48880005"),
+      ]
+      non_pr_groups = non_pr_runs.map { |entry| entry.fetch(:group) }
+      assert_equal 5, non_pr_groups.uniq.size, "main pushes and manual dispatches must never share a concurrency group"
+      non_pr_runs.each do |entry|
+        assert_equal false, entry.fetch(:cancel_in_progress)
+      end
+    end
+  end
+
+  def test_forced_selector_failure_or_empty_output_runs_every_required_check_in_full
+    # 1. Force the real selector subprocess to fail (empty EVENT_NAME) and verify it exits non-zero with empty output.
+    stdout, stderr, status = Open3.capture3({ "EVENT_NAME" => "" }, RbConfig.ruby, SCRIPT, "github-output")
+    refute status.success?, "expected empty EVENT_NAME to force selector failure"
+    assert_equal "", stdout
+    assert_includes stderr, "event_name must not be empty"
+
+    failed_selector_outputs = parse_github_output(stdout)
+    assert_empty failed_selector_outputs
+
+    ci_path = File.join(REPOSITORY_ROOT, ".github/workflows/ci.yml")
+    ci_yaml = load_yaml_with_aliases(File.read(ci_path, encoding: "UTF-8"))
+    compute_jobs = ci_yaml.fetch("jobs").select do |_job_id, job|
+      needs = Array(job["needs"])
+      needs.include?("changes")
+    end
+    assert_equal 23, compute_jobs.size
+
+    required_jobs = compute_jobs.values.select { |job| REQUIRED_MAIN_STATUS_CHECKS.include?(job["name"]) }
+    assert_equal REQUIRED_MAIN_STATUS_CHECKS.sort, required_jobs.map { |job| job["name"] }.sort
+
+    # 2. Selector job fails (result == 'failure', empty outputs): every required check and compute job runs in full.
+    compute_jobs.each do |job_id, job|
+      should_run = evaluate_compute_job_if(
+        job,
+        changes_result: "failure",
+        changes_outputs: failed_selector_outputs,
+        first_runner_result: "success",
+        workflow_cancelled: false
+      )
+      assert_equal true, should_run, "job #{job_id} (#{job["name"]}) must run in full when selector fails"
+    end
+
+    # 3. Selector job exits 0 but prints nothing (result == 'success', empty outputs): every check runs in full.
+    compute_jobs.each do |job_id, job|
+      should_run = evaluate_compute_job_if(
+        job,
+        changes_result: "success",
+        changes_outputs: {},
+        first_runner_result: "success",
+        workflow_cancelled: false
+      )
+      assert_equal true, should_run, "job #{job_id} (#{job["name"]}) must run in full when selector prints nothing"
+    end
+
+    # 4. Intentional docs-only selection (result == 'success', every group explicitly 'false'): every compute job skips.
+    docs_stdout, _docs_stderr, docs_status = Open3.capture3(RbConfig.ruby, SCRIPT, "paths", "README.md")
+    assert docs_status.success?
+    docs_outputs = parse_github_output(docs_stdout)
+    assert_equal CiChanges::GROUPS.sort, docs_outputs.keys.sort
+
+    compute_jobs.each do |job_id, job|
+      should_run = evaluate_compute_job_if(
+        job,
+        changes_result: "success",
+        changes_outputs: docs_outputs,
+        first_runner_result: "skipped",
+        workflow_cancelled: false
+      )
+      assert_equal false, should_run, "job #{job_id} (#{job["name"]}) should skip on explicit false output"
+    end
+
+    # 5. Canceled workflow never starts downstream compute jobs, even if selector failed.
+    compute_jobs.each do |job_id, job|
+      should_run = evaluate_compute_job_if(
+        job,
+        changes_result: "failure",
+        changes_outputs: {},
+        first_runner_result: "cancelled",
+        workflow_cancelled: true
+      )
+      assert_equal false, should_run, "job #{job_id} must not start after workflow cancellation"
+    end
+
+    # 6. If constant-time-first-runner fails while constant_time is enabled, constant-time verdict still runs to fail.
+    constant_time_job = compute_jobs.fetch("constant-time")
+    assert_equal true, evaluate_compute_job_if(
+      constant_time_job,
+      changes_result: "success",
+      changes_outputs: { "constant_time" => "true" },
+      first_runner_result: "failure",
+      workflow_cancelled: false
+    )
+  end
+
   def test_ci_workflows_preserve_required_check_names_concurrency_and_sha_pins
     ci_path = File.join(REPOSITORY_ROOT, ".github/workflows/ci.yml")
     version_wf_path = File.join(REPOSITORY_ROOT, ".github/workflows/version-references.yml")
@@ -342,6 +592,53 @@ class CiChangesUnitAndBoundaryTest < Minitest::Test
     YAML.safe_load(text, aliases: true)
   rescue ArgumentError
     YAML.safe_load(text, [], [], true)
+  end
+
+  def parse_github_output(text)
+    text.lines.each_with_object({}) do |line, result|
+      stripped = line.strip
+      next if stripped.empty?
+
+      key, value = stripped.split("=", 2)
+      result[key] = value
+    end
+  end
+
+  def evaluate_workflow_concurrency(concurrency, workflow:, event_name:, pr_number:, run_id:)
+    group_template = concurrency.fetch("group")
+    cancel_template = concurrency.fetch("cancel-in-progress")
+
+    expected_group = "${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}"
+    raise "unexpected concurrency group expression: #{group_template}" unless group_template == expected_group
+    raise "unexpected cancel-in-progress expression: #{cancel_template}" unless cancel_template == "${{ github.event_name == 'pull_request' }}"
+
+    suffix = event_name == "pull_request" ? "pr-#{pr_number}" : run_id.to_s
+    {
+      group: "#{workflow}-#{suffix}",
+      cancel_in_progress: event_name == "pull_request",
+    }
+  end
+
+  # Evaluates a ci.yml compute job's `if:` under GitHub Actions' job-condition rules,
+  # including GitHub's implicit `success()` gate whenever no status function is present.
+  def evaluate_compute_job_if(job, changes_result:, changes_outputs:, first_runner_result:, workflow_cancelled:)
+    raw_if = job.fetch("if").to_s.strip
+    expression = raw_if.sub(/\A\$\{\{\s*/, "").sub(/\s*\}\}\z/, "")
+    needs = Array(job["needs"])
+
+    has_status_function = expression.match?(/\b(?:always|cancelled|success|failure)\(\)/)
+    unless has_status_function
+      return false if workflow_cancelled
+      return false unless changes_result == "success"
+      return false if needs.include?("constant-time-first-runner") && first_runner_result != "success"
+    end
+
+    match = /\A!cancelled\(\)\s*&&\s*\(needs\.changes\.result\s*!=\s*'success'\s*\|\|\s*needs\.changes\.outputs\.([a-z_]+)\s*!=\s*'false'\)\z/.match(expression)
+    raise "unexpected compute job if expression: #{raw_if.inspect}" unless match
+
+    group = match[1]
+    assert_includes CiChanges::GROUPS, group
+    !workflow_cancelled && (changes_result != "success" || changes_outputs.fetch(group, "") != "false")
   end
 
   def enabled_groups(selection)
