@@ -58,6 +58,61 @@ module PortableCipherReference
     sealed
   end
 
+  # Standalone RFC 8439 §2.3 ChaCha20 keystream XOR reference used so boundary
+  # and counter-end tests remain independently verified even when vector
+  # instructions are unavailable (for example under `-Dberyl_portable_ciphers`).
+  def self.chacha20_xor_keystream(key : Bytes, nonce : Bytes, initial_counter : UInt32, input : Bytes, output : Bytes) : Nil
+    base = StaticArray(UInt32, 16).new(0_u32)
+    base[0] = 0x61707865_u32
+    base[1] = 0x3320646e_u32
+    base[2] = 0x79622d32_u32
+    base[3] = 0x6b206574_u32
+    8.times { |i| base[4 + i] = IO::ByteFormat::LittleEndian.decode(UInt32, key[i * 4, 4]) }
+    3.times { |i| base[13 + i] = IO::ByteFormat::LittleEndian.decode(UInt32, nonce[i * 4, 4]) }
+
+    offset = 0
+    block_index = 0_u64
+    state_storage = uninitialized UInt32[16]
+    working_storage = uninitialized UInt32[16]
+    block_bytes = uninitialized UInt8[64]
+    while offset < input.size
+      16.times { |i| state_storage[i] = base[i] }
+      state_storage[12] = (initial_counter.to_u64 + block_index).to_u32
+      16.times { |i| working_storage[i] = state_storage[i] }
+      working = working_storage.to_slice
+      10.times do
+        # Column rounds
+        chacha20_quarter_round(working, 0, 4, 8, 12)
+        chacha20_quarter_round(working, 1, 5, 9, 13)
+        chacha20_quarter_round(working, 2, 6, 10, 14)
+        chacha20_quarter_round(working, 3, 7, 11, 15)
+        # Diagonal rounds
+        chacha20_quarter_round(working, 0, 5, 10, 15)
+        chacha20_quarter_round(working, 1, 6, 11, 12)
+        chacha20_quarter_round(working, 2, 7, 8, 13)
+        chacha20_quarter_round(working, 3, 4, 9, 14)
+      end
+      16.times do |i|
+        IO::ByteFormat::LittleEndian.encode(working[i] &+ state_storage[i], block_bytes.to_slice[i * 4, 4])
+      end
+      chunk = Math.min(64, input.size - offset)
+      chunk.times { |i| output[offset + i] = input[offset + i] ^ block_bytes[i] }
+      offset += chunk
+      block_index += 1
+    end
+  end
+
+  private def self.chacha20_quarter_round(state : Slice(UInt32), a : Int32, b : Int32, c : Int32, d : Int32) : Nil
+    state[a] &+= state[b]
+    state[d] = (state[d] ^ state[a]).rotate_left(16)
+    state[c] &+= state[d]
+    state[b] = (state[b] ^ state[c]).rotate_left(12)
+    state[a] &+= state[b]
+    state[d] = (state[d] ^ state[a]).rotate_left(8)
+    state[c] &+= state[d]
+    state[b] = (state[b] ^ state[c]).rotate_left(7)
+  end
+
   # ChaCha20-Poly1305 (RFC 8439 §2.8) from the scalar ChaCha20 and the
   # 44-bit-limb Poly1305: the ciphertext followed by the tag.
   def self.seal_with_chacha20_and_poly1305(key : Bytes, nonce : Bytes, associated_data : Bytes, plaintext : Bytes) : Bytes
@@ -168,9 +223,15 @@ describe "Beryl ciphers on the processor's instructions" do
       message = generator.random_bytes(message_bytesize)
       expected = Bytes.new(message_bytesize)
       Beryl::Crypto::V1::ChaCha20StreamCipher.xor_keystream(key, nonce, initial_counter, message, expected)
-      written = Bytes.new(message_bytesize)
-      Beryl::Crypto::V1::ChaCha20WithVectorInstructions.xor_keystream(key, nonce, initial_counter, message, written)
-      fail "the ChaCha20 keystream differs from the portable code at #{message_bytesize} bytes" unless written == expected
+      if Beryl::Crypto::ProcessorFeatures::HAS_VECTOR_INSTRUCTIONS
+        written = Bytes.new(message_bytesize)
+        Beryl::Crypto::V1::ChaCha20WithVectorInstructions.xor_keystream(key, nonce, initial_counter, message, written)
+        fail "the ChaCha20 keystream differs from the portable code at #{message_bytesize} bytes" unless written == expected
+      else
+        reference = Bytes.new(message_bytesize)
+        PortableCipherReference.chacha20_xor_keystream(key, nonce, initial_counter, message, reference)
+        fail "the portable ChaCha20 keystream differs from the RFC 8439 reference at #{message_bytesize} bytes" unless expected == reference
+      end
 
       associated_data = generator.random_bytes(generator.rand(0..40))
       expected_tag = Bytes.new(16)
@@ -199,15 +260,33 @@ describe "Beryl ciphers on the processor's instructions" do
     generator = Random.new(0x7772_6170)
     key = generator.random_bytes(32)
     nonce = generator.random_bytes(12)
-    [0xffffff00_u32, 0xffffffe0_u32, 0xfffffff9_u32].each do |initial_counter|
+    [0xffffff00_u32, 0xffffffe0_u32, 0xfffffff9_u32, 0xffffffff_u32].each do |initial_counter|
       blocks_left = ((1_u64 << 32) - initial_counter).to_i32
-      [1, 64 * blocks_left - 1, 64 * blocks_left].each do |message_bytesize|
+      # Smallest valid (0 bytes) through largest valid (64 * blocks_left bytes).
+      [0, 1, 64 * blocks_left - 1, 64 * blocks_left].each do |message_bytesize|
         message = generator.random_bytes(message_bytesize)
         expected = Bytes.new(message_bytesize)
         Beryl::Crypto::V1::ChaCha20StreamCipher.xor_keystream(key, nonce, initial_counter, message, expected)
-        written = Bytes.new(message_bytesize)
-        Beryl::Crypto::V1::ChaCha20WithVectorInstructions.xor_keystream(key, nonce, initial_counter, message, written)
-        written.should eq(expected)
+        reference = Bytes.new(message_bytesize)
+        PortableCipherReference.chacha20_xor_keystream(key, nonce, initial_counter, message, reference)
+        expected.should eq(reference)
+
+        if Beryl::Crypto::ProcessorFeatures::HAS_VECTOR_INSTRUCTIONS
+          written = Bytes.new(message_bytesize)
+          Beryl::Crypto::V1::ChaCha20WithVectorInstructions.xor_keystream(key, nonce, initial_counter, message, written)
+          written.should eq(expected)
+        end
+      end
+
+      # One step above: one byte past the remaining 32-bit block counter space.
+      too_long = Bytes.new(64 * blocks_left + 1)
+      output = Bytes.new(too_long.size)
+      exact_message = /\AChaCha20 counts #{blocks_left} blocks from block #{initial_counter}, the message needs more\z/
+      expect_raises(Beryl::Crypto::MessageTooLong, exact_message) do
+        Beryl::Crypto::V1::ChaCha20StreamCipher.xor_keystream(key, nonce, initial_counter, too_long, output)
+      end
+      expect_raises(Beryl::Crypto::MessageTooLong, exact_message) do
+        Beryl::Crypto::V1::ChaCha20WithVectorInstructions.xor_keystream(key, nonce, initial_counter, too_long, output)
       end
     end
   end
