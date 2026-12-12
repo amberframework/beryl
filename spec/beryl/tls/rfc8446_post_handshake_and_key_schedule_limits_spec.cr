@@ -320,20 +320,31 @@ describe "Beryl::TLS RFC 8446 post-handshake, ticket, session cache, key schedul
   end
 
   describe "NewSessionTicket.decode field length limits (RFC 8446 §4.6.1, #125)" do
-    it "decodes 0/255-byte nonces and 1/65,535-byte tickets, and refuses a 0-byte ticket (decode_error)" do
+    it "decodes 0/255-byte nonces, 1/65,535-byte tickets, and 0/65,534-byte extensions, and refuses a 0-byte ticket or truncated extensions (decode_error)" do
       smallest = Messages::NewSessionTicket.new(60_u32, 1_u32, Bytes.empty, Bytes[0x01])
       decoded_small = Messages::NewSessionTicket.decode(Messages.unwrap(smallest.encode)[1])
       decoded_small.ticket_nonce.should be_empty
       decoded_small.ticket.should eq(Bytes[0x01])
+      decoded_small.list_of_extensions.should be_empty
 
-      largest = Messages::NewSessionTicket.new(604_800_u32, 2_u32, Bytes.new(255, 0xAA_u8), Bytes.new(65_535, 0xBB_u8))
+      largest_ext = Messages::Extension.new(0x7777_u16, Bytes.new(65_530, 0xCC_u8))
+      largest = Messages::NewSessionTicket.new(
+        604_800_u32, 2_u32, Bytes.new(255, 0xAA_u8), Bytes.new(65_535, 0xBB_u8), [largest_ext]
+      )
       decoded_large = Messages::NewSessionTicket.decode(Messages.unwrap(largest.encode)[1])
       decoded_large.ticket_nonce.size.should eq(255)
       decoded_large.ticket.size.should eq(65_535)
+      decoded_large.list_of_extensions.size.should eq(1)
+      decoded_large.list_of_extensions.first.contents.size.should eq(65_530)
 
       empty_ticket = Messages::NewSessionTicket.new(60_u32, 1_u32, Bytes.empty, Bytes.empty)
       expect_tls_error(TLS::AlertDescription::DecodeError, /\Aa vector of 0 bytes, below its minimum of 1\z/) do
         Messages::NewSessionTicket.decode(Messages.unwrap(empty_ticket.encode)[1])
+      end
+
+      truncated_extensions = Messages.unwrap(largest.encode)[1][0...-1]
+      expect_tls_error(TLS::AlertDescription::DecodeError, /\Aa structure needs 65534 bytes, 65533 are left\z/) do
+        Messages::NewSessionTicket.decode(truncated_extensions)
       end
     end
   end
@@ -526,6 +537,12 @@ describe "Beryl::TLS RFC 8446 post-handshake, ticket, session cache, key schedul
           expect_raises(ArgumentError, /\Aan output length of -1 bytes\z/) do
             TLS::KeySchedule.expand_label(TLS::HashAlgorithm::SHA256, secret, "a", Bytes.empty, -1)
           end
+          expect_raises(Beryl::Crypto::DerivedKeyTooLong, /\AHKDF on this hash gives at most 8160 bytes, not 65535\z/) do
+            TLS::KeySchedule.expand_label(TLS::HashAlgorithm::SHA256, secret, "a", Bytes.empty, 65_535)
+          end
+          expect_raises(Beryl::Crypto::DerivedKeyTooLong, /\AHKDF on this hash gives at most 12240 bytes, not 65535\z/) do
+            TLS::KeySchedule.expand_label(TLS::HashAlgorithm::SHA384, Bytes.new(48, 0x11_u8), "a", Bytes.empty, 65_535)
+          end
           expect_raises(ArgumentError, /\Aan output length of 65536 bytes\z/) do
             TLS::KeySchedule.expand_label(TLS::HashAlgorithm::SHA256, secret, "a", Bytes.empty, 65_536)
           end
@@ -564,6 +581,9 @@ describe "Beryl::TLS RFC 8446 post-handshake, ticket, session cache, key schedul
           end
           expect_raises(Beryl::Crypto::DerivedKeyTooLong, /\AHKDF on this hash gives at most #{largest_bytesize} bytes, not #{largest_bytesize + 1}\z/) do
             client.export_keying_material("EXPORTER-edge", Bytes.empty, largest_bytesize + 1)
+          end
+          expect_raises(Beryl::Crypto::DerivedKeyTooLong, /\AHKDF on this hash gives at most #{largest_bytesize} bytes, not 65535\z/) do
+            client.export_keying_material("EXPORTER-edge", Bytes.empty, 65_535)
           end
           expect_raises(ArgumentError, /\Aan output length of 65536 bytes\z/) do
             client.export_keying_material("EXPORTER-edge", Bytes.empty, 65_536)
