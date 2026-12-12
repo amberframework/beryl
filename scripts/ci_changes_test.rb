@@ -292,6 +292,35 @@ class CiChangesUnitAndBoundaryTest < Minitest::Test
     end
   end
 
+  def test_format_github_output_emits_complete_true_only_after_all_eight_boolean_outputs_validate
+    formatted = CiChanges.format_github_output(CiChanges.select_for_paths(["README.md"]))
+    lines = formatted.lines.map(&:strip)
+    assert_equal 9, lines.size
+    assert_equal "complete=true", lines.last
+    assert_equal (CiChanges::GROUPS + ["complete"]).sort, parse_github_output(formatted).keys.sort
+
+    # Missing any of the eight groups refuses to emit complete=true.
+    incomplete = CiChanges.all_enabled
+    incomplete.delete("tls")
+    error = assert_raises(CiChanges::InputError) { CiChanges.format_github_output(incomplete) }
+    assert_includes error.message, "selection keys"
+
+    # Extra unknown group refuses to emit complete=true.
+    extra = CiChanges.all_enabled.merge("unexpected" => false)
+    error = assert_raises(CiChanges::InputError) { CiChanges.format_github_output(extra) }
+    assert_includes error.message, "selection keys"
+
+    # Non-boolean value in any group refuses to emit complete=true.
+    [nil, "", "false", "true", 0].each do |non_boolean|
+      bad_value = CiChanges.all_enabled.merge("spec" => non_boolean)
+      error = assert_raises(CiChanges::InputError) { CiChanges.format_github_output(bad_value) }
+      assert_includes error.message, 'selection["spec"] must be true or false'
+    end
+
+    error = assert_raises(CiChanges::InputError) { CiChanges.format_github_output(nil) }
+    assert_equal "selection must be a Hash, got NilClass", error.message
+  end
+
   def test_empty_event_name_raises_input_error
     ["", "   ", nil].each do |bad_event|
       error = assert_raises(CiChanges::InputError) do
@@ -367,6 +396,8 @@ class CiChangesUnitAndBoundaryTest < Minitest::Test
       assert_equal "false", parsed["rsa"]
       assert_equal "false", parsed["constant_time"]
       assert_equal "false", parsed["certificates"]
+      assert_equal "true", parsed["complete"]
+      assert_equal "complete=true", stdout.lines.last.strip
     end
   end
 
@@ -410,6 +441,7 @@ class CiChangesUnitAndBoundaryTest < Minitest::Test
       stdout, _stderr, status = Open3.capture3(env, RbConfig.ruby, File.join(dir, "scripts/ci_changes.rb"), "github-output")
       assert status.success?
       parsed = parse_github_output(stdout)
+      assert_equal "true", parsed["complete"]
       %w[spec constant_time rsa certificates tls].each do |expected_group|
         assert_equal "true", parsed[expected_group], "expected #{expected_group}=true when source file renamed to docs/"
       end
@@ -510,11 +542,54 @@ class CiChangesUnitAndBoundaryTest < Minitest::Test
       assert_equal true, should_run, "job #{job_id} (#{job["name"]}) must run in full when selector prints nothing"
     end
 
-    # 4. Intentional docs-only selection (result == 'success', every group explicitly 'false'): every compute job skips.
+    # 4. Partial selector output (e.g. only `spec=false`, the other seven missing, or 7-of-8 outputs,
+    #    or even `spec=false` + `complete=true` with a missing group): every compute job runs in full,
+    #    including `spec`, `spec-floor` and `aarch64`.
+    partial_step_cases = [
+      { "spec" => "false" },
+      CiChanges::GROUPS.reject { |group| group == "tls" }.each_with_object({}) { |group, map| map[group] = "false" },
+      { "spec" => "false", "complete" => "true" },
+      CiChanges::GROUPS.each_with_object({}) { |group, map| map[group] = "false" }.merge("tls" => "", "complete" => "true"),
+    ]
+    partial_step_cases.each do |partial_step_outputs|
+      evaluated_changes_outputs = evaluate_changes_job_outputs(ci_yaml, partial_step_outputs)
+      assert_equal "false", evaluated_changes_outputs.fetch("complete"),
+                   "expected changes.outputs.complete to be 'false' for partial step outputs #{partial_step_outputs.inspect}"
+
+      compute_jobs.each do |job_id, job|
+        should_run = evaluate_compute_job_if(
+          job,
+          changes_result: "success",
+          changes_outputs: evaluated_changes_outputs,
+          first_runner_result: "success",
+          workflow_cancelled: false
+        )
+        assert_equal true, should_run,
+                     "job #{job_id} (#{job["name"]}) must run in full on partial output #{partial_step_outputs.inspect}"
+      end
+    end
+
+    # Also check direct job-output evaluation when `needs.changes.outputs` has only `{"spec" => "false"}`.
+    compute_jobs.each do |job_id, job|
+      should_run = evaluate_compute_job_if(
+        job,
+        changes_result: "success",
+        changes_outputs: { "spec" => "false" },
+        first_runner_result: "success",
+        workflow_cancelled: false
+      )
+      assert_equal true, should_run,
+                   "job #{job_id} (#{job["name"]}) must run in full when complete!=true even if its own output is false"
+    end
+
+    # 5. Intentional docs-only selection (result == 'success', all 8 groups explicitly 'false' + complete == 'true'): every compute job skips.
     docs_stdout, _docs_stderr, docs_status = Open3.capture3(RbConfig.ruby, SCRIPT, "paths", "README.md")
     assert docs_status.success?
-    docs_outputs = parse_github_output(docs_stdout)
-    assert_equal CiChanges::GROUPS.sort, docs_outputs.keys.sort
+    docs_step_outputs = parse_github_output(docs_stdout)
+    assert_equal (CiChanges::GROUPS + ["complete"]).sort, docs_step_outputs.keys.sort
+    assert_equal "true", docs_step_outputs.fetch("complete")
+    docs_outputs = evaluate_changes_job_outputs(ci_yaml, docs_step_outputs)
+    assert_equal "true", docs_outputs.fetch("complete")
 
     compute_jobs.each do |job_id, job|
       should_run = evaluate_compute_job_if(
@@ -524,10 +599,10 @@ class CiChangesUnitAndBoundaryTest < Minitest::Test
         first_runner_result: "skipped",
         workflow_cancelled: false
       )
-      assert_equal false, should_run, "job #{job_id} (#{job["name"]}) should skip on explicit false output"
+      assert_equal false, should_run, "job #{job_id} (#{job["name"]}) should skip on complete explicit false output"
     end
 
-    # 5. Canceled workflow never starts downstream compute jobs, even if selector failed.
+    # 6. Canceled workflow never starts downstream compute jobs, even if selector failed.
     compute_jobs.each do |job_id, job|
       should_run = evaluate_compute_job_if(
         job,
@@ -539,12 +614,15 @@ class CiChangesUnitAndBoundaryTest < Minitest::Test
       assert_equal false, should_run, "job #{job_id} must not start after workflow cancellation"
     end
 
-    # 6. If constant-time-first-runner fails while constant_time is enabled, constant-time verdict still runs to fail.
+    # 7. If constant-time-first-runner fails while constant_time is enabled, constant-time verdict still runs to fail.
     constant_time_job = compute_jobs.fetch("constant-time")
+    complete_ct_outputs = CiChanges::GROUPS.each_with_object({}) { |group, map| map[group] = "false" }
+    complete_ct_outputs["constant_time"] = "true"
+    complete_ct_outputs["complete"] = "true"
     assert_equal true, evaluate_compute_job_if(
       constant_time_job,
       changes_result: "success",
-      changes_outputs: { "constant_time" => "true" },
+      changes_outputs: complete_ct_outputs,
       first_runner_result: "failure",
       workflow_cancelled: false
     )
@@ -575,7 +653,7 @@ class CiChangesUnitAndBoundaryTest < Minitest::Test
     end
 
     changes_outputs = ci_yaml.fetch("jobs").fetch("changes").fetch("outputs").keys.sort
-    assert_equal CiChanges::GROUPS.sort, changes_outputs
+    assert_equal (CiChanges::GROUPS + ["complete"]).sort, changes_outputs
 
     [ci_path, version_wf_path].each do |workflow_path|
       File.read(workflow_path, encoding: "UTF-8").each_line.with_index(1) do |line, line_number|
@@ -619,6 +697,30 @@ class CiChangesUnitAndBoundaryTest < Minitest::Test
     }
   end
 
+  # Evaluates `jobs.changes.outputs` in ci.yml from a `steps.select.outputs` map.
+  def evaluate_changes_job_outputs(ci_yaml, step_outputs)
+    declared_outputs = ci_yaml.fetch("jobs").fetch("changes").fetch("outputs")
+    CiChanges::GROUPS.each do |group|
+      assert_equal "${{ steps.select.outputs.#{group} }}", declared_outputs.fetch(group)
+    end
+
+    complete_expr = declared_outputs.fetch("complete").to_s.strip
+    assert_includes complete_expr, "steps.select.outputs.complete == 'true'"
+    CiChanges::GROUPS.each do |group|
+      assert_includes complete_expr,
+                      "(steps.select.outputs.#{group} == 'true' || steps.select.outputs.#{group} == 'false')"
+    end
+
+    all_valid = step_outputs.fetch("complete", "") == "true" &&
+                CiChanges::GROUPS.all? { |group| %w[true false].include?(step_outputs.fetch(group, "")) }
+
+    result = CiChanges::GROUPS.each_with_object({}) do |group, map|
+      map[group] = step_outputs.fetch(group, "")
+    end
+    result["complete"] = all_valid ? "true" : "false"
+    result
+  end
+
   # Evaluates a ci.yml compute job's `if:` under GitHub Actions' job-condition rules,
   # including GitHub's implicit `success()` gate whenever no status function is present.
   def evaluate_compute_job_if(job, changes_result:, changes_outputs:, first_runner_result:, workflow_cancelled:)
@@ -633,12 +735,24 @@ class CiChangesUnitAndBoundaryTest < Minitest::Test
       return false if needs.include?("constant-time-first-runner") && first_runner_result != "success"
     end
 
-    match = /\A!cancelled\(\)\s*&&\s*\(needs\.changes\.result\s*!=\s*'success'\s*\|\|\s*needs\.changes\.outputs\.([a-z_]+)\s*!=\s*'false'\)\z/.match(expression)
-    raise "unexpected compute job if expression: #{raw_if.inspect}" unless match
+    three_clause = /\A!cancelled\(\)\s*&&\s*\(needs\.changes\.result\s*!=\s*'success'\s*\|\|\s*needs\.changes\.outputs\.complete\s*!=\s*'true'\s*\|\|\s*needs\.changes\.outputs\.([a-z_]+)\s*!=\s*'false'\)\z/
+    two_clause = /\A!cancelled\(\)\s*&&\s*\(needs\.changes\.result\s*!=\s*'success'\s*\|\|\s*needs\.changes\.outputs\.([a-z_]+)\s*!=\s*'false'\)\z/
 
-    group = match[1]
-    assert_includes CiChanges::GROUPS, group
-    !workflow_cancelled && (changes_result != "success" || changes_outputs.fetch(group, "") != "false")
+    if (match = three_clause.match(expression))
+      group = match[1]
+      assert_includes CiChanges::GROUPS, group
+      !workflow_cancelled && (
+        changes_result != "success" ||
+        changes_outputs.fetch("complete", "") != "true" ||
+        changes_outputs.fetch(group, "") != "false"
+      )
+    elsif (match = two_clause.match(expression))
+      group = match[1]
+      assert_includes CiChanges::GROUPS, group
+      !workflow_cancelled && (changes_result != "success" || changes_outputs.fetch(group, "") != "false")
+    else
+      raise "unexpected compute job if expression: #{raw_if.inspect}"
+    end
   end
 
   def enabled_groups(selection)

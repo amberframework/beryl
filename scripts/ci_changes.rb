@@ -27,8 +27,9 @@
 # spec/beryl/ or spec/certificates/ enables spec alone. A documentation-only or
 # version-references-only change enables none of the compute groups, so each
 # required check marks skipped at once. Any unrecognized or shared core path
-# enables every group (fail-closed), and if the selector job fails or emits an
-# incomplete output, every compute job runs in full.
+# enables every group (fail-closed). The selector writes `complete=true` only
+# after all eight boolean group outputs validate; if the selector job fails or
+# emits an empty or partial output, every compute job runs in full.
 #
 # Ruby 2.6 or later, standard library only.
 
@@ -310,8 +311,26 @@ class CiChanges
     paths.empty? ? nil : paths
   end
 
+  def self.validate_selection(selection)
+    raise InputError, "selection must be a Hash, got #{selection.class}" unless selection.is_a?(Hash)
+    if selection.keys.sort != GROUPS.sort
+      raise InputError, "selection keys #{selection.keys.sort.inspect} must equal #{GROUPS.sort.inspect}"
+    end
+
+    GROUPS.each do |group|
+      value = selection.fetch(group)
+      if value != true && value != false
+        raise InputError, "selection[#{group.inspect}] must be true or false, got #{value.inspect}"
+      end
+    end
+    selection
+  end
+
   def self.format_github_output(selection)
-    GROUPS.map { |group| "#{group}=#{selection.fetch(group)}" }.join("\n")
+    validate_selection(selection)
+    lines = GROUPS.map { |group| "#{group}=#{selection.fetch(group)}" }
+    lines << "complete=true"
+    lines.join("\n")
   end
 end
 
