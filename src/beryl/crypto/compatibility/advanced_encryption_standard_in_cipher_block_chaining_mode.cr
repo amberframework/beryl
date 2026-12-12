@@ -122,8 +122,9 @@ module Beryl::Crypto::Compatibility
 
     # The length of the ciphertext of a *plaintext_bytesize*-byte message:
     # padding takes it to the next whole block, adding a block when it is
-    # whole already. Raises `Beryl::Crypto::MessageTooLong` when the padded
-    # length exceeds `Int32::MAX` (2,147,483,647 bytes).
+    # whole already. Raises `ArgumentError` when *plaintext_bytesize* is
+    # negative and `Beryl::Crypto::MessageTooLong` when the padded length
+    # exceeds `Int32::MAX` (2,147,483,647 bytes).
     def padded_bytesize(plaintext_bytesize : Int32) : Int32
       if plaintext_bytesize < 0
         raise ArgumentError.new("plaintext byte count cannot be negative: #{plaintext_bytesize}")
@@ -469,25 +470,23 @@ module Beryl::Crypto::Compatibility
       def final : Bytes?
         raise Beryl::Crypto::StreamEnded.new("this CBC decryption has ended; start another") if @is_finished
         @is_finished = true
-        if @padding.none?
-          is_whole = @pending_bytesize == 0
-          wipe
-          return is_whole ? Bytes.empty : nil
-        end
-        unless @pending_bytesize == BLOCK_BYTESIZE
-          wipe
-          return nil
-        end
+        begin
+          if @padding.none?
+            return @pending_bytesize == 0 ? Bytes.empty : nil
+          end
+          return nil unless @pending_bytesize == BLOCK_BYTESIZE
 
-        padded_block = Bytes.new(BLOCK_BYTESIZE)
-        plaintext_bytesize = Beryl::Crypto::DataIndependentTiming.run do
-          @cipher.decrypt_whole_blocks(@chaining_block, @pending_block, padded_block)
-          @cipher.unpadded_bytesize(padded_block)
-        end
-        wipe
-        return nil unless plaintext_bytesize
+          padded_block = Bytes.new(BLOCK_BYTESIZE)
+          plaintext_bytesize = Beryl::Crypto::DataIndependentTiming.run do
+            @cipher.decrypt_whole_blocks(@chaining_block, @pending_block, padded_block)
+            @cipher.unpadded_bytesize(padded_block)
+          end
+          return nil unless plaintext_bytesize
 
-        padded_block[0, plaintext_bytesize]
+          padded_block[0, plaintext_bytesize]
+        ensure
+          wipe
+        end
       end
 
       private def wipe : Nil

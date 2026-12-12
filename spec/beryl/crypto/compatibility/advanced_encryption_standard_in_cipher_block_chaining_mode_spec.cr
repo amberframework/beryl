@@ -3,6 +3,22 @@ require "../../../spec_helper"
 private alias AESCBC = Beryl::Crypto::Compatibility::AESCBC
 private alias CipherBlockChaining = Beryl::Crypto::Compatibility::CipherBlockChaining
 
+private class InspectableDecryption < AESCBC::Decryption
+  def retained_block : Bytes
+    @pending_block
+  end
+
+  def retained_bytesize : Int32
+    @pending_bytesize
+  end
+end
+
+private class FailingDecryptionCipher < AESCBC
+  def decrypt_whole_blocks(chaining_block : Bytes, ciphertext : Bytes, plaintext : Bytes) : Nil
+    raise RuntimeError.new("simulated decryption fault")
+  end
+end
+
 describe Beryl::Crypto::Compatibility::AdvancedEncryptionStandardInCipherBlockChainingMode do
   describe "#encrypt and #decrypt" do
     it "return the message for every length from 0 to 100 bytes and every key size" do
@@ -518,6 +534,12 @@ describe Beryl::Crypto::Compatibility::AdvancedEncryptionStandardInCipherBlockCh
           error.message.should eq("CBC decryption chunk output of 2147483648 bytes exceeds maximum slice size 2147483647")
         end
 
+        expect_raises(ArgumentError, "pending byte count must be 0..16, not -1") do
+          AESCBC::Decryption.output_bytesize_for(-1, 0, AESCBC::Padding::PKCS7)
+        end
+        expect_raises(ArgumentError, "pending byte count must be 0..15, not -1") do
+          AESCBC::Decryption.output_bytesize_for(-1, 0, AESCBC::Padding::None)
+        end
         expect_raises(ArgumentError, "pending byte count must be 0..16, not 17") do
           AESCBC::Decryption.output_bytesize_for(17, 0, AESCBC::Padding::PKCS7)
         end
@@ -570,12 +592,17 @@ describe Beryl::Crypto::Compatibility::AdvancedEncryptionStandardInCipherBlockCh
   end
 
   describe "#final" do
-    it "returns the unpadded trailing plaintext for PKCS#7 and Bytes.empty for padding: :none" do
+    it "returns the unpadded trailing plaintext for PKCS#7, Bytes.empty for padding: :none, and wipes retained bytes" do
       cipher = AESCBC.new(Bytes.new(16, 6_u8))
       iv = Bytes.new(16, 7_u8)
-      decryption = cipher.start_decryption(initialization_vector: iv)
+      decryption = InspectableDecryption.new(cipher, iv, AESCBC::Padding::PKCS7)
       decryption.update(cipher.encrypt("hello", initialization_vector: iv)).should be_empty
+      decryption.retained_bytesize.should eq(16)
+      decryption.retained_block.any? { |byte| byte != 0_u8 }.should be_true
+
       decryption.final.should eq("hello".to_slice)
+      decryption.retained_bytesize.should eq(0)
+      decryption.retained_block.all?(0_u8).should be_true
     end
 
     context "at the boundary: empty ciphertext under padding: :none vs padding: :pkcs7" do
@@ -587,18 +614,47 @@ describe Beryl::Crypto::Compatibility::AdvancedEncryptionStandardInCipherBlockCh
       end
     end
 
-    context "just past the boundary: non-whole-block ciphertext lengths (1, 15, 17) and calling final twice" do
-      it "returns nil for lengths 1, 15, 17 under both paddings and raises StreamEnded on a second final" do
+    context "just past the boundary: malformed inputs, exceptional finalization, and calling final twice" do
+      it "wipes retained bytes on malformed lengths (1, 15, 17), malformed padding, and exceptional finalization, and raises StreamEnded on a second final" do
         cipher = AESCBC.new(Bytes.new(16, 6_u8))
         iv = Bytes.new(16, 7_u8)
+
+        # 1. Malformed lengths (1, 15, 17) under both paddings wipe the retained block and reset pending count.
         {AESCBC::Padding::PKCS7, AESCBC::Padding::None}.each do |padding|
           {1, 15, 17}.each do |bytesize|
-            decryption = cipher.start_decryption(initialization_vector: iv, padding: padding)
-            decryption.update(Bytes.new(bytesize))
+            decryption = InspectableDecryption.new(cipher, iv, padding)
+            decryption.update(Bytes.new(bytesize, 0xaa_u8))
+            decryption.retained_bytesize.should eq(bytesize % 16)
+            decryption.retained_block[0, bytesize % 16].all?(0xaa_u8).should be_true
+
             decryption.final.should be_nil
+            decryption.retained_bytesize.should eq(0)
+            decryption.retained_block.all?(0_u8).should be_true
           end
         end
 
+        # 2. Malformed PKCS#7 padding wipes the retained block and resets pending count.
+        malformed_block = cipher.encrypt(Bytes.new(16, 0_u8), initialization_vector: iv, padding: :none)
+        bad_pad = InspectableDecryption.new(cipher, iv, AESCBC::Padding::PKCS7)
+        bad_pad.update(malformed_block).should be_empty
+        bad_pad.retained_bytesize.should eq(16)
+        bad_pad.retained_block.any? { |byte| byte != 0_u8 }.should be_true
+        bad_pad.final.should be_nil
+        bad_pad.retained_bytesize.should eq(0)
+        bad_pad.retained_block.all?(0_u8).should be_true
+
+        # 3. An exception during finalization still runs ensure cleanup to zero retained bytes and reset pending count.
+        failing_cipher = FailingDecryptionCipher.new(Bytes.new(16, 6_u8))
+        faulting = InspectableDecryption.new(failing_cipher, iv, AESCBC::Padding::PKCS7)
+        faulting.update(Bytes.new(16, 0xbb_u8)).should be_empty
+        faulting.retained_bytesize.should eq(16)
+        faulting.retained_block.all?(0xbb_u8).should be_true
+        fault_error = expect_raises(RuntimeError) { faulting.final }
+        fault_error.message.should eq("simulated decryption fault")
+        faulting.retained_bytesize.should eq(0)
+        faulting.retained_block.all?(0_u8).should be_true
+
+        # 4. Calling final twice raises StreamEnded.
         decryption = cipher.start_decryption(initialization_vector: iv, padding: :none)
         decryption.final.should eq(Bytes.empty)
         error = expect_raises(Beryl::Crypto::StreamEnded) { decryption.final }
