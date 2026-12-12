@@ -776,13 +776,13 @@ class CiChangesUnitAndBoundaryTest < Minitest::Test
     end
   end
 
-  def test_concurrency_groups_isolate_main_pushes_and_manual_runs_while_grouping_pull_requests
+  def test_concurrency_groups_serialize_main_pushes_isolate_manual_runs_and_cancel_superseded_prs
     ci_path = File.join(REPOSITORY_ROOT, ".github/workflows/ci.yml")
     version_wf_path = File.join(REPOSITORY_ROOT, ".github/workflows/version-references.yml")
     ci_yaml = load_yaml_with_aliases(File.read(ci_path, encoding: "UTF-8"))
     version_yaml = load_yaml_with_aliases(File.read(version_wf_path, encoding: "UTF-8"))
 
-    expected_group = "${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}"
+    expected_group = "${{ github.workflow }}-${{ (github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number)) || (github.event_name == 'push' && github.ref == 'refs/heads/main' && 'main') || github.run_id }}"
     expected_cancel = "${{ github.event_name == 'pull_request' }}"
 
     [[ci_yaml, "CI"], [version_yaml, "Version references"]].each do |workflow, workflow_name|
@@ -791,27 +791,175 @@ class CiChangesUnitAndBoundaryTest < Minitest::Test
       assert_equal expected_cancel, concurrency.fetch("cancel-in-progress")
 
       # Two pushes on the same pull request share one group and cancel superseded runs.
-      pr_first = evaluate_workflow_concurrency(concurrency, workflow: workflow_name, event_name: "pull_request", pr_number: 253, run_id: "48870001")
-      pr_second = evaluate_workflow_concurrency(concurrency, workflow: workflow_name, event_name: "pull_request", pr_number: 253, run_id: "48870002")
-      other_pr = evaluate_workflow_concurrency(concurrency, workflow: workflow_name, event_name: "pull_request", pr_number: 254, run_id: "48870003")
+      pr_first = evaluate_workflow_concurrency(
+        concurrency,
+        workflow: workflow_name,
+        event_name: "pull_request",
+        ref: "refs/pull/253/merge",
+        pr_number: 253,
+        run_id: "48870001"
+      )
+      pr_second = evaluate_workflow_concurrency(
+        concurrency,
+        workflow: workflow_name,
+        event_name: "pull_request",
+        ref: "refs/pull/253/merge",
+        pr_number: 253,
+        run_id: "48870002"
+      )
+      other_pr = evaluate_workflow_concurrency(
+        concurrency,
+        workflow: workflow_name,
+        event_name: "pull_request",
+        ref: "refs/pull/254/merge",
+        pr_number: 254,
+        run_id: "48870003"
+      )
       assert_equal "#{workflow_name}-pr-253", pr_first.fetch(:group)
       assert_equal pr_first.fetch(:group), pr_second.fetch(:group)
       refute_equal pr_first.fetch(:group), other_pr.fetch(:group)
       assert_equal true, pr_first.fetch(:cancel_in_progress)
+      assert_equal true, pr_second.fetch(:cancel_in_progress)
 
-      # Overlapping main pushes and manual dispatches get distinct run_id groups and never cancel each other.
-      non_pr_runs = [
-        evaluate_workflow_concurrency(concurrency, workflow: workflow_name, event_name: "push", pr_number: nil, run_id: "48880001"),
-        evaluate_workflow_concurrency(concurrency, workflow: workflow_name, event_name: "push", pr_number: nil, run_id: "48880002"),
-        evaluate_workflow_concurrency(concurrency, workflow: workflow_name, event_name: "push", pr_number: nil, run_id: "48880003"),
-        evaluate_workflow_concurrency(concurrency, workflow: workflow_name, event_name: "workflow_dispatch", pr_number: nil, run_id: "48880004"),
-        evaluate_workflow_concurrency(concurrency, workflow: workflow_name, event_name: "workflow_dispatch", pr_number: nil, run_id: "48880005"),
+      # Pushes to main share one workflow-scoped main group with cancel-in-progress: false.
+      main_first = evaluate_workflow_concurrency(
+        concurrency,
+        workflow: workflow_name,
+        event_name: "push",
+        ref: "refs/heads/main",
+        pr_number: nil,
+        run_id: "48880001"
+      )
+      main_second = evaluate_workflow_concurrency(
+        concurrency,
+        workflow: workflow_name,
+        event_name: "push",
+        ref: "refs/heads/main",
+        pr_number: nil,
+        run_id: "48880002"
+      )
+      assert_equal "#{workflow_name}-main", main_first.fetch(:group)
+      assert_equal main_first.fetch(:group), main_second.fetch(:group)
+      assert_equal false, main_first.fetch(:cancel_in_progress)
+      assert_equal false, main_second.fetch(:cancel_in_progress)
+
+      # Manual dispatches (even against refs/heads/main) and non-main pushes stay isolated by run_id.
+      isolated_runs = [
+        evaluate_workflow_concurrency(
+          concurrency,
+          workflow: workflow_name,
+          event_name: "workflow_dispatch",
+          ref: "refs/heads/main",
+          pr_number: nil,
+          run_id: "48880004"
+        ),
+        evaluate_workflow_concurrency(
+          concurrency,
+          workflow: workflow_name,
+          event_name: "workflow_dispatch",
+          ref: "refs/heads/main",
+          pr_number: nil,
+          run_id: "48880005"
+        ),
+        evaluate_workflow_concurrency(
+          concurrency,
+          workflow: workflow_name,
+          event_name: "push",
+          ref: "refs/tags/v0.2.12",
+          pr_number: nil,
+          run_id: "48880006"
+        ),
+        evaluate_workflow_concurrency(
+          concurrency,
+          workflow: workflow_name,
+          event_name: "push",
+          ref: "refs/heads/release/0.2.12",
+          pr_number: nil,
+          run_id: "48880007"
+        ),
       ]
-      non_pr_groups = non_pr_runs.map { |entry| entry.fetch(:group) }
-      assert_equal 5, non_pr_groups.uniq.size, "main pushes and manual dispatches must never share a concurrency group"
-      non_pr_runs.each do |entry|
+      isolated_groups = isolated_runs.map { |entry| entry.fetch(:group) }
+      assert_equal [
+        "#{workflow_name}-48880004",
+        "#{workflow_name}-48880005",
+        "#{workflow_name}-48880006",
+        "#{workflow_name}-48880007",
+      ], isolated_groups
+      isolated_runs.each do |entry|
+        refute_equal "#{workflow_name}-main", entry.fetch(:group)
         assert_equal false, entry.fetch(:cancel_in_progress)
       end
+    end
+  end
+
+  def test_main_concurrency_queue_probe_keeps_one_running_and_one_pending_newest_run
+    ci_path = File.join(REPOSITORY_ROOT, ".github/workflows/ci.yml")
+    version_wf_path = File.join(REPOSITORY_ROOT, ".github/workflows/version-references.yml")
+    ci_yaml = load_yaml_with_aliases(File.read(ci_path, encoding: "UTF-8"))
+    version_yaml = load_yaml_with_aliases(File.read(version_wf_path, encoding: "UTF-8"))
+
+    [[ci_yaml, "CI"], [version_yaml, "Version references"]].each do |workflow, workflow_name|
+      concurrency = workflow.fetch("concurrency")
+      queue = {}
+      canceled = []
+
+      enqueue = lambda do |run_id:, event_name:, ref:, pr_number: nil|
+        spec = evaluate_workflow_concurrency(
+          concurrency,
+          workflow: workflow_name,
+          event_name: event_name,
+          ref: ref,
+          pr_number: pr_number,
+          run_id: run_id
+        )
+        slot = (queue[spec.fetch(:group)] ||= { running: nil, pending: nil })
+        if slot[:running].nil?
+          slot[:running] = run_id
+        elsif spec.fetch(:cancel_in_progress)
+          canceled << slot[:pending] if slot[:pending]
+          canceled << slot[:running]
+          slot[:pending] = nil
+          slot[:running] = run_id
+        else
+          canceled << slot[:pending] if slot[:pending]
+          slot[:pending] = run_id
+        end
+      end
+
+      complete_running = lambda do |group|
+        slot = queue.fetch(group)
+        slot[:running] = slot[:pending]
+        slot[:pending] = nil
+      end
+
+      main_group = "#{workflow_name}-main"
+
+      # Two quick merges to main produce one running run and one pending run, with zero cancellations.
+      enqueue.call(run_id: "merge-1", event_name: "push", ref: "refs/heads/main")
+      enqueue.call(run_id: "merge-2", event_name: "push", ref: "refs/heads/main")
+      assert_equal({ running: "merge-1", pending: "merge-2" }, queue.fetch(main_group))
+      assert_empty canceled
+
+      # A third quick merge supersedes the older pending main run without canceling merge-1 mid-run.
+      enqueue.call(run_id: "merge-3", event_name: "push", ref: "refs/heads/main")
+      assert_equal({ running: "merge-1", pending: "merge-3" }, queue.fetch(main_group))
+      assert_equal ["merge-2"], canceled
+
+      # Meanwhile, a pull request run is never queued behind main, and a newer PR push cancels its own older run.
+      enqueue.call(run_id: "pr-264-a", event_name: "pull_request", ref: "refs/pull/264/merge", pr_number: 264)
+      assert_equal({ running: "pr-264-a", pending: nil }, queue.fetch("#{workflow_name}-pr-264"))
+      enqueue.call(run_id: "pr-264-b", event_name: "pull_request", ref: "refs/pull/264/merge", pr_number: 264)
+      assert_equal({ running: "pr-264-b", pending: nil }, queue.fetch("#{workflow_name}-pr-264"))
+      assert_equal ["merge-2", "pr-264-a"], canceled
+
+      # A manual workflow_dispatch on main runs in its own isolated group without disturbing main.
+      enqueue.call(run_id: "dispatch-1", event_name: "workflow_dispatch", ref: "refs/heads/main")
+      assert_equal({ running: "dispatch-1", pending: nil }, queue.fetch("#{workflow_name}-dispatch-1"))
+      assert_equal({ running: "merge-1", pending: "merge-3" }, queue.fetch(main_group))
+
+      # When merge-1 finishes, merge-3 (newest main) starts and runs to completion.
+      complete_running.call(main_group)
+      assert_equal({ running: "merge-3", pending: nil }, queue.fetch(main_group))
     end
   end
 
@@ -1023,19 +1171,28 @@ class CiChangesUnitAndBoundaryTest < Minitest::Test
     end
   end
 
-  def evaluate_workflow_concurrency(concurrency, workflow:, event_name:, pr_number:, run_id:)
-    group_template = concurrency.fetch("group")
-    cancel_template = concurrency.fetch("cancel-in-progress")
-
-    expected_group = "${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}"
-    raise "unexpected concurrency group expression: #{group_template}" unless group_template == expected_group
-    raise "unexpected cancel-in-progress expression: #{cancel_template}" unless cancel_template == "${{ github.event_name == 'pull_request' }}"
-
-    suffix = event_name == "pull_request" ? "pr-#{pr_number}" : run_id.to_s
-    {
-      group: "#{workflow}-#{suffix}",
-      cancel_in_progress: event_name == "pull_request",
+  def evaluate_workflow_concurrency(concurrency, workflow:, event_name:, ref:, pr_number:, run_id:)
+    github_context = {
+      "github.workflow" => workflow.to_s,
+      "github.event_name" => event_name.to_s,
+      "github.ref" => ref.to_s,
+      "github.event.pull_request.number" => pr_number.nil? ? "" : pr_number.to_s,
+      "github.run_id" => run_id.to_s,
     }
+
+    group = evaluate_github_template(concurrency.fetch("group").to_s, github: github_context)
+    cancel = evaluate_github_boolean_expression(concurrency.fetch("cancel-in-progress").to_s, github: github_context)
+    {
+      group: group,
+      cancel_in_progress: cancel,
+    }
+  end
+
+  def evaluate_github_template(template, github: {})
+    template.gsub(/\$\{\{(.*?)\}\}/m) do
+      value = evaluate_github_expression(Regexp.last_match(1), github: github)
+      value.nil? ? "" : value.to_s
+    end
   end
 
   # Evaluates `jobs.changes.outputs` in ci.yml by executing each declared GitHub Actions
@@ -1087,9 +1244,23 @@ class CiChangesUnitAndBoundaryTest < Minitest::Test
     )
   end
 
-  # Recursive-descent evaluator for GitHub Actions boolean expressions (`${{ ... }}`),
-  # preserving operator precedence (`()` > `!` > `==`/`!=` > `&&` > `||`).
-  def evaluate_github_boolean_expression(raw_expression, step_outputs: {}, changes_result: "", changes_outputs: {}, first_runner_result: "", functions: {})
+  # Recursive-descent evaluator for GitHub Actions expressions (`${{ ... }}`),
+  # preserving operator precedence (`()` > `!` > `==`/`!=` > `&&` > `||`) and
+  # returning the boolean truthiness of the result.
+  def evaluate_github_boolean_expression(raw_expression, step_outputs: {}, changes_result: "", changes_outputs: {}, first_runner_result: "", functions: {}, github: {})
+    value = evaluate_github_expression(
+      raw_expression,
+      step_outputs: step_outputs,
+      changes_result: changes_result,
+      changes_outputs: changes_outputs,
+      first_runner_result: first_runner_result,
+      functions: functions,
+      github: github
+    )
+    !(value == false || value.nil? || value == "" || value == 0)
+  end
+
+  def evaluate_github_expression(raw_expression, step_outputs: {}, changes_result: "", changes_outputs: {}, first_runner_result: "", functions: {}, github: {})
     stripped = raw_expression.to_s.strip
     if stripped.start_with?("${{")
       raise "unclosed ${{ in #{raw_expression.inspect}" unless stripped.end_with?("}}")
@@ -1111,6 +1282,8 @@ class CiChangesUnitAndBoundaryTest < Minitest::Test
       elsif identifier.start_with?("needs.changes.outputs.")
         key = identifier.sub("needs.changes.outputs.", "")
         changes_outputs.fetch(key, "").to_s
+      elsif github.key?(identifier)
+        github.fetch(identifier)
       elsif identifier == "true"
         true
       elsif identifier == "false"
@@ -1141,15 +1314,42 @@ class CiChangesUnitAndBoundaryTest < Minitest::Test
       when :string
         index += 1
         token[1]
-      when :call
-        index += 1
-        fn_name = token[1]
-        raise "unsupported status function #{fn_name}() in #{raw_expression.inspect}" unless functions.key?(fn_name)
-
-        functions.fetch(fn_name)
       when :ident
+        name = token[1]
         index += 1
-        resolve_identifier.call(token[1])
+        if tokens[index] && tokens[index][0] == :lparen
+          index += 1
+          args = []
+          unless tokens[index] && tokens[index][0] == :rparen
+            loop do
+              args << parse_or.call
+              break unless tokens[index] && tokens[index][0] == :comma
+
+              index += 1
+            end
+          end
+          closing = tokens[index]
+          raise "expected ')' after #{name}(...) in #{raw_expression.inspect}" unless closing && closing[0] == :rparen
+
+          index += 1
+          if name == "format"
+            raise "format() requires a format string in #{raw_expression.inspect}" if args.empty?
+
+            pattern = args[0].to_s
+            pattern.gsub(/\{(\d+)\}/) do
+              arg_index = Regexp.last_match(1).to_i + 1
+              raise "format() argument index out of bounds in #{raw_expression.inspect}" if arg_index >= args.length
+
+              args[arg_index].to_s
+            end
+          elsif args.empty? && functions.key?(name)
+            functions.fetch(name)
+          else
+            raise "unsupported function #{name}(...) in #{raw_expression.inspect}"
+          end
+        else
+          resolve_identifier.call(name)
+        end
       else
         raise "unexpected token #{token.inspect} in #{raw_expression.inspect}"
       end
@@ -1201,7 +1401,7 @@ class CiChangesUnitAndBoundaryTest < Minitest::Test
       raise "unconsumed trailing token #{tokens[index].inspect} in #{raw_expression.inspect}"
     end
 
-    truthy.call(final_value)
+    final_value
   end
 
   def tokenize_github_expression(text)
@@ -1216,6 +1416,9 @@ class CiChangesUnitAndBoundaryTest < Minitest::Test
         position += 1
       when ")"
         tokens << [:rparen]
+        position += 1
+      when ","
+        tokens << [:comma]
         position += 1
       when "'"
         position += 1
@@ -1251,9 +1454,6 @@ class CiChangesUnitAndBoundaryTest < Minitest::Test
         elsif text[position] == "!"
           tokens << [:not]
           position += 1
-        elsif (call_match = /\A([a-z_]+)\(\)/.match(text[position..-1]))
-          tokens << [:call, call_match[1]]
-          position += call_match[0].length
         elsif (ident_match = /\A[A-Za-z_][A-Za-z0-9_.-]*/.match(text[position..-1]))
           tokens << [:ident, ident_match[0]]
           position += ident_match[0].length
