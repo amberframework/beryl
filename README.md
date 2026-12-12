@@ -25,7 +25,7 @@
 dependencies:
   beryl:
     github: amberframework/beryl
-    version: 0.2.10
+    version: 0.2.11
 ```
 
 ```crystal
@@ -48,7 +48,7 @@ Beryl::Certificates.verify_server_chain(chain, hostname: "example.com") # => the
 The calls on `Beryl::Crypto` always use the algorithm Beryl recommends today. `Beryl::Crypto::V1` names each algorithm exactly, and `Beryl::Crypto::Compatibility` holds the old ones that existing formats still need.
 
 > [!NOTE]
-> Beryl is opt-in today. It becomes a default in Amber once its own gates pass, and every pull request must pass them to merge. Beryl has the hashes, MACs, AEADs, public-key algorithms and certificate validation below, and TLS 1.3 as a client and a server ([docs/tls.md](docs/tls.md), [CHANGELOG.md](CHANGELOG.md)).
+> Beryl is opt-in today. It becomes a default in Amber once its own gates pass, and every pull request must pass the gates that cover its changed paths to merge (pushes to `main` and release pull requests run them all). Beryl has the hashes, MACs, AEADs, public-key algorithms and certificate validation below, and TLS 1.3 as a client and a server ([docs/tls.md](docs/tls.md), [CHANGELOG.md](CHANGELOG.md)).
 
 ## What's inside
 
@@ -57,12 +57,12 @@ The calls on `Beryl::Crypto` always use the algorithm Beryl recommends today. `B
 | Hashes and MACs | SHA-224, SHA-256, SHA-384, SHA-512, SHA-512/224, SHA-512/256, SHA3-224, SHA3-256, SHA3-384, SHA3-512, SHAKE128, SHAKE256, HMAC, HKDF; for existing formats MD5, SHA-1 and PBKDF2 | FIPS 180-4, FIPS 202, RFC 2104, RFC 5869, RFC 8018 | [hashes-and-macs.md](docs/crypto/hashes-and-macs.md) |
 | Authenticated encryption | XChaCha20-Poly1305, ChaCha20-Poly1305, AES-GCM | draft-irtf-cfrg-xchacha-03, RFC 8439, FIPS 197, SP 800-38D | [ciphers-and-aeads.md](docs/crypto/ciphers-and-aeads.md) |
 | Encryption without authentication, for existing formats | AES-CBC (PKCS#7 padding or none) and AES-CTR, whole or in parts | FIPS 197, SP 800-38A | [ciphers-and-aeads.md](docs/crypto/ciphers-and-aeads.md) |
-| Curves | X25519 key agreement, Ed25519 signatures, P-256 ECDSA (RFC 6979 nonces) and ECDH, P-384 ECDSA verification | RFC 7748, RFC 8032, FIPS 186-5, SP 800-186, SEC 1 | [public-key.md](docs/crypto/public-key.md) |
+| Curves | X25519 key agreement, Ed25519 signatures, P-256 and P-384 ECDSA (RFC 6979 nonces) and ECDH | RFC 7748, RFC 8032, FIPS 186-5, SP 800-186, SEC 1 | [public-key.md](docs/crypto/public-key.md) |
 | Key encapsulation | ML-KEM-768 and ML-KEM-1024 (post-quantum) | FIPS 203 | [key-encapsulation.md](docs/crypto/key-encapsulation.md) |
 | Post-quantum signatures | ML-DSA-44, ML-DSA-65 and ML-DSA-87; in certificates and, when a context lists them, in TLS | FIPS 204, RFC 9881, draft-ietf-tls-mldsa | [module-lattice-signatures.md](docs/crypto/module-lattice-signatures.md) |
 | RSA | PKCS #1 v1.5 and PSS signatures, OAEP encryption, 2,048 to 4,096-bit private keys | RFC 8017 | [public-key.md](docs/crypto/public-key.md#rsa) |
 | Certificates | X.509 certificates, CRLs and private key files; chain verification against the pinned Mozilla roots or the system bundle; host names checked | RFC 5280, RFC 9525, RFC 7468 | [certificates.md](docs/certificates.md) |
-| TLS | TLS 1.3 client and server (`Beryl::TLS`), shaped like `OpenSSL::SSL`: groups X25519MLKEM768 (post-quantum hybrid, offered first), X25519 and secp256r1, and MLKEM1024 (ML-KEM-1024 alone), which a context can be set to and which is left out of the defaults; ML-DSA in CertificateVerify when a context lists it; one call (`require_cnsa_2_profile`) holds a context to the CNSA 2.0 profile for TLS, which applies its negotiation rules and is not a validation; session tickets, HelloRetryRequest, ALPN, SNI, KeyUpdate, record size limit; TLS 1.3 only | RFC 8446 (9846), draft-ietf-tls-ecdhe-mlkem, RFC 8448, RFC 8449, RFC 7301, RFC 6066, RFC 8701 | [tls.md](docs/tls.md) |
+| TLS | TLS 1.3 client and server (`Beryl::TLS`), shaped like `OpenSSL::SSL`: groups X25519MLKEM768 (post-quantum hybrid, offered first), X25519, secp256r1 and secp384r1, and MLKEM1024 (ML-KEM-1024 alone), which a context can be set to and which is left out of the defaults; ML-DSA in CertificateVerify when a context lists it; one call (`require_cnsa_2_profile`) holds a context to negotiation rules aligned with the CNSA 2.0 algorithm choices for TLS (certification and formal validation are outside Beryl's scope); session tickets, HelloRetryRequest, ALPN, SNI, KeyUpdate, record size limit; TLS 1.3 only | RFC 8446 (9846), draft-ietf-tls-ecdhe-mlkem, RFC 8448, RFC 8449, RFC 7301, RFC 6066, RFC 8701 | [tls.md](docs/tls.md) |
 
 ### Two certificates on one TLS server
 
@@ -161,12 +161,13 @@ Every row, with operations per second and its paired 95% interval, and how to re
 
 ```mermaid
 flowchart LR
-    pr(["Pull request"]) --> vectors["Published vectors<br/>NIST CAVP, RFCs, Wycheproof,<br/>x509-limbo"]
-    pr --> diff["Differential against OpenSSL<br/>ciphers, curves, RSA,<br/>certificates, random inputs"]
-    pr --> ct["Constant time, three ways<br/>dudect timing, Valgrind taint,<br/>LLVM IR checker"]
-    pr --> fiat["fiat-crypto equality<br/>every field function and<br/>its assembly"]
-    pr --> link["Linkage probe<br/>no libssl, no libcrypto"]
-    pr --> fuzz["DER fuzzer<br/>1,000,000 mutated inputs"]
+    pr(["Pull request / main"]) --> select["Path selector<br/>affected checks on PRs,<br/>all checks on main & release"]
+    select --> vectors["Published vectors<br/>NIST CAVP, ACVP, RFCs,<br/>Wycheproof, x509-limbo"]
+    select --> diff["Differential against OpenSSL<br/>ciphers, curves, RSA, ML-KEM,<br/>certificates, random inputs"]
+    select --> ct["Constant time, three ways<br/>dudect timing, Valgrind taint,<br/>LLVM IR checker"]
+    select --> fiat["fiat-crypto equality<br/>every field function and<br/>its assembly"]
+    select --> link["Linkage probe<br/>no libssl, no libcrypto"]
+    select --> fuzz["DER & TLS fuzzers, interop<br/>1,000,000 DER, 200,000 TLS,<br/>OpenSSL/curl/Go, BoGo, tlsfuzzer"]
     vectors --> merge(["Merge"])
     diff --> merge
     ct --> merge
@@ -176,12 +177,12 @@ flowchart LR
     classDef step fill:#FFFDF9,stroke:#D9AD7E,color:#211914
     classDef brass fill:#FFC777,stroke:#A93D08,color:#211914
     classDef gate fill:#F47A16,stroke:#A93D08,color:#211914
-    class vectors,diff,fiat,link,fuzz step
+    class select,vectors,diff,fiat,link,fuzz step
     class pr,merge brass
     class ct gate
 ```
 
-CI runs these on Linux x86-64 and Linux AArch64 for every pull request ([ci.yml](.github/workflows/ci.yml)); the one exception is the hash differential, below.
+CI ([ci.yml](.github/workflows/ci.yml)) runs the complete suite on Linux x86-64 and Linux AArch64 on every push to `main`, manual dispatch, release-branch pull request, and shared-core change (with the hash differential on request, below); other pull requests run every check affected by their changed paths ([scripts/ci_changes.rb](scripts/ci_changes.rb)) and fall back to the complete suite if selection fails.
 
 - **Published vectors and Wycheproof.** 4,957 cases for the hashes and MACs, 2,957 for the curves, the NIST CAVP and Wycheproof files for the ciphers and RSA, and 5,947 Wycheproof cases whose keys are read from DER. Every vector file is pinned by sha256 and checked again before it is read.
 - **x509-limbo.** Of its 9,807 cases, 9,799 run and every one matches its expected result, the six ML-DSA cases of RFC 9881 among them; the 8 skipped are printed with the reason.
@@ -218,7 +219,7 @@ Beryl links neither libssl nor libcrypto. Your program still links OpenSSL where
 <summary><b>What is not there yet?</b></summary>
 <br>
 
-P-384 is verification only. RSA key generation and keys of three or more primes are not supported. Certificates with P-521 keys or SHA-1 signatures are not accepted. Each guide lists what it leaves out and why.
+RSA key generation and keys of three or more primes are not supported. Certificates with P-521 keys or SHA-1 signatures are not accepted. Each guide lists what it leaves out and why.
 
 </details>
 
