@@ -1,6 +1,6 @@
 name: Algorithm or feature request
 description: An algorithm, format or feature Beryl should have.
-labels: ["enhancement"]
+labels: ["kind:enhancement"]
 body:
   - type: input
     id: feature

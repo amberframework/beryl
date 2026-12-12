@@ -1,6 +1,6 @@
 name: Bug report
 description: Beryl gave a wrong result, refused valid input, crashed or ran slow.
-labels: ["bug"]
+labels: ["kind:bug"]
 body:
   - type: markdown
     attributes:

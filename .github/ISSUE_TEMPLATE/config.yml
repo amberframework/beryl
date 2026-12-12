@@ -1,11 +1,14 @@
+# Every issue starts from a form, so it arrives in the shape someone with no
+# history in the project can pick up (.github/CONTRIBUTING.md, "How work is
+# stated"). Security reports never go to a public issue.
 blank_issues_enabled: false
 contact_links:
-  - name: Report a security problem privately
+  - name: Report a security vulnerability
     url: https://github.com/amberframework/beryl/security/advisories/new
-    about: A timing or memory leak of a secret, a forgery Beryl accepts, or a chain it verifies that should fail. Please do not open a public issue.
+    about: A timing or memory leak of a secret, a forgery Beryl accepts, or a chain it verifies that should fail. Report it privately through GitHub private vulnerability reporting; never in a public issue.
   - name: Ask a question without a GitHub account
     url: https://amberframework.org
     about: The Amber framework site, docs and community links.
-  - name: Need security or Amber work done for your business?
+  - name: Need this work done for your business?
     url: https://agentc.consulting
-    about: AgentC Consulting builds and maintains Beryl and Amber. Email agent_c@agentc.consulting.
+    about: AgentC Consulting builds and maintains this project. Email agent_c@agentc.consulting.
