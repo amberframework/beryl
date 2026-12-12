@@ -319,31 +319,40 @@ describe "Beryl::TLS RFC 8446 post-handshake, ticket, session cache, key schedul
     end
   end
 
-  describe "NewSessionTicket.decode field length limits (RFC 8446 §4.6.1, #125)" do
-    it "decodes 0/255-byte nonces, 1/65,535-byte tickets, and 0/65,534-byte extensions, and refuses a 0-byte ticket or truncated extensions (decode_error)" do
+  describe "NewSessionTicket.decode field length limits (RFC 8446 / RFC 9846 §4.6.1, #125)" do
+    it "decodes 0/255-byte nonces, 1/65,535-byte tickets, and 0/65,534/65,535-byte extensions, and refuses a 0-byte ticket or truncated extensions (decode_error)" do
       smallest = Messages::NewSessionTicket.new(60_u32, 1_u32, Bytes.empty, Bytes[0x01])
       decoded_small = Messages::NewSessionTicket.decode(Messages.unwrap(smallest.encode)[1])
       decoded_small.ticket_nonce.should be_empty
       decoded_small.ticket.should eq(Bytes[0x01])
       decoded_small.list_of_extensions.should be_empty
 
-      largest_ext = Messages::Extension.new(0x7777_u16, Bytes.new(65_530, 0xCC_u8))
-      largest = Messages::NewSessionTicket.new(
-        604_800_u32, 2_u32, Bytes.new(255, 0xAA_u8), Bytes.new(65_535, 0xBB_u8), [largest_ext]
+      # 65,534-byte extensions block (RFC 8446 §4.6.1 maximum: 4-byte header + 65,530-byte body).
+      ext_65534 = Messages::Extension.new(0x7777_u16, Bytes.new(65_530, 0xCC_u8))
+      ticket_65534 = Messages::NewSessionTicket.new(
+        604_800_u32, 2_u32, Bytes.new(255, 0xAA_u8), Bytes.new(65_535, 0xBB_u8), [ext_65534]
       )
-      decoded_large = Messages::NewSessionTicket.decode(Messages.unwrap(largest.encode)[1])
-      decoded_large.ticket_nonce.size.should eq(255)
-      decoded_large.ticket.size.should eq(65_535)
-      decoded_large.list_of_extensions.size.should eq(1)
-      decoded_large.list_of_extensions.first.contents.size.should eq(65_530)
+      decoded_65534 = Messages::NewSessionTicket.decode(Messages.unwrap(ticket_65534.encode)[1])
+      decoded_65534.ticket_nonce.size.should eq(255)
+      decoded_65534.ticket.size.should eq(65_535)
+      decoded_65534.list_of_extensions.size.should eq(1)
+      decoded_65534.list_of_extensions.first.contents.size.should eq(65_530)
+
+      # 65,535-byte extensions block (1 byte past RFC 8446's 65,534; permitted by RFC 9846 §4.6.1
+      # and decoded across the full 2-byte length range by Beryl: 4-byte header + 65,531-byte body).
+      ext_65535 = Messages::Extension.new(0x7777_u16, Bytes.new(65_531, 0xDD_u8))
+      ticket_65535 = Messages::NewSessionTicket.new(604_800_u32, 3_u32, Bytes.empty, Bytes[0x01], [ext_65535])
+      decoded_65535 = Messages::NewSessionTicket.decode(Messages.unwrap(ticket_65535.encode)[1])
+      decoded_65535.list_of_extensions.size.should eq(1)
+      decoded_65535.list_of_extensions.first.contents.size.should eq(65_531)
 
       empty_ticket = Messages::NewSessionTicket.new(60_u32, 1_u32, Bytes.empty, Bytes.empty)
       expect_tls_error(TLS::AlertDescription::DecodeError, /\Aa vector of 0 bytes, below its minimum of 1\z/) do
         Messages::NewSessionTicket.decode(Messages.unwrap(empty_ticket.encode)[1])
       end
 
-      truncated_extensions = Messages.unwrap(largest.encode)[1][0...-1]
-      expect_tls_error(TLS::AlertDescription::DecodeError, /\Aa structure needs 65534 bytes, 65533 are left\z/) do
+      truncated_extensions = Messages.unwrap(ticket_65535.encode)[1][0...-1]
+      expect_tls_error(TLS::AlertDescription::DecodeError, /\Aa structure needs 65535 bytes, 65534 are left\z/) do
         Messages::NewSessionTicket.decode(truncated_extensions)
       end
     end
