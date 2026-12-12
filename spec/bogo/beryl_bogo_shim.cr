@@ -254,7 +254,7 @@ module BerylBogoShim
     {configuration.initial, configuration.resume}.each do |settings|
       settings.list_of_curves.each do |curve|
         unless Beryl::TLS::NamedGroup.supported_value?(curve.to_u16)
-          raise Unimplemented.new("-curves #{curve}: Beryl has X25519MLKEM768 (4588), MLKEM1024 (514), x25519 (29) and secp256r1 (23)")
+          raise Unimplemented.new("-curves #{curve}: Beryl has X25519MLKEM768 (4588), MLKEM1024 (514), x25519 (29), secp256r1 (23) and secp384r1 (24)")
         end
       end
       if settings.is_shim_shutting_down? && settings.is_checking_close_notify?

@@ -24,14 +24,75 @@ private def message_of_every_byte_value(bytesize : Int32) : Bytes
   Bytes.new(bytesize) { |index| (index % 251).to_u8 }
 end
 
-# A hash that claims to have taken in *message_bytesize* bytes already, so the
-# length limit can be reached without hashing two exabytes.
-private class HashThatHasTakenInManyBytes < Beryl::Crypto::V1::SHA256
+# Subclasses that claim to have taken in *message_bytesize* bytes already, so
+# each hash family's length limit and bit-length encoder can be exercised
+# without hashing two exabytes.
+private class MessageDigest5ThatHasTakenInManyBytes < Beryl::Crypto::Compatibility::MD5
   def initialize(message_bytesize : UInt64)
     super()
     @message_bytesize = message_bytesize
   end
 end
+
+private class SecureHashAlgorithm1ThatHasTakenInManyBytes < Beryl::Crypto::Compatibility::SHA1
+  def initialize(message_bytesize : UInt64)
+    super()
+    @message_bytesize = message_bytesize
+  end
+end
+
+private class SecureHash224ThatHasTakenInManyBytes < Beryl::Crypto::V1::SHA224
+  def initialize(message_bytesize : UInt64)
+    super()
+    @message_bytesize = message_bytesize
+  end
+end
+
+private class SecureHash256ThatHasTakenInManyBytes < Beryl::Crypto::V1::SHA256
+  def initialize(message_bytesize : UInt64)
+    super()
+    @message_bytesize = message_bytesize
+  end
+end
+
+private class SecureHash384ThatHasTakenInManyBytes < Beryl::Crypto::V1::SHA384
+  def initialize(message_bytesize : UInt64)
+    super()
+    @message_bytesize = message_bytesize
+  end
+end
+
+private class SecureHash512ThatHasTakenInManyBytes < Beryl::Crypto::V1::SHA512
+  def initialize(message_bytesize : UInt64)
+    super()
+    @message_bytesize = message_bytesize
+  end
+end
+
+private class SecureHash512_256ThatHasTakenInManyBytes < Beryl::Crypto::V1::SHA512_256
+  def initialize(message_bytesize : UInt64)
+    super()
+    @message_bytesize = message_bytesize
+  end
+end
+
+private class SecureHash512_224ThatHasTakenInManyBytes < Beryl::Crypto::V1::SHA512_224
+  def initialize(message_bytesize : UInt64)
+    super()
+    @message_bytesize = message_bytesize
+  end
+end
+
+private HASH_WITH_MANY_BYTES_BY_STANDARD_NAME = {
+  "MD5"         => ->(bytesize : UInt64) : Beryl::Crypto::V1::BlockHashFunction { MessageDigest5ThatHasTakenInManyBytes.new(bytesize) },
+  "SHA-1"       => ->(bytesize : UInt64) : Beryl::Crypto::V1::BlockHashFunction { SecureHashAlgorithm1ThatHasTakenInManyBytes.new(bytesize) },
+  "SHA-224"     => ->(bytesize : UInt64) : Beryl::Crypto::V1::BlockHashFunction { SecureHash224ThatHasTakenInManyBytes.new(bytesize) },
+  "SHA-256"     => ->(bytesize : UInt64) : Beryl::Crypto::V1::BlockHashFunction { SecureHash256ThatHasTakenInManyBytes.new(bytesize) },
+  "SHA-384"     => ->(bytesize : UInt64) : Beryl::Crypto::V1::BlockHashFunction { SecureHash384ThatHasTakenInManyBytes.new(bytesize) },
+  "SHA-512"     => ->(bytesize : UInt64) : Beryl::Crypto::V1::BlockHashFunction { SecureHash512ThatHasTakenInManyBytes.new(bytesize) },
+  "SHA-512/256" => ->(bytesize : UInt64) : Beryl::Crypto::V1::BlockHashFunction { SecureHash512_256ThatHasTakenInManyBytes.new(bytesize) },
+  "SHA-512/224" => ->(bytesize : UInt64) : Beryl::Crypto::V1::BlockHashFunction { SecureHash512_224ThatHasTakenInManyBytes.new(bytesize) },
+}
 
 describe "Beryl hash functions" do
   LIST_OF_KNOWN_ANSWERS.each do |standard_name, digest_bytesize, block_bytesize, digest_of_abc, digest_of_nothing|
@@ -203,10 +264,27 @@ describe "Beryl hash functions" do
   it "refuses a message past 2^61 - 1 bytes with MessageTooLong" do
     limit = Beryl::Crypto::V1::BlockHashFunction::MAXIMUM_MESSAGE_BYTESIZE
     limit.should eq(2_305_843_009_213_693_951_u64)
+    exact_error_message = /\Aa message for this hash holds at most 2305843009213693951 bytes\z/
 
-    HashThatHasTakenInManyBytes.new(limit - 3).update("abc").final.size.should eq(32)
-    expect_raises(Beryl::Crypto::MessageTooLong, "at most 2305843009213693951 bytes") do
-      HashThatHasTakenInManyBytes.new(limit - 3).update("abcd")
+    LIST_OF_KNOWN_ANSWERS.each do |standard_name, digest_bytesize, _, _, digest_of_nothing|
+      build_hash_with_many_bytes = HASH_WITH_MANY_BYTES_BY_STANDARD_NAME[standard_name]
+
+      # Smallest valid: 0 bytes.
+      build_hash_with_many_bytes.call(0_u64).final.hexstring.should eq(digest_of_nothing)
+
+      # Largest valid: 2^61 - 1 bytes total, including an empty trailing update.
+      at_limit = build_hash_with_many_bytes.call(limit - 3)
+      at_limit.update("abc")
+      at_limit.update("")
+      at_limit.final.size.should eq(digest_bytesize)
+
+      # One step above: 2^61 bytes total.
+      expect_raises(Beryl::Crypto::MessageTooLong, exact_error_message) do
+        build_hash_with_many_bytes.call(limit - 3).update("abcd")
+      end
+      expect_raises(Beryl::Crypto::MessageTooLong, exact_error_message) do
+        build_hash_with_many_bytes.call(limit).update("a")
+      end
     end
   end
 
