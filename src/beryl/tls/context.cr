@@ -30,7 +30,7 @@ module Beryl::TLS
     # warning (see `Socket`).
     property list_of_groups : Array(NamedGroup) = [NamedGroup::X25519MLKEM768, NamedGroup::X25519, NamedGroup::Secp256r1, NamedGroup::Secp384r1]
     # The ALPN protocol names (RFC 7301), in order of preference.
-    property list_of_alpn_protocols : Array(String) = [] of String
+    getter list_of_alpn_protocols : Array(String) = [] of String
     property limits : Limits = Limits.new
     # :nodoc:
     #
@@ -137,15 +137,32 @@ module Beryl::TLS
       raise Error.new("the CNSA 2.0 profile is required, and #{violation}", AlertDescription::UnsupportedCertificate) if violation
     end
 
+    # Sets the ALPN protocol names (RFC 7301), in order of preference.
+    # Raises `ArgumentError` when any name is empty or longer than 255 bytes
+    # (RFC 7301 §3.1).
+    def list_of_alpn_protocols=(list_of_protocols : Array(String)) : Array(String)
+      list_of_protocols.each { |protocol| check_alpn_protocol(protocol) }
+      @list_of_alpn_protocols = list_of_protocols
+    end
+
     # Sets one ALPN protocol, as `OpenSSL::SSL::Context#alpn_protocol=`.
+    # Raises `ArgumentError` when *protocol* is empty or longer than 255
+    # bytes (RFC 7301 §3.1).
     def alpn_protocol=(protocol : String) : String
+      check_alpn_protocol(protocol)
       @list_of_alpn_protocols = [protocol]
       protocol
     end
 
     # Alias of `list_of_alpn_protocols=`.
     def alpn_protocols=(list_of_protocols : Array(String)) : Array(String)
-      @list_of_alpn_protocols = list_of_protocols
+      self.list_of_alpn_protocols = list_of_protocols
+    end
+
+    private def check_alpn_protocol(protocol : String) : Nil
+      if protocol.bytesize == 0 || protocol.bytesize > 255
+        raise ArgumentError.new("an ALPN protocol name must be 1 to 255 bytes, not #{protocol.bytesize}")
+      end
     end
 
     # Client settings.

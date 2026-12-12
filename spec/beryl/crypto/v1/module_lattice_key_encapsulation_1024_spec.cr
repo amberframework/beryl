@@ -106,25 +106,94 @@ describe Beryl::Crypto::V1::ModuleLatticeKeyEncapsulation1024 do
 
     it "refuses an encapsulation key of the wrong size or with a coefficient not below q" do
       encoded = MLKEM1024::DecapsulationKey.generate.encapsulation_key.to_slice
-      expect_raises(Beryl::Crypto::InvalidEncapsulationKey) { MLKEM1024::EncapsulationKey.new(encoded[0, 1567]) }
-      # The first coefficient set to 3329 = q.
-      encoded[0] = 0x01_u8
-      encoded[1] = (encoded[1] & 0xf0_u8) | 0x0d_u8
-      expect_raises(Beryl::Crypto::InvalidEncapsulationKey) { MLKEM1024::EncapsulationKey.new(encoded) }
+      MLKEM1024::EncapsulationKey.new(encoded).to_slice.should eq(encoded)
+      expect_raises(Beryl::Crypto::InvalidEncapsulationKey, /\Aan ML-KEM-1024 encapsulation key is 1568 bytes, not 1567\z/) do
+        MLKEM1024::EncapsulationKey.new(encoded[0, 1567])
+      end
+      expect_raises(Beryl::Crypto::InvalidEncapsulationKey, /\Aan ML-KEM-1024 encapsulation key is 1568 bytes, not 1569\z/) do
+        MLKEM1024::EncapsulationKey.new(encoded + Bytes[0])
+      end
+
+      # First 12-bit coefficient (even position): 0 and q - 1 (3328) accepted; q (3329) and 4095 refused.
+      {0, 3328}.each do |coefficient|
+        candidate = encoded.dup
+        candidate[0] = (coefficient & 0xff).to_u8
+        candidate[1] = (candidate[1] & 0xf0_u8) | ((coefficient >> 8) & 0x0f).to_u8
+        MLKEM1024::EncapsulationKey.new(candidate).to_slice.should eq(candidate)
+      end
+      {3329, 4095}.each do |coefficient|
+        candidate = encoded.dup
+        candidate[0] = (coefficient & 0xff).to_u8
+        candidate[1] = (candidate[1] & 0xf0_u8) | ((coefficient >> 8) & 0x0f).to_u8
+        expect_raises(
+          Beryl::Crypto::InvalidEncapsulationKey,
+          /\Aan ML-KEM-1024 encapsulation key holds a coefficient not below q \(FIPS 203 §7\.2\)\z/
+        ) do
+          MLKEM1024::EncapsulationKey.new(candidate)
+        end
+      end
+
+      # Second 12-bit coefficient (odd position): 0 and q - 1 (3328) accepted; q (3329) and 4095 refused.
+      {0, 3328}.each do |coefficient|
+        candidate = encoded.dup
+        candidate[1] = (candidate[1] & 0x0f_u8) | ((coefficient & 0x0f) << 4).to_u8
+        candidate[2] = ((coefficient >> 4) & 0xff).to_u8
+        MLKEM1024::EncapsulationKey.new(candidate).to_slice.should eq(candidate)
+      end
+      {3329, 4095}.each do |coefficient|
+        candidate = encoded.dup
+        candidate[1] = (candidate[1] & 0x0f_u8) | ((coefficient & 0x0f) << 4).to_u8
+        candidate[2] = ((coefficient >> 4) & 0xff).to_u8
+        expect_raises(
+          Beryl::Crypto::InvalidEncapsulationKey,
+          /\Aan ML-KEM-1024 encapsulation key holds a coefficient not below q \(FIPS 203 §7\.2\)\z/
+        ) do
+          MLKEM1024::EncapsulationKey.new(candidate)
+        end
+      end
     end
 
     it "refuses a decapsulation key of the wrong size or whose hash does not match" do
       expanded = MLKEM1024::DecapsulationKey.generate.to_slice
-      expect_raises(Beryl::Crypto::InvalidDecapsulationKey) { MLKEM1024::DecapsulationKey.new(expanded[0, 3167]) }
+      MLKEM1024::DecapsulationKey.new(expanded).to_slice.should eq(expanded)
+      expect_raises(Beryl::Crypto::InvalidDecapsulationKey, /\Aan ML-KEM-1024 decapsulation key is 3168 bytes, not 3167\z/) do
+        MLKEM1024::DecapsulationKey.new(expanded[0, 3167])
+      end
+      expect_raises(Beryl::Crypto::InvalidDecapsulationKey, /\Aan ML-KEM-1024 decapsulation key is 3168 bytes, not 3169\z/) do
+        MLKEM1024::DecapsulationKey.new(expanded + Bytes[0])
+      end
       expanded[3104] ^= 1_u8
-      expect_raises(Beryl::Crypto::InvalidDecapsulationKey) { MLKEM1024::DecapsulationKey.new(expanded) }
+      expect_raises(
+        Beryl::Crypto::InvalidDecapsulationKey,
+        /\Athe hash inside this ML-KEM-1024 decapsulation key does not match its encapsulation key \(FIPS 203 §7\.3\)\z/
+      ) do
+        MLKEM1024::DecapsulationKey.new(expanded)
+      end
     end
 
     it "refuses seeds and messages that are not 32 bytes" do
-      expect_raises(Beryl::Crypto::KeySizeMismatch) { MLKEM1024::DecapsulationKey.from_seed(Bytes.new(31), Bytes.new(32)) }
-      expect_raises(Beryl::Crypto::KeySizeMismatch) { MLKEM1024::DecapsulationKey.from_seed(Bytes.new(32), Bytes.new(33)) }
-      encapsulation_key = MLKEM1024::DecapsulationKey.generate.encapsulation_key
-      expect_raises(Beryl::Crypto::KeySizeMismatch) { encapsulation_key.encapsulate(Bytes.new(31)) }
+      key = MLKEM1024::DecapsulationKey.from_seed(Bytes.new(32, 1_u8), Bytes.new(32, 2_u8))
+      encapsulation_key = key.encapsulation_key
+      encapsulation_key.encapsulate(Bytes.new(32, 3_u8)).ciphertext.size.should eq(MLKEM1024::CIPHERTEXT_SIZE)
+
+      expect_raises(Beryl::Crypto::KeySizeMismatch, /\AML-KEM seeds d and z are 32 bytes each, not 31 and 32\z/) do
+        MLKEM1024::DecapsulationKey.from_seed(Bytes.new(31), Bytes.new(32))
+      end
+      expect_raises(Beryl::Crypto::KeySizeMismatch, /\AML-KEM seeds d and z are 32 bytes each, not 33 and 32\z/) do
+        MLKEM1024::DecapsulationKey.from_seed(Bytes.new(33), Bytes.new(32))
+      end
+      expect_raises(Beryl::Crypto::KeySizeMismatch, /\AML-KEM seeds d and z are 32 bytes each, not 32 and 31\z/) do
+        MLKEM1024::DecapsulationKey.from_seed(Bytes.new(32), Bytes.new(31))
+      end
+      expect_raises(Beryl::Crypto::KeySizeMismatch, /\AML-KEM seeds d and z are 32 bytes each, not 32 and 33\z/) do
+        MLKEM1024::DecapsulationKey.from_seed(Bytes.new(32), Bytes.new(33))
+      end
+      expect_raises(Beryl::Crypto::KeySizeMismatch, /\Aan ML-KEM message is 32 bytes, not 31\z/) do
+        encapsulation_key.encapsulate(Bytes.new(31))
+      end
+      expect_raises(Beryl::Crypto::KeySizeMismatch, /\Aan ML-KEM message is 32 bytes, not 33\z/) do
+        encapsulation_key.encapsulate(Bytes.new(33))
+      end
     end
 
     it "refuses wrong sizes in the K-PKE internals with a Beryl::Crypto::Error" do
