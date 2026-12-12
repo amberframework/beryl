@@ -580,151 +580,211 @@ private def build_key_usage_leaf(
   Beryl::Certificates::Certificate.new(der)
 end
 
-describe "Beryl::Certificates RFC 5280 certificate encoding limits (CERT-15, CERT-18, CERT-19, CERT-21)" do
-  describe "Certificate version parsing and profile check (RFC 5280 §4.1.2.1, CERT-15)" do
-    it "parses implicit v1, explicit v2 and v3, refuses explicit v1 and v4+, and refuses v2 in path validation" do
-      authority = TestCertificateAuthority::Authority.new("Version Test Root")
-      leaf_key = Beryl::Crypto::V1::P256::PrivateKey.generate
-      spki = TestCertificateAuthority.p256_public_key_info(leaf_key.public_key)
-
-      v1_der = build_profile_certificate(
-        issuer_name: authority.common_name, subject_name: "v1.example",
-        subject_public_key_info: spki, signer: authority.private_key, version_element: nil,
-      )
-      Beryl::Certificates::Certificate.new(v1_der).version.should eq(1)
-
-      v2_der = build_profile_certificate(
-        issuer_name: authority.common_name, subject_name: "v2.example",
-        subject_public_key_info: spki, signer: authority.private_key,
-        version_element: DerWriter.context(0, DerWriter.small_integer(1)),
-      )
-      v2_cert = Beryl::Certificates::Certificate.new(v2_der)
-      v2_cert.version.should eq(2)
-
-      v3_der = build_profile_certificate(
-        issuer_name: authority.common_name, subject_name: "v3.example",
-        subject_public_key_info: spki, signer: authority.private_key,
-        version_element: DerWriter.context(0, DerWriter.small_integer(2)),
-      )
-      Beryl::Certificates::Certificate.new(v3_der).version.should eq(3)
-
-      explicit_v1 = build_profile_certificate(
-        issuer_name: authority.common_name, subject_name: "bad.example",
-        subject_public_key_info: spki, signer: authority.private_key,
-        version_element: DerWriter.context(0, DerWriter.small_integer(0)),
-      )
-      expect_raises(Beryl::Certificates::MalformedCertificate, /an explicit version 1/) do
-        Beryl::Certificates::Certificate.new(explicit_v1)
-      end
-
-      explicit_v4 = build_profile_certificate(
-        issuer_name: authority.common_name, subject_name: "bad.example",
-        subject_public_key_info: spki, signer: authority.private_key,
-        version_element: DerWriter.context(0, DerWriter.small_integer(3)),
-      )
-      expect_raises(Beryl::Certificates::MalformedCertificate, /a certificate version other than v1, v2 or v3/) do
-        Beryl::Certificates::Certificate.new(explicit_v4)
-      end
-
-      error = expect_raises(Beryl::Certificates::VerificationFailed, /version 2; certificates must be version 3/) do
-        Beryl::Certificates::ChainVerification.new(authority.trust_store).verify(v2_cert)
-      end
-      error.reason.should eq(Beryl::Certificates::FailureReason::LeafProfileViolation)
+describe Beryl::Certificates::Certificate do
+  describe ".new" do
+    it "parses a valid v3 certificate with one extension under default limits" do
+      authority = TestCertificateAuthority::Authority.new("Profile Golden Root")
+      leaf = authority.issue.list_of_certificates.first
+      parsed = Beryl::Certificates::Certificate.new(leaf.encoded)
+      parsed.version.should eq(3)
     end
-  end
 
-  describe "Certificate extensions uniqueness, non-empty list, and version gating (RFC 5280 §4.1, §4.1.2.8-9, §4.2, CERT-18, CERT-19)" do
-    it "parses 1 extension on v3 and unique identifier on v2, and refuses duplicate extensions, empty extensions, v2 extensions, and v1 unique identifier" do
-      authority = TestCertificateAuthority::Authority.new("Extensions Test Root")
-      leaf_key = Beryl::Crypto::V1::P256::PrivateKey.generate
-      spki = TestCertificateAuthority.p256_public_key_info(leaf_key.public_key)
-      key_usage = TestCertificateAuthority.extension("2.5.29.15", true, DerWriter.element(0x03_u8, Bytes[7, 0x80]))
+    context "at the boundary: certificate version parsing (RFC 5280 §4.1.2.1, CERT-15)" do
+      it "parses implicit v1, explicit v2, and explicit v3" do
+        authority = TestCertificateAuthority::Authority.new("Version Test Root")
+        leaf_key = Beryl::Crypto::V1::P256::PrivateKey.generate
+        spki = TestCertificateAuthority.p256_public_key_info(leaf_key.public_key)
 
-      # Smallest valid: v3 with 1 extension.
-      one_ext_der = build_profile_certificate(
-        issuer_name: authority.common_name, subject_name: "ok.example",
-        subject_public_key_info: spki, signer: authority.private_key,
-        extensions_element: DerWriter.context(3, DerWriter.sequence(key_usage)),
-      )
-      Beryl::Certificates::Certificate.new(one_ext_der).list_of_extensions.size.should eq(1)
+        v1_der = build_profile_certificate(
+          issuer_name: authority.common_name, subject_name: "v1.example",
+          subject_public_key_info: spki, signer: authority.private_key, version_element: nil,
+        )
+        Beryl::Certificates::Certificate.new(v1_der).version.should eq(1)
 
-      # Duplicate keyUsage (2.5.29.15) -> MalformedCertificate.
-      dup_ext_der = build_profile_certificate(
-        issuer_name: authority.common_name, subject_name: "dup.example",
-        subject_public_key_info: spki, signer: authority.private_key,
-        extensions_element: DerWriter.context(3, DerWriter.sequence(key_usage, key_usage)),
-      )
-      expect_raises(Beryl::Certificates::MalformedCertificate, /the extension 2\.5\.29\.15 appears twice \(RFC 5280 §4\.2\)/) do
-        Beryl::Certificates::Certificate.new(dup_ext_der)
-      end
+        v2_der = build_profile_certificate(
+          issuer_name: authority.common_name, subject_name: "v2.example",
+          subject_public_key_info: spki, signer: authority.private_key,
+          version_element: DerWriter.context(0, DerWriter.small_integer(1)),
+        )
+        Beryl::Certificates::Certificate.new(v2_der).version.should eq(2)
 
-      # Empty [3] extensions list -> MalformedCertificate.
-      empty_ext_der = build_profile_certificate(
-        issuer_name: authority.common_name, subject_name: "empty.example",
-        subject_public_key_info: spki, signer: authority.private_key,
-        extensions_element: DerWriter.context(3, DerWriter.element(0x30_u8, Bytes.empty)),
-      )
-      expect_raises(Beryl::Certificates::MalformedCertificate, /an empty extensions list/) do
-        Beryl::Certificates::Certificate.new(empty_ext_der)
-      end
-
-      # Extensions on a v2 certificate -> MalformedCertificate.
-      v2_with_ext_der = build_profile_certificate(
-        issuer_name: authority.common_name, subject_name: "v2ext.example",
-        subject_public_key_info: spki, signer: authority.private_key,
-        version_element: DerWriter.context(0, DerWriter.small_integer(1)),
-        extensions_element: DerWriter.context(3, DerWriter.sequence(key_usage)),
-      )
-      expect_raises(Beryl::Certificates::MalformedCertificate, /extensions in a certificate older than version 3/) do
-        Beryl::Certificates::Certificate.new(v2_with_ext_der)
-      end
-
-      # Unique identifier on v2 parses; unique identifier on v1 is refused.
-      uid = DerWriter.element(0x81_u8, Bytes[0, 0xAA])
-      v2_uid_der = build_profile_certificate(
-        issuer_name: authority.common_name, subject_name: "v2uid.example",
-        subject_public_key_info: spki, signer: authority.private_key,
-        version_element: DerWriter.context(0, DerWriter.small_integer(1)),
-        issuer_unique_id: uid,
-      )
-      Beryl::Certificates::Certificate.new(v2_uid_der).version.should eq(2)
-
-      v1_uid_der = build_profile_certificate(
-        issuer_name: authority.common_name, subject_name: "v1uid.example",
-        subject_public_key_info: spki, signer: authority.private_key,
-        version_element: nil,
-        issuer_unique_id: uid,
-      )
-      expect_raises(Beryl::Certificates::MalformedCertificate, /a unique identifier in a version 1 certificate/) do
-        Beryl::Certificates::Certificate.new(v1_uid_der)
+        v3_der = build_profile_certificate(
+          issuer_name: authority.common_name, subject_name: "v3.example",
+          subject_public_key_info: spki, signer: authority.private_key,
+          version_element: DerWriter.context(0, DerWriter.small_integer(2)),
+        )
+        Beryl::Certificates::Certificate.new(v3_der).version.should eq(3)
       end
     end
-  end
 
-  describe "keyUsage BIT STRING bit-count limits (RFC 5280 §4.2.1.3, CERT-21)" do
-    it "accepts 1, 9, and 16 bits and refuses 0 bits set and 17 bits" do
-      authority = TestCertificateAuthority::Authority.new("KeyUsage Test Root")
+    context "just past the boundary: certificate version parsing and profile check (RFC 5280 §4.1.2.1, CERT-15)" do
+      it "refuses explicit v1 and v4 at parse" do
+        authority = TestCertificateAuthority::Authority.new("Version Test Root")
+        leaf_key = Beryl::Crypto::V1::P256::PrivateKey.generate
+        spki = TestCertificateAuthority.p256_public_key_info(leaf_key.public_key)
 
-      # 1 bit (digitalSignature).
-      one_bit = build_key_usage_leaf(authority.common_name, authority.private_key, Bytes[7, 0x80])
-      one_bit.key_usage.should eq(Beryl::Certificates::KeyUsage::DigitalSignature)
+        explicit_v1 = build_profile_certificate(
+          issuer_name: authority.common_name, subject_name: "bad.example",
+          subject_public_key_info: spki, signer: authority.private_key,
+          version_element: DerWriter.context(0, DerWriter.small_integer(0)),
+        )
+        expect_raises(Beryl::Certificates::MalformedCertificate, /\Athe certificate is malformed: an explicit version 1 \(at byte \d+\)\z/) do
+          Beryl::Certificates::Certificate.new(explicit_v1)
+        end
 
-      # 9 bits (digitalSignature + decipherOnly: unused=7 on byte 2, bit 8 = 0x80).
-      nine_bits = build_key_usage_leaf(authority.common_name, authority.private_key, Bytes[7, 0x80, 0x80])
-      nine_bits.key_usage.should eq(Beryl::Certificates::KeyUsage::DigitalSignature | Beryl::Certificates::KeyUsage::DecipherOnly)
-
-      # 16 bits (2 content bytes, 0 unused bits; bits 9..15 ignored).
-      sixteen_bits = build_key_usage_leaf(authority.common_name, authority.private_key, Bytes[0, 0x80, 0x00])
-      sixteen_bits.key_usage.should eq(Beryl::Certificates::KeyUsage::DigitalSignature)
-
-      # 17 bits (3 content bytes, 7 unused bits) -> refused.
-      expect_raises(Beryl::Certificates::MalformedCertificate, /a key usage with more than 9 bits/) do
-        build_key_usage_leaf(authority.common_name, authority.private_key, Bytes[7, 0x80, 0x00, 0x00])
+        explicit_v4 = build_profile_certificate(
+          issuer_name: authority.common_name, subject_name: "bad.example",
+          subject_public_key_info: spki, signer: authority.private_key,
+          version_element: DerWriter.context(0, DerWriter.small_integer(3)),
+        )
+        expect_raises(Beryl::Certificates::MalformedCertificate, /\Athe certificate is malformed: a certificate version other than v1, v2 or v3 \(at byte \d+\)\z/) do
+          Beryl::Certificates::Certificate.new(explicit_v4)
+        end
       end
 
-      # 0 bits set -> refused.
-      expect_raises(Beryl::Certificates::MalformedCertificate, /a key usage with no bit set \(RFC 5280 §4\.2\.1\.3\)/) do
-        build_key_usage_leaf(authority.common_name, authority.private_key, Bytes[7, 0x00])
+      it "refuses a parsed v2 certificate during path verification" do
+        authority = TestCertificateAuthority::Authority.new("Version Test Root")
+        leaf_key = Beryl::Crypto::V1::P256::PrivateKey.generate
+        spki = TestCertificateAuthority.p256_public_key_info(leaf_key.public_key)
+
+        v2_der = build_profile_certificate(
+          issuer_name: authority.common_name, subject_name: "v2.example",
+          subject_public_key_info: spki, signer: authority.private_key,
+          version_element: DerWriter.context(0, DerWriter.small_integer(1)),
+        )
+        v2_cert = Beryl::Certificates::Certificate.new(v2_der)
+
+        error = expect_raises(Beryl::Certificates::VerificationFailed) do
+          Beryl::Certificates::ChainVerification.new(authority.trust_store).verify(v2_cert)
+        end
+        error.reason.should eq(Beryl::Certificates::FailureReason::LeafProfileViolation)
+        error.message.should eq("the leaf CN=v2.example: version 2; certificates must be version 3")
+      end
+    end
+
+    context "at the boundary: certificate extensions and unique identifiers (RFC 5280 §4.1, §4.1.2.8-9, §4.2, CERT-18, CERT-19)" do
+      it "parses v3 with 1 extension and v2 with an issuer unique identifier" do
+        authority = TestCertificateAuthority::Authority.new("Extensions Test Root")
+        leaf_key = Beryl::Crypto::V1::P256::PrivateKey.generate
+        spki = TestCertificateAuthority.p256_public_key_info(leaf_key.public_key)
+        key_usage = TestCertificateAuthority.extension("2.5.29.15", true, DerWriter.element(0x03_u8, Bytes[7, 0x80]))
+
+        one_ext_der = build_profile_certificate(
+          issuer_name: authority.common_name, subject_name: "ok.example",
+          subject_public_key_info: spki, signer: authority.private_key,
+          extensions_element: DerWriter.context(3, DerWriter.sequence(key_usage)),
+        )
+        Beryl::Certificates::Certificate.new(one_ext_der).list_of_extensions.size.should eq(1)
+
+        uid = DerWriter.element(0x81_u8, Bytes[0, 0xAA])
+        v2_uid_der = build_profile_certificate(
+          issuer_name: authority.common_name, subject_name: "v2uid.example",
+          subject_public_key_info: spki, signer: authority.private_key,
+          version_element: DerWriter.context(0, DerWriter.small_integer(1)),
+          issuer_unique_id: uid,
+        )
+        Beryl::Certificates::Certificate.new(v2_uid_der).version.should eq(2)
+      end
+    end
+
+    context "just past the boundary: certificate extensions and unique identifiers (RFC 5280 §4.1, §4.1.2.8-9, §4.2, CERT-18, CERT-19)" do
+      it "refuses duplicate extensions with MalformedCertificate (CERT-18)" do
+        authority = TestCertificateAuthority::Authority.new("Extensions Test Root")
+        leaf_key = Beryl::Crypto::V1::P256::PrivateKey.generate
+        spki = TestCertificateAuthority.p256_public_key_info(leaf_key.public_key)
+        key_usage = TestCertificateAuthority.extension("2.5.29.15", true, DerWriter.element(0x03_u8, Bytes[7, 0x80]))
+
+        dup_ext_der = build_profile_certificate(
+          issuer_name: authority.common_name, subject_name: "dup.example",
+          subject_public_key_info: spki, signer: authority.private_key,
+          extensions_element: DerWriter.context(3, DerWriter.sequence(key_usage, key_usage)),
+        )
+        expect_raises(Beryl::Certificates::MalformedCertificate, /\Athe certificate is malformed: the extension 2\.5\.29\.15 appears twice \(RFC 5280 §4\.2\) \(at byte \d+\)\z/) do
+          Beryl::Certificates::Certificate.new(dup_ext_der)
+        end
+      end
+
+      it "refuses an empty extensions list, extensions on v2, and unique identifiers on v1 (CERT-19)" do
+        authority = TestCertificateAuthority::Authority.new("Extensions Test Root")
+        leaf_key = Beryl::Crypto::V1::P256::PrivateKey.generate
+        spki = TestCertificateAuthority.p256_public_key_info(leaf_key.public_key)
+        key_usage = TestCertificateAuthority.extension("2.5.29.15", true, DerWriter.element(0x03_u8, Bytes[7, 0x80]))
+
+        empty_ext_der = build_profile_certificate(
+          issuer_name: authority.common_name, subject_name: "empty.example",
+          subject_public_key_info: spki, signer: authority.private_key,
+          extensions_element: DerWriter.context(3, DerWriter.element(0x30_u8, Bytes.empty)),
+        )
+        expect_raises(Beryl::Certificates::MalformedCertificate, /\Athe certificate is malformed: an empty extensions list \(at byte \d+\)\z/) do
+          Beryl::Certificates::Certificate.new(empty_ext_der)
+        end
+
+        v2_with_ext_der = build_profile_certificate(
+          issuer_name: authority.common_name, subject_name: "v2ext.example",
+          subject_public_key_info: spki, signer: authority.private_key,
+          version_element: DerWriter.context(0, DerWriter.small_integer(1)),
+          extensions_element: DerWriter.context(3, DerWriter.sequence(key_usage)),
+        )
+        expect_raises(Beryl::Certificates::MalformedCertificate, /\Athe certificate is malformed: extensions in a certificate older than version 3 \(at byte \d+\)\z/) do
+          Beryl::Certificates::Certificate.new(v2_with_ext_der)
+        end
+
+        uid = DerWriter.element(0x81_u8, Bytes[0, 0xAA])
+        v1_uid_der = build_profile_certificate(
+          issuer_name: authority.common_name, subject_name: "v1uid.example",
+          subject_public_key_info: spki, signer: authority.private_key,
+          version_element: nil,
+          issuer_unique_id: uid,
+        )
+        expect_raises(Beryl::Certificates::MalformedCertificate, /\Athe certificate is malformed: a unique identifier in a version 1 certificate \(at byte \d+\)\z/) do
+          Beryl::Certificates::Certificate.new(v1_uid_der)
+        end
+      end
+    end
+
+    context "at the boundary: keyUsage BIT STRING bit-count limits (RFC 5280 §4.2.1.3, CERT-21)" do
+      it "accepts 1 bit, 9 bits, and 16 bits with an out-of-range set bit ignored" do
+        authority = TestCertificateAuthority::Authority.new("KeyUsage Test Root")
+
+        # 1 bit (digitalSignature).
+        one_bit = build_key_usage_leaf(authority.common_name, authority.private_key, Bytes[7, 0x80])
+        one_bit.key_usage.should eq(Beryl::Certificates::KeyUsage::DigitalSignature)
+
+        # 9 bits (digitalSignature + decipherOnly: unused=7 on byte 2, bit 8 = 0x80).
+        nine_bits = build_key_usage_leaf(authority.common_name, authority.private_key, Bytes[7, 0x80, 0x80])
+        nine_bits.key_usage.should eq(Beryl::Certificates::KeyUsage::DigitalSignature | Beryl::Certificates::KeyUsage::DecipherOnly)
+
+        # 16 bits (2 content bytes, 0 unused bits; bit 15 = 0x01 is set and ignored beyond bits 0..8).
+        sixteen_bits = build_key_usage_leaf(authority.common_name, authority.private_key, Bytes[0, 0x80, 0x01])
+        sixteen_bits.key_usage.should eq(Beryl::Certificates::KeyUsage::DigitalSignature)
+      end
+    end
+
+    context "just past the boundary: keyUsage BIT STRING bit-count limits (RFC 5280 §4.2.1.3, CERT-21)" do
+      it "refuses a 0-length BIT STRING and a 1-clear-bit BIT STRING with exact MalformedCertificate messages" do
+        authority = TestCertificateAuthority::Authority.new("KeyUsage Test Root")
+
+        # 0 bits (empty BIT STRING: unused=0, 0 content bytes) -> refused with exact message.
+        empty_error = expect_raises(Beryl::Certificates::MalformedCertificate) do
+          build_key_usage_leaf(authority.common_name, authority.private_key, Bytes[0])
+        end
+        empty_error.message.should eq("the certificate is malformed: a key usage with no bit set (RFC 5280 §4.2.1.3) (at byte 0)")
+
+        # 1 bit whose value is 0 -> refused with exact message.
+        clear_error = expect_raises(Beryl::Certificates::MalformedCertificate) do
+          build_key_usage_leaf(authority.common_name, authority.private_key, Bytes[7, 0x00])
+        end
+        clear_error.message.should eq("the certificate is malformed: a key usage with no bit set (RFC 5280 §4.2.1.3) (at byte 0)")
+      end
+
+      it "refuses 17 bits with the exact MalformedCertificate message" do
+        authority = TestCertificateAuthority::Authority.new("KeyUsage Test Root")
+
+        # 17 bits (3 content bytes, 7 unused bits) -> refused with exact message.
+        error = expect_raises(Beryl::Certificates::MalformedCertificate) do
+          build_key_usage_leaf(authority.common_name, authority.private_key, Bytes[7, 0x80, 0x00, 0x00])
+        end
+        error.message.should eq("the certificate is malformed: a key usage with more than 9 bits (at byte 0)")
       end
     end
   end
