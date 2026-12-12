@@ -182,7 +182,7 @@ flowchart LR
     class ct gate
 ```
 
-CI ([ci.yml](.github/workflows/ci.yml)) runs the complete suite on Linux x86-64 and Linux AArch64 on every push to `main`, manual dispatch, release-branch pull request, and shared-core change (with the hash differential on request, below); other pull requests run every check affected by their changed paths ([scripts/ci_changes.rb](scripts/ci_changes.rb)) and fall back to the complete suite if selection fails.
+CI ([ci.yml](.github/workflows/ci.yml)) runs the complete suite on Linux x86-64 and Linux AArch64 on pushes to `main` (at most one running and one pending for the newest commit, never canceling a `main` run mid-flight), manual dispatch, release-branch pull request, and shared-core change (with the hash differential on request, below); other pull requests run every check affected by their changed paths ([scripts/ci_changes.rb](scripts/ci_changes.rb)) and fall back to the complete suite if selection fails.
 
 - **Published vectors and Wycheproof.** 4,957 cases for the hashes and MACs, 2,957 for the curves, the NIST CAVP and Wycheproof files for the ciphers and RSA, and 5,947 Wycheproof cases whose keys are read from DER. Every vector file is pinned by sha256 and checked again before it is read.
 - **x509-limbo.** Of its 9,807 cases, 9,799 run and every one matches its expected result, the six ML-DSA cases of RFC 9881 among them; the 8 skipped are printed with the reason.
