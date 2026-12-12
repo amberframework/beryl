@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- `TrustStore.from_directory(path)` loads OpenSSL-style hashed certificate
+  entries such as `5ad8a5d6.0` in filename order. It follows hashed symlinks
+  and ignores unhashed files and CRLs. It skips unreadable or nonregular
+  entries. Malformed PEM discards the entire file and logs a
+  `Certificates::MalformedCertificate` naming its path. An unreadable DER
+  certificate in valid PEM is skipped individually.
+- The directory defaults are 1,024 hashed entries, 1 MiB per file and
+  16 MiB total. Exceeding a limit, supplying an invalid directory or
+  reading fewer bytes than the open file reported raises `Certificates::Error`.
+  `TrustStore.from_pem` accepts `largest_text_bytesize:` (default 4 MiB).
+  PEM bodies must be nonempty and have canonical padding. Each body is
+  capped at 715,827,880 bytes even when the text limit is raised.
 - TLS: `secp384r1` key exchange (`NamedGroup::Secp384r1`,
   `Secp384r1Exchange`). `list_of_groups` previously defaulted to
   `[X25519MLKEM768, X25519, Secp256r1]` and now appends `Secp384r1` last

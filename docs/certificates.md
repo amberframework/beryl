@@ -28,7 +28,7 @@ verification.verify(leaf, intermediates,
 ## What is read
 
 - **DER** (`Encoding::DistinguishedEncodingRules`, alias `DER`): X.690 §10 only. Definite, minimal lengths; minimal INTEGERs; BOOLEAN as 0x00 or 0xFF; BIT STRING unused bits zero; UTCTime and GeneralizedTime in their DER forms with `Z`; object identifiers minimally encoded. Nesting is limited to 32 levels and one input to 64 KiB (CRLs 16 MiB). Every malformed input raises `Encoding::MalformedEncoding` with its offset, or `Encoding::LimitExceeded`.
-- **PEM** (`Encoding::PrivacyEnhancedMail`, alias `PEM`): RFC 7468 strict base64 between matching labels, 4 MiB per text.
+- **PEM** (`Encoding::PrivacyEnhancedMail`, alias `PEM`) requires nonempty, canonical Base64 between matching labels. The default text limit is 4 MiB. Even with a higher text limit, each body is limited to 715,827,880 bytes (`PEM::LARGEST_BASE64_BYTESIZE`) so decoding and canonical re-encoding fit Crystal's size calculations. This counts body lines after removing line endings and trailing whitespace, including any interior spaces and tabs.
 - **Certificates**: versions 1 to 3 are read and chains accept version 3 only. Basic constraints, key usage, extended key usage, subject alternative names, name constraints, authority and subject key identifiers, certificate policies, policy constraints and authority information access are understood; any other critical extension fails verification. An explicitly encoded version 1, unique identifiers in a version 1 certificate, extensions below version 3, duplicate extensions, an empty extension list and an inner signature algorithm that differs from the outer one are refused when reading.
 - **Keys**: RSA 2,048 to 8,192 bits, ECDSA on P-256 and P-384, Ed25519, and ML-DSA-44, ML-DSA-65 and ML-DSA-87 (RFC 9881; see [ML-DSA](#ml-dsa-rfc-9881)). Signatures: pure ML-DSA, PKCS #1 v1.5 and PSS (MGF1 with the same hash, salt the hash length) with SHA-256, SHA-384 or SHA-512, ECDSA with SHA-256, SHA-384 or SHA-512, and Ed25519. P-521 keys and SHA-1 signatures are not accepted.
 - **CRLs**: version 2, signed by the issuer with cRLSign, inside thisUpdate and nextUpdate, with a non-critical CRL number and no unknown critical extension.
@@ -64,7 +64,20 @@ Tested by `spec/certificates/module_lattice_signature_certificate_spec.cr`: ever
 
 - `TrustStore.mozilla` (the default): the Mozilla root set with the Websites trust bit, from the CCADB report `IncludedRootsPEMTxt?TrustBitsInclude=Websites`, compiled into Beryl and pinned by sha256 (`MOZILLA_ROOTS_SHA256`, retrieved 2026-11-23, 112 roots). Verdicts are the same on every machine and change only with a Beryl release. 111 of the 112 roots are usable: e-Szigno TLS Root CA 2023 has a P-521 key. Mozilla's per-root "distrust for TLS after" dates are not applied.
 - `TrustStore.system`: the first bundle found of `/etc/ssl/certs/ca-certificates.crt` (Debian, Ubuntu), `/etc/pki/tls/certs/ca-bundle.crt` (Fedora, RHEL), `/etc/ssl/ca-bundle.pem` (openSUSE) and `/etc/ssl/cert.pem` (Alpine and macOS), or the file `SSL_CERT_FILE` names when that variable is set, as OpenSSL and Go read it. On macOS the keychain, not that file, holds the roots the system trusts, and the file trails it (macOS 27.2.1's copy lacks SSL.com TLS ECC Root CA 2022 and AAA Certificate Services), so on macOS, when `SSL_CERT_FILE` is not set, `system` is the file joined with the pinned Mozilla set. Certificates Beryl cannot read are skipped.
-- `TrustStore.from_pem`: an application's own CA.
+- `TrustStore.from_pem(text)` loads an application's own CA bundle. The `largest_text_bytesize` keyword accepts 1 through `Int32::MAX` and defaults to 4 MiB. Malformed PEM or an oversized text or body raises `Certificates::MalformedCertificate`.
+- `TrustStore.from_directory(path)` loads an OpenSSL-style hashed certificate directory such as Debian's `/etc/ssl/certs` or Android's `/system/etc/security/cacerts`.
+
+### Loading a certificate directory
+
+Beryl reads names like `5ad8a5d6.0` in filename order. Each name must have eight lowercase hexadecimal digits, a dot and one or more decimal digits. Unhashed `.pem` and `.crt` files, README files and CRLs such as `5ad8a5d6.r0` are ignored. Beryl follows hashed symlinks, including links outside the directory. OpenSSL looks up the subject hash on demand. Beryl loads every matching name up front and indexes anchors by full DER subject name. Secure the directory and its link targets accordingly.
+
+When all the files decode and their text joined with `"\n"` fits in a String, the result matches `TrustStore.from_pem(joined, largest_text_bytesize: Math.max(1, joined.bytesize))`. Duplicate anchors are held once. An empty directory yields the same empty store as `TrustStore.from_pem("")`.
+
+- A PEM error, including a missing body, malformed padding or a body over the Base64 limit, discards the whole file, even earlier anchors. Loading continues with the next entry. A certificate with unreadable DER in otherwise valid PEM is skipped individually, as in `from_pem`. Both cases record a `Certificates::MalformedCertificate` naming the path at debug level on `beryl.certificates`. Bytes from skipped files still count toward the total.
+- Beryl skips and logs entries that fail to open or are not regular files. On Unix it opens each entry without waiting, then checks the open descriptor so a FIFO cannot stall the loader.
+- The defaults are 1,024 hashed names (`largest_file_count`), 1 MiB per file (`largest_file_bytesize`) and 16 MiB in all (`largest_total_bytesize`). Each accepts 1 through `Int32::MAX`. Beryl checks the file size and remaining total before reading and bounds unbuffered reads by the smaller allowance plus a one-byte overflow probe. A limit violation, invalid directory path (including an embedded null byte), read error or premature end of file raises `Certificates::Error` and ends the load.
+
+See `spec/certificates/trust_store_directory_spec.cr` and `spec/certificates/pem_base64_spec.cr` for boundary cases.
 
 `scripts/update_certificate_data.rb PSL_COMMIT` refreshes the root set and the Public Suffix List and prints the new pins.
 
