@@ -2,7 +2,7 @@
 
 `Beryl::Crypto` implements these ciphers in Crystal. Nothing here calls OpenSSL or any other C library.
 
-Status: milestones B2 (make it work) and F2 (make it fast) of the Beryl cryptography plan. The code passes every published vector listed below, agrees with OpenSSL 4.1.0 on 8,000,000 random cases, and passes the three constant-time checks described in [hashes-and-macs.md](hashes-and-macs.md). Those gates, not an outside audit, decide when Beryl becomes a default, and every pull request must pass them to merge. Its speed next to OpenSSL 4.1.0 is under "Speed".
+Status: milestones B2 (make it work) and F2 (make it fast) of the Beryl cryptography plan. The code passes every published vector listed below, agrees with OpenSSL 4.1.0 on 8,000,000 random cases, and passes the three constant-time checks described in [hashes-and-macs.md](hashes-and-macs.md). Those gates, not an outside audit, decide when Beryl becomes a default, and every pull request that touches these paths must pass them to merge. Its speed next to OpenSSL 4.1.0 is under "Speed".
 
 ## Which call to use
 
