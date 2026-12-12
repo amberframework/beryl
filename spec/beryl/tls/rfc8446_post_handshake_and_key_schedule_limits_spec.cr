@@ -422,6 +422,8 @@ describe "Beryl::TLS RFC 8446 post-handshake, ticket, session cache, key schedul
 
       # Resume with that ticket to prove the 32,768-byte chain survives round-trip sealing.
       client_io, server_io = UNIXSocket.pair
+      client_io.read_timeout = 2.seconds
+      client_io.write_timeout = 2.seconds
       server_result = Channel(TLS::Socket::Server | Exception).new(1)
       spawn do
         server_result.send(TLS::Socket::Server.new(server_io, server_context, sync_close: true))
@@ -429,21 +431,20 @@ describe "Beryl::TLS RFC 8446 post-handshake, ticket, session cache, key schedul
         server_io.close
         server_result.send(error)
       end
-      resume_peer = ClientCertificatePeer.new(client_io)
-      resume_peer.handshake(resumable)
-      # Drain the server's ~33 KiB post-handshake ticket so the socket write buffer never fills.
-      resume_peer.read_ticket
-      server = begin
-        server_result.receive
-      ensure
-        client_io.close
-      end
+      server : TLS::Socket::Server | Exception | Nil = nil
       begin
+        resume_peer = ClientCertificatePeer.new(client_io)
+        resume_peer.handshake(resumable)
+        # Drain the server's ~33 KiB post-handshake ticket (bounded by client_io.read_timeout).
+        resume_peer.read_ticket.should_not be_nil
+        server = server_result.receive
         raise server if server.is_a?(Exception)
         resume_peer.resumed?.should be_true
         server.resumed?.should be_true
         server.peer_certificate.should eq(exact_max_key.list_of_certificates.first)
       ensure
+        client_io.close unless client_io.closed?
+        server ||= server_result.receive
         server.close if server.is_a?(TLS::Socket::Server) && !server.closed?
       end
 
@@ -473,10 +474,7 @@ describe "Beryl::TLS RFC 8446 post-handshake, ticket, session cache, key schedul
       cache.store(make_ticket.call("a.example", 5_u8))
       cache.size.should eq(4)
 
-      taken_ids = [] of UInt8
-      while ticket = cache.take("a.example", now)
-        taken_ids << ticket.ticket[0]
-      end
+      taken_ids = Array(UInt8?).new(4) { cache.take("a.example", now).try(&.ticket[0]) }
       taken_ids.should eq([5_u8, 4_u8, 3_u8, 2_u8])
       cache.take("a.example", now).should be_nil
 
@@ -503,8 +501,11 @@ describe "Beryl::TLS RFC 8446 post-handshake, ticket, session cache, key schedul
       context "at the boundary: 0-byte (exporter interop), 1-byte, and 249-byte labels and 0-byte and 255-byte contexts" do
         it "accepts 0-byte, 1-byte, and 249-byte labels and 0/255-byte contexts (RFC 8446 §7.1, §7.5, #130)" do
           secret = Bytes.new(32, 0x11_u8)
-          # 0-byte caller label yields 6-byte "tls13 " (required by RFC 8446 §7.5 /
-          # BoringSSL BoGo ExportKeyingMaterial-{No,Empty}Context-TLS-TLS13 interop).
+          # 0-byte caller label yields 6-byte "tls13 ": Beryl's deliberate
+          # interoperability exception for BoringSSL BoGo's
+          # ExportKeyingMaterial-{No,Empty}Context-TLS-TLS13 cases (RFC 8446
+          # §7.1 specifies a 7-byte minimum for the prefixed label, while §7.5
+          # defines exporter construction).
           TLS::KeySchedule.expand_label(TLS::HashAlgorithm::SHA256, secret, "", Bytes.empty, 32).size.should eq(32)
           TLS::KeySchedule.export_keying_material(TLS::HashAlgorithm::SHA256, secret, "", Bytes.empty, 32).size.should eq(32)
           TLS::KeySchedule.expand_label(TLS::HashAlgorithm::SHA256, secret, "a", Bytes.empty, 32).size.should eq(32)
