@@ -426,6 +426,112 @@ class CiChangesUnitAndBoundaryTest < Minitest::Test
     end
   end
 
+  def test_cli_github_output_falls_back_to_all_groups_on_empty_diff_unavailable_sha_or_missing_sha_env
+    ci_path = File.join(REPOSITORY_ROOT, ".github/workflows/ci.yml")
+    ci_yaml = load_yaml_with_aliases(File.read(ci_path, encoding: "UTF-8"))
+    compute_jobs = ci_yaml.fetch("jobs").select { |_job_id, job| Array(job["needs"]).include?("changes") }
+    assert_equal 23, compute_jobs.size
+
+    Dir.mktmpdir("ci-changes-fallback-") do |dir|
+      git(dir, "init", "-q")
+      git(dir, "config", "user.email", "ci@example.com")
+      git(dir, "config", "user.name", "CI Test")
+
+      # Commit only README.md so any non-fallback path diff would select zero groups.
+      File.write(File.join(dir, "README.md"), "docs only\n")
+      git(dir, "add", "README.md")
+      git(dir, "commit", "-q", "-m", "initial docs commit")
+      head_sha = git_rev_parse(dir, "HEAD")
+      unavailable_zero_sha = "0" * 40
+      unavailable_max_sha = "f" * 40
+
+      # Direct unit checks on changed_paths_from_git returning nil for empty diff and unavailable objects.
+      assert_nil CiChanges.changed_paths_from_git(dir, head_sha, head_sha)
+      assert_nil CiChanges.changed_paths_from_git(dir, unavailable_zero_sha, head_sha)
+      assert_nil CiChanges.changed_paths_from_git(dir, head_sha, unavailable_max_sha)
+
+      FileUtils.mkdir_p(File.join(dir, "scripts"))
+      fixture_script = File.join(dir, "scripts/ci_changes.rb")
+      FileUtils.cp(SCRIPT, fixture_script)
+
+      fallback_envs = {
+        "identical_base_and_head" => {
+          "EVENT_NAME" => "pull_request",
+          "HEAD_REF" => "docs/no-diff",
+          "BASE_SHA" => head_sha,
+          "HEAD_SHA" => head_sha,
+        },
+        "unavailable_base_sha" => {
+          "EVENT_NAME" => "pull_request",
+          "HEAD_REF" => "docs/shallow-base",
+          "BASE_SHA" => unavailable_zero_sha,
+          "HEAD_SHA" => head_sha,
+        },
+        "unavailable_head_sha" => {
+          "EVENT_NAME" => "pull_request",
+          "HEAD_REF" => "docs/missing-head",
+          "BASE_SHA" => head_sha,
+          "HEAD_SHA" => unavailable_max_sha,
+        },
+        "missing_base_sha_env" => {
+          "EVENT_NAME" => "pull_request",
+          "HEAD_REF" => "docs/no-base-env",
+          "BASE_SHA" => nil,
+          "HEAD_SHA" => head_sha,
+        },
+        "missing_head_sha_env" => {
+          "EVENT_NAME" => "pull_request",
+          "HEAD_REF" => "docs/no-head-env",
+          "BASE_SHA" => head_sha,
+          "HEAD_SHA" => nil,
+        },
+        "missing_both_sha_envs" => {
+          "EVENT_NAME" => "pull_request",
+          "HEAD_REF" => "docs/no-sha-envs",
+          "BASE_SHA" => nil,
+          "HEAD_SHA" => nil,
+        },
+        "empty_sha_envs" => {
+          "EVENT_NAME" => "pull_request",
+          "HEAD_REF" => "docs/empty-sha-envs",
+          "BASE_SHA" => "",
+          "HEAD_SHA" => "",
+        },
+      }
+
+      fallback_envs.each do |case_name, env|
+        stdout, stderr, status = Open3.capture3(env, RbConfig.ruby, fixture_script, "github-output")
+        assert status.success?, "expected successful fallback exit for #{case_name}, got stderr: #{stderr}"
+        assert_includes stderr, "falling back to all groups"
+
+        step_outputs = parse_github_output(stdout)
+        assert_equal (CiChanges::GROUPS + ["complete"]).sort, step_outputs.keys.sort,
+                     "expected all 8 groups + complete for #{case_name}"
+        CiChanges::GROUPS.each do |group|
+          assert_equal "true", step_outputs.fetch(group),
+                       "expected #{group}=true on fallback case #{case_name}"
+        end
+        assert_equal "true", step_outputs.fetch("complete"),
+                     "expected complete=true on fallback case #{case_name}"
+        assert_equal "complete=true", stdout.lines.last.strip
+
+        changes_outputs = evaluate_changes_job_outputs(ci_yaml, step_outputs)
+        assert_equal "true", changes_outputs.fetch("complete")
+        compute_jobs.each do |job_id, job|
+          should_run = evaluate_compute_job_if(
+            job,
+            changes_result: "success",
+            changes_outputs: changes_outputs,
+            first_runner_result: "success",
+            workflow_cancelled: false
+          )
+          assert_equal true, should_run,
+                       "expected compute job #{job_id} to run on fallback case #{case_name}"
+        end
+      end
+    end
+  end
+
   def test_git_rename_feeds_both_old_and_new_paths_and_treats_renamed_source_as_source_change
     Dir.mktmpdir("ci-changes-rename-") do |dir|
       git(dir, "init", "-q")

@@ -304,7 +304,7 @@ class CiChanges
   def self.changed_paths_from_git(repository_root, base_sha, head_sha)
     validate_commit_sha("BASE_SHA", base_sha)
     validate_commit_sha("HEAD_SHA", head_sha)
-    output, status = Open3.capture2(
+    output, _stderr, status = Open3.capture3(
       "git", "-C", repository_root, "diff", "--no-renames", "--name-only", "-z", "#{base_sha}...#{head_sha}"
     )
     return nil unless status.success?
