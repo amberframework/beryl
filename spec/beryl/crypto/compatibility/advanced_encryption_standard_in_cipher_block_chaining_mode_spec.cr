@@ -39,10 +39,58 @@ describe Beryl::Crypto::Compatibility::AdvancedEncryptionStandardInCipherBlockCh
       cipher.decrypt(two_blocks, into: into_two_blocks, initialization_vector: initialization_vector).should eq(16)
       into_two_blocks[0, 16].should eq(sixteen_bytes)
 
-      # Below smallest valid (0, 15) and one step outside whole-block multiples (17, 31, 33).
-      {0, 15, 17, 31, 33}.each do |bytesize|
+      # Below smallest valid (0, 1, 15) and one step outside whole-block multiples (17, 31, 33).
+      {0, 1, 15, 17, 31, 33}.each do |bytesize|
         cipher.decrypt(Bytes.new(bytesize), initialization_vector: initialization_vector).should be_nil
         cipher.decrypt(Bytes.new(bytesize), into: Bytes.new(bytesize), initialization_vector: initialization_vector).should be_nil
+      end
+    end
+
+    context "at the boundary: smallest valid block counts for PKCS#7 and unpadded decryption" do
+      it "decrypts 16 bytes with PKCS#7 and 0 or 16 bytes with padding: :none into a caller buffer" do
+        cipher = AESCBC.new(Bytes.new(16, 7_u8))
+        iv = Bytes.new(16, 3_u8)
+
+        one_block = cipher.encrypt(Bytes.empty, initialization_vector: iv)
+        pkcs7_out = Bytes.new(16, 0x5a_u8)
+        cipher.decrypt(one_block, into: pkcs7_out, initialization_vector: iv).should eq(0)
+
+        cipher.decrypt(Bytes.empty, into: Bytes.empty, initialization_vector: iv, padding: :none).should eq(0)
+
+        unpadded_block = cipher.encrypt(Bytes.new(16, 0x42_u8), initialization_vector: iv, padding: :none)
+        unpadded_out = Bytes.new(16, 0x5a_u8)
+        cipher.decrypt(unpadded_block, into: unpadded_out, initialization_vector: iv, padding: :none).should eq(16)
+        unpadded_out.should eq(Bytes.new(16, 0x42_u8))
+      end
+    end
+
+    context "just past the boundary: malformed ciphertext lengths and empty PKCS#7 ciphertext wipe caller output" do
+      it "wipes non-zero destination buffers to all zeros and returns nil for lengths 1, 15, 17 under PKCS#7 and padding: :none" do
+        cipher = AESCBC.new(Bytes.new(16, 7_u8))
+        iv = Bytes.new(16, 3_u8)
+
+        {AESCBC::Padding::PKCS7, AESCBC::Padding::None}.each do |padding|
+          {1, 15, 17}.each do |bytesize|
+            matching_buffer = Bytes.new(bytesize, 0x5a_u8)
+            cipher.decrypt(Bytes.new(bytesize, 0xaa_u8), into: matching_buffer, initialization_vector: iv, padding: padding).should be_nil
+            matching_buffer.all?(0_u8).should be_true
+
+            reusable_buffer = Bytes.new(32, 0x5a_u8)
+            cipher.decrypt(Bytes.new(bytesize, 0xaa_u8), into: reusable_buffer, initialization_vector: iv, padding: padding).should be_nil
+            reusable_buffer.all?(0_u8).should be_true
+          end
+        end
+
+        # Empty ciphertext under PKCS#7 also wipes a non-empty reusable destination buffer.
+        pkcs7_reusable = Bytes.new(16, 0x5a_u8)
+        cipher.decrypt(Bytes.empty, into: pkcs7_reusable, initialization_vector: iv, padding: :pkcs7).should be_nil
+        pkcs7_reusable.all?(0_u8).should be_true
+
+        # Wrong output buffer size on a valid whole-block ciphertext still raises OutputSizeMismatch.
+        error = expect_raises(Beryl::Crypto::OutputSizeMismatch) do
+          cipher.decrypt(Bytes.new(16), into: Bytes.new(15), initialization_vector: iv, padding: :none)
+        end
+        error.message.should eq("the buffer holds 15 bytes, the ciphertext 16")
       end
     end
 
@@ -334,6 +382,228 @@ describe Beryl::Crypto::Compatibility::AdvancedEncryptionStandardInCipherBlockCh
       decryption.final
       expect_raises(Beryl::Crypto::StreamEnded, "this CBC decryption has ended") { decryption.update(Bytes.new(16)) }
       expect_raises(Beryl::Crypto::StreamEnded, "this CBC decryption has ended") { decryption.final }
+    end
+  end
+
+  describe "#padded_bytesize" do
+    it "returns the next multiple of 16, adding a whole block when already aligned" do
+      cipher = AESCBC.new(Bytes.new(16))
+      cipher.padded_bytesize(1).should eq(16)
+      cipher.padded_bytesize(16).should eq(32)
+    end
+
+    context "at the boundary: smallest valid and largest plaintext whose padded ciphertext fits in Int32" do
+      it "returns 16 for 0 bytes and 2,147,483,632 for Int32::MAX - 16" do
+        cipher = AESCBC.new(Bytes.new(16))
+        cipher.padded_bytesize(0).should eq(16)
+        cipher.padded_bytesize(Int32::MAX - 16).should eq(2_147_483_632)
+      end
+    end
+
+    context "just past the boundary: negative size or padded ciphertext exceeding Int32::MAX" do
+      it "raises ArgumentError for -1 and MessageTooLong for Int32::MAX - 15 and Int32::MAX" do
+        cipher = AESCBC.new(Bytes.new(16))
+        neg_error = expect_raises(ArgumentError) { cipher.padded_bytesize(-1) }
+        neg_error.message.should eq("plaintext byte count cannot be negative: -1")
+
+        {Int32::MAX - 15, Int32::MAX}.each do |bytesize|
+          error = expect_raises(Beryl::Crypto::MessageTooLong) { cipher.padded_bytesize(bytesize) }
+          error.message.should eq("padded ciphertext length 2147483648 exceeds maximum slice size 2147483647")
+        end
+      end
+    end
+  end
+end
+
+describe Beryl::Crypto::Compatibility::AdvancedEncryptionStandardInCipherBlockChainingMode::Encryption do
+  describe ".output_bytesize_for" do
+    it "returns the complete block bytes emitted for buffered plus new bytes" do
+      AESCBC::Encryption.output_bytesize_for(5, 27).should eq(32)
+    end
+
+    context "at the boundary: zero bytes and largest chunk whose output fits in Int32::MAX" do
+      it "emits 0 for 0+15 bytes and 2,147,483,632 for pending 15 + (Int32::MAX - 15) and pending 1 + (Int32::MAX - 1)" do
+        AESCBC::Encryption.output_bytesize_for(0, 0).should eq(0)
+        AESCBC::Encryption.output_bytesize_for(0, 15).should eq(0)
+        AESCBC::Encryption.output_bytesize_for(15, Int32::MAX - 15).should eq(2_147_483_632)
+        AESCBC::Encryption.output_bytesize_for(1, Int32::MAX - 1).should eq(2_147_483_632)
+      end
+    end
+
+    context "just past the boundary: output exceeding Int32::MAX or invalid sizes" do
+      it "raises MessageTooLong when whole output reaches 2,147,483,648 and ArgumentError for out-of-range inputs" do
+        {
+          {15, Int32::MAX - 14},
+          {1, Int32::MAX},
+        }.each do |pending_bytesize, input_bytesize|
+          error = expect_raises(Beryl::Crypto::MessageTooLong) do
+            AESCBC::Encryption.output_bytesize_for(pending_bytesize, input_bytesize)
+          end
+          error.message.should eq("CBC encryption chunk output of 2147483648 bytes exceeds maximum slice size 2147483647")
+        end
+
+        expect_raises(ArgumentError, "pending byte count must be 0..15, not -1") do
+          AESCBC::Encryption.output_bytesize_for(-1, 0)
+        end
+        expect_raises(ArgumentError, "pending byte count must be 0..15, not 16") do
+          AESCBC::Encryption.output_bytesize_for(16, 0)
+        end
+        expect_raises(ArgumentError, "input byte count cannot be negative: -1") do
+          AESCBC::Encryption.output_bytesize_for(0, -1)
+        end
+      end
+    end
+  end
+
+  describe "#update" do
+    it "emits completed ciphertext blocks and buffers trailing partial-block bytes" do
+      cipher = AESCBC.new(Bytes.new(16, 1_u8))
+      iv = Bytes.new(16, 2_u8)
+      encryption = cipher.start_encryption(initialization_vector: iv)
+      encryption.update(Bytes.new(10, 0x33_u8)).should be_empty
+      part = encryption.update(Bytes.new(10, 0x33_u8))
+      part.size.should eq(16)
+      (part + encryption.final).should eq(cipher.encrypt(Bytes.new(20, 0x33_u8), initialization_vector: iv))
+    end
+
+    context "at the boundary: empty and single-block chunk updates" do
+      it "returns empty for 0 and 15 bytes and emits 16 bytes at 16 bytes" do
+        cipher = AESCBC.new(Bytes.new(16, 1_u8))
+        encryption = cipher.start_encryption(initialization_vector: Bytes.new(16))
+        encryption.update(Bytes.empty).should be_empty
+        encryption.update(Bytes.new(15)).should be_empty
+        encryption.update(Bytes.new(1)).size.should eq(16)
+      end
+    end
+
+    context "just past the boundary: update after final" do
+      it "raises StreamEnded with the exact message" do
+        encryption = AESCBC.new(Bytes.new(16)).start_encryption(initialization_vector: Bytes.new(16))
+        encryption.final
+        error = expect_raises(Beryl::Crypto::StreamEnded) { encryption.update("more") }
+        error.message.should eq("this CBC encryption has ended; start another")
+      end
+    end
+  end
+end
+
+describe Beryl::Crypto::Compatibility::AdvancedEncryptionStandardInCipherBlockChainingMode::Decryption do
+  describe ".output_bytesize_for" do
+    it "holds back the last block for PKCS#7 and emits all complete blocks for padding: :none" do
+      AESCBC::Decryption.output_bytesize_for(16, 16, AESCBC::Padding::PKCS7).should eq(16)
+      AESCBC::Decryption.output_bytesize_for(0, 16, AESCBC::Padding::None).should eq(16)
+    end
+
+    context "at the boundary: retained block pushes intermediate sum past Int32::MAX while emitted output fits" do
+      it "emits 2,147,483,632 for PKCS#7 pending 16 + (Int32::MAX - 15) and for unpadded pending 15 + (Int32::MAX - 15)" do
+        AESCBC::Decryption.output_bytesize_for(0, 0, AESCBC::Padding::PKCS7).should eq(0)
+        AESCBC::Decryption.output_bytesize_for(0, 16, AESCBC::Padding::PKCS7).should eq(0)
+        AESCBC::Decryption.output_bytesize_for(0, 0, AESCBC::Padding::None).should eq(0)
+
+        # 16 + 2,147,483,632 = 2,147,483,648 (exceeds Int32::MAX), yet holding back 16 bytes emits 2,147,483,632 <= Int32::MAX.
+        AESCBC::Decryption.output_bytesize_for(16, Int32::MAX - 15, AESCBC::Padding::PKCS7).should eq(2_147_483_632)
+        AESCBC::Decryption.output_bytesize_for(15, Int32::MAX - 15, AESCBC::Padding::None).should eq(2_147_483_632)
+      end
+    end
+
+    context "just past the boundary: emitted output exceeding Int32::MAX or invalid sizes" do
+      it "raises MessageTooLong one byte past the Int32::MAX output limit and ArgumentError for invalid counts" do
+        {
+          {16, Int32::MAX - 14, AESCBC::Padding::PKCS7},
+          {15, Int32::MAX - 14, AESCBC::Padding::None},
+        }.each do |pending_bytesize, input_bytesize, padding|
+          error = expect_raises(Beryl::Crypto::MessageTooLong) do
+            AESCBC::Decryption.output_bytesize_for(pending_bytesize, input_bytesize, padding)
+          end
+          error.message.should eq("CBC decryption chunk output of 2147483648 bytes exceeds maximum slice size 2147483647")
+        end
+
+        expect_raises(ArgumentError, "pending byte count must be 0..16, not 17") do
+          AESCBC::Decryption.output_bytesize_for(17, 0, AESCBC::Padding::PKCS7)
+        end
+        expect_raises(ArgumentError, "pending byte count must be 0..15, not 16") do
+          AESCBC::Decryption.output_bytesize_for(16, 0, AESCBC::Padding::None)
+        end
+        expect_raises(ArgumentError, "input byte count cannot be negative: -1") do
+          AESCBC::Decryption.output_bytesize_for(0, -1, AESCBC::Padding::PKCS7)
+        end
+      end
+    end
+  end
+
+  describe "#update" do
+    it "emits completed blocks and holds back the last block under PKCS#7" do
+      cipher = AESCBC.new(Bytes.new(16, 4_u8))
+      iv = Bytes.new(16, 5_u8)
+      ciphertext = cipher.encrypt(Bytes.new(20, 0x22_u8), initialization_vector: iv)
+      decryption = cipher.start_decryption(initialization_vector: iv)
+      part = decryption.update(ciphertext)
+      part.size.should eq(16)
+      last = decryption.final || fail "expected valid PKCS#7 final block"
+      (part + last).should eq(Bytes.new(20, 0x22_u8))
+    end
+
+    context "at the boundary: empty and single-block updates" do
+      it "holds a single 16-byte PKCS#7 block for final and emits it immediately for padding: :none" do
+        cipher = AESCBC.new(Bytes.new(16, 4_u8))
+        iv = Bytes.new(16, 5_u8)
+        pkcs7 = cipher.start_decryption(initialization_vector: iv)
+        pkcs7.update(Bytes.empty).should be_empty
+        pkcs7.update(cipher.encrypt(Bytes.empty, initialization_vector: iv)).should be_empty
+        pkcs7.final.should eq(Bytes.empty)
+
+        unpadded = cipher.start_decryption(initialization_vector: iv, padding: :none)
+        unpadded.update(Bytes.empty).should be_empty
+        unpadded.update(cipher.encrypt(Bytes.new(16, 0x11_u8), initialization_vector: iv, padding: :none)).should eq(Bytes.new(16, 0x11_u8))
+        unpadded.final.should eq(Bytes.empty)
+      end
+    end
+
+    context "just past the boundary: update after final" do
+      it "raises StreamEnded with the exact message" do
+        decryption = AESCBC.new(Bytes.new(16)).start_decryption(initialization_vector: Bytes.new(16))
+        decryption.final
+        error = expect_raises(Beryl::Crypto::StreamEnded) { decryption.update(Bytes.new(16)) }
+        error.message.should eq("this CBC decryption has ended; start another")
+      end
+    end
+  end
+
+  describe "#final" do
+    it "returns the unpadded trailing plaintext for PKCS#7 and Bytes.empty for padding: :none" do
+      cipher = AESCBC.new(Bytes.new(16, 6_u8))
+      iv = Bytes.new(16, 7_u8)
+      decryption = cipher.start_decryption(initialization_vector: iv)
+      decryption.update(cipher.encrypt("hello", initialization_vector: iv)).should be_empty
+      decryption.final.should eq("hello".to_slice)
+    end
+
+    context "at the boundary: empty ciphertext under padding: :none vs padding: :pkcs7" do
+      it "returns Bytes.empty for empty ciphertext with padding: :none and nil with padding: :pkcs7" do
+        cipher = AESCBC.new(Bytes.new(16, 6_u8))
+        iv = Bytes.new(16, 7_u8)
+        cipher.start_decryption(initialization_vector: iv, padding: :none).final.should eq(Bytes.empty)
+        cipher.start_decryption(initialization_vector: iv, padding: :pkcs7).final.should be_nil
+      end
+    end
+
+    context "just past the boundary: non-whole-block ciphertext lengths (1, 15, 17) and calling final twice" do
+      it "returns nil for lengths 1, 15, 17 under both paddings and raises StreamEnded on a second final" do
+        cipher = AESCBC.new(Bytes.new(16, 6_u8))
+        iv = Bytes.new(16, 7_u8)
+        {AESCBC::Padding::PKCS7, AESCBC::Padding::None}.each do |padding|
+          {1, 15, 17}.each do |bytesize|
+            decryption = cipher.start_decryption(initialization_vector: iv, padding: padding)
+            decryption.update(Bytes.new(bytesize))
+            decryption.final.should be_nil
+          end
+        end
+
+        decryption = cipher.start_decryption(initialization_vector: iv, padding: :none)
+        decryption.final.should eq(Bytes.empty)
+        error = expect_raises(Beryl::Crypto::StreamEnded) { decryption.final }
+        error.message.should eq("this CBC decryption has ended; start another")
+      end
     end
   end
 end

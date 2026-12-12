@@ -122,9 +122,17 @@ module Beryl::Crypto::Compatibility
 
     # The length of the ciphertext of a *plaintext_bytesize*-byte message:
     # padding takes it to the next whole block, adding a block when it is
-    # whole already.
+    # whole already. Raises `Beryl::Crypto::MessageTooLong` when the padded
+    # length exceeds `Int32::MAX` (2,147,483,647 bytes).
     def padded_bytesize(plaintext_bytesize : Int32) : Int32
-      plaintext_bytesize + BLOCK_BYTESIZE - plaintext_bytesize % BLOCK_BYTESIZE
+      if plaintext_bytesize < 0
+        raise ArgumentError.new("plaintext byte count cannot be negative: #{plaintext_bytesize}")
+      end
+      padded = plaintext_bytesize.to_i64 + (BLOCK_BYTESIZE - plaintext_bytesize % BLOCK_BYTESIZE)
+      if padded > Int32::MAX
+        raise Beryl::Crypto::MessageTooLong.new("padded ciphertext length #{padded} exceeds maximum slice size #{Int32::MAX}")
+      end
+      padded.to_i32
     end
 
     # Returns the plaintext of *ciphertext*, or `nil` when the ciphertext is
@@ -151,13 +159,16 @@ module Beryl::Crypto::Compatibility
     # and returns how many of its first bytes are the plaintext; or returns
     # `nil`, with *padded_plaintext* wiped, when the ciphertext is empty, is
     # not a whole number of blocks, or decrypts to malformed padding. With
-    # `padding: :none` every byte is the plaintext, and only a ciphertext
-    # that is not whole blocks gives `nil`.
+    # `padding: :none` every byte is the plaintext, an empty ciphertext
+    # returns `0`, and only a ciphertext that is not whole blocks returns
+    # `nil` (with *padded_plaintext* wiped).
     def decrypt(ciphertext : Bytes, *, into padded_plaintext : Bytes, initialization_vector : Bytes,
                 padding : Padding = Padding::PKCS7) : Int32?
       ensure_initialization_vector_fits(initialization_vector)
-      return nil if ciphertext.size % BLOCK_BYTESIZE != 0
-      return nil if ciphertext.empty? && !padding.none?
+      if ciphertext.size % BLOCK_BYTESIZE != 0 || (ciphertext.empty? && !padding.none?)
+        Beryl::Crypto::SecretWiping.wipe(padded_plaintext)
+        return nil
+      end
       unless padded_plaintext.size == ciphertext.size
         raise Beryl::Crypto::OutputSizeMismatch.new("the buffer holds #{padded_plaintext.size} bytes, the ciphertext #{ciphertext.size}")
       end
@@ -278,17 +289,40 @@ module Beryl::Crypto::Compatibility
         @is_finished = false
       end
 
+      # Returns how many complete ciphertext bytes `update` emits for
+      # *input_bytesize* new bytes following *pending_bytesize* held bytes
+      # (`0..15`). Widens before adding so intermediate sums past `Int32::MAX`
+      # do not raise `OverflowError`, and raises `Beryl::Crypto::MessageTooLong`
+      # when the emitted slice would exceed `Int32::MAX`.
+      #
+      # ```
+      # Beryl::Crypto::Compatibility::AESCBC::Encryption.output_bytesize_for(15, 17) # => 32
+      # ```
+      def self.output_bytesize_for(pending_bytesize : Int32, input_bytesize : Int32) : Int32
+        unless 0 <= pending_bytesize < BLOCK_BYTESIZE
+          raise ArgumentError.new("pending byte count must be 0..#{BLOCK_BYTESIZE - 1}, not #{pending_bytesize}")
+        end
+        if input_bytesize < 0
+          raise ArgumentError.new("input byte count cannot be negative: #{input_bytesize}")
+        end
+        total_bytesize = pending_bytesize.to_i64 + input_bytesize.to_i64
+        whole_bytesize = total_bytesize - total_bytesize % BLOCK_BYTESIZE
+        if whole_bytesize > Int32::MAX
+          raise Beryl::Crypto::MessageTooLong.new("CBC encryption chunk output of #{whole_bytesize} bytes exceeds maximum slice size #{Int32::MAX}")
+        end
+        whole_bytesize.to_i32
+      end
+
       # Takes the next part of the message and returns the ciphertext of
       # the blocks it completes: a multiple of 16 bytes, possibly none.
       def update(plaintext : Bytes | String) : Bytes
         raise Beryl::Crypto::StreamEnded.new("this CBC encryption has ended; start another") if @is_finished
         plaintext_bytes = plaintext.to_slice
-        total_bytesize = @pending_bytesize + plaintext_bytes.size
-        whole_bytesize = total_bytesize - total_bytesize % BLOCK_BYTESIZE
+        whole_bytesize = Encryption.output_bytesize_for(@pending_bytesize, plaintext_bytes.size)
         ciphertext = Bytes.new(whole_bytesize)
         if whole_bytesize == 0
           plaintext_bytes.copy_to(@pending_block[@pending_bytesize, plaintext_bytes.size])
-          @pending_bytesize = total_bytesize
+          @pending_bytesize += plaintext_bytes.size
           return ciphertext
         end
 
@@ -342,10 +376,12 @@ module Beryl::Crypto::Compatibility
     # padding. The parts put together equal what `decrypt` returns for the
     # whole ciphertext, however it was split.
     #
-    # `final` returns `nil` where `decrypt` would: no ciphertext at all,
-    # ciphertext that is not whole blocks, or malformed padding. The parts
-    # `update` already returned were not checked; as with `decrypt`,
-    # authenticate the ciphertext before decrypting it.
+    # `final` returns `nil` where `decrypt` would: ciphertext that is not
+    # whole blocks, and with PKCS#7 padding also no ciphertext at all or
+    # malformed padding. With `padding: :none`, no ciphertext at all ends
+    # with `Bytes.empty`, matching `decrypt`. The parts `update` already
+    # returned were not checked; as with `decrypt`, authenticate the
+    # ciphertext before decrypting it.
     #
     # After `final`, `update` and `final` raise `Beryl::Crypto::StreamEnded`.
     class Decryption
@@ -369,21 +405,46 @@ module Beryl::Crypto::Compatibility
         @is_finished = false
       end
 
+      # Returns how many complete plaintext bytes `update` emits for
+      # *input_bytesize* new bytes following *pending_bytesize* held bytes
+      # (`0..16` with PKCS#7 padding, `0..15` with `padding: :none`). Widens
+      # before adding so a retained block does not overflow `Int32` when the
+      # emitted output still fits, and raises `Beryl::Crypto::MessageTooLong`
+      # when the emitted slice would exceed `Int32::MAX`.
+      #
+      # ```
+      # Beryl::Crypto::Compatibility::AESCBC::Decryption.output_bytesize_for(16, 16) # => 16
+      # ```
+      def self.output_bytesize_for(pending_bytesize : Int32, input_bytesize : Int32, padding : Padding = Padding::PKCS7) : Int32
+        max_pending = padding.none? ? BLOCK_BYTESIZE - 1 : BLOCK_BYTESIZE
+        unless 0 <= pending_bytesize <= max_pending
+          raise ArgumentError.new("pending byte count must be 0..#{max_pending}, not #{pending_bytesize}")
+        end
+        if input_bytesize < 0
+          raise ArgumentError.new("input byte count cannot be negative: #{input_bytesize}")
+        end
+        total_bytesize = pending_bytesize.to_i64 + input_bytesize.to_i64
+        whole_bytesize = if padding.none?
+                           total_bytesize - total_bytesize % BLOCK_BYTESIZE
+                         else
+                           # Keep 1 to 16 bytes back for `final`.
+                           total_bytesize == 0 ? 0_i64 : (total_bytesize - 1) // BLOCK_BYTESIZE * BLOCK_BYTESIZE
+                         end
+        if whole_bytesize > Int32::MAX
+          raise Beryl::Crypto::MessageTooLong.new("CBC decryption chunk output of #{whole_bytesize} bytes exceeds maximum slice size #{Int32::MAX}")
+        end
+        whole_bytesize.to_i32
+      end
+
       # Takes the next part of the ciphertext and returns the plaintext of
       # the blocks it completes: a multiple of 16 bytes, possibly none.
       def update(ciphertext : Bytes) : Bytes
         raise Beryl::Crypto::StreamEnded.new("this CBC decryption has ended; start another") if @is_finished
-        total_bytesize = @pending_bytesize + ciphertext.size
-        whole_bytesize = if @padding.none?
-                           total_bytesize - total_bytesize % BLOCK_BYTESIZE
-                         else
-                           # Keep 1 to 16 bytes back for `final`.
-                           total_bytesize == 0 ? 0 : (total_bytesize - 1) // BLOCK_BYTESIZE * BLOCK_BYTESIZE
-                         end
+        whole_bytesize = Decryption.output_bytesize_for(@pending_bytesize, ciphertext.size, @padding)
         plaintext = Bytes.new(whole_bytesize)
         if whole_bytesize == 0
           ciphertext.copy_to(@pending_block[@pending_bytesize, ciphertext.size])
-          @pending_bytesize = total_bytesize
+          @pending_bytesize += ciphertext.size
           return plaintext
         end
 
@@ -399,28 +460,39 @@ module Beryl::Crypto::Compatibility
         plaintext
       end
 
-      # Ends the ciphertext: returns the plaintext of the block held back,
-      # its padding removed (0 to 15 bytes), or no bytes with
-      # `padding: :none`; or `nil` when the ciphertext was empty, was not
-      # whole blocks, or its padding is malformed.
+      # Ends the ciphertext: with PKCS#7 padding returns the plaintext of the
+      # block held back with its padding removed (0 to 15 bytes), or `nil`
+      # when the ciphertext was empty, was not whole blocks, or had malformed
+      # padding. With `padding: :none` returns `Bytes.empty` (including when
+      # no ciphertext was fed), or `nil` when the ciphertext was not whole
+      # blocks.
       def final : Bytes?
         raise Beryl::Crypto::StreamEnded.new("this CBC decryption has ended; start another") if @is_finished
         @is_finished = true
         if @padding.none?
           is_whole = @pending_bytesize == 0
-          Beryl::Crypto::SecretWiping.wipe(@pending_block)
+          wipe
           return is_whole ? Bytes.empty : nil
         end
-        return nil unless @pending_bytesize == BLOCK_BYTESIZE
+        unless @pending_bytesize == BLOCK_BYTESIZE
+          wipe
+          return nil
+        end
 
         padded_block = Bytes.new(BLOCK_BYTESIZE)
         plaintext_bytesize = Beryl::Crypto::DataIndependentTiming.run do
           @cipher.decrypt_whole_blocks(@chaining_block, @pending_block, padded_block)
           @cipher.unpadded_bytesize(padded_block)
         end
+        wipe
         return nil unless plaintext_bytesize
 
         padded_block[0, plaintext_bytesize]
+      end
+
+      private def wipe : Nil
+        Beryl::Crypto::SecretWiping.wipe(@pending_block)
+        @pending_bytesize = 0
       end
     end
   end
