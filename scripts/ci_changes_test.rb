@@ -128,6 +128,31 @@ class CiChangesUnitAndBoundaryTest < Minitest::Test
     assert_equal %w[spec rsa certificates tls], enabled_groups(rsa_helper_selection)
   end
 
+  def test_rfc8448_vector_alone_and_with_manifest_selects_tls_handshake_fuzzer
+    alone = CiChanges.select_for_paths(["spec/vectors/rfc/rfc8448.txt"])
+    assert_equal %w[spec constant_time rsa curves certificates tls], enabled_groups(alone)
+
+    with_manifest = CiChanges.select_for_paths(["spec/vectors/rfc/rfc8448.txt", "spec/vectors/manifest.json"])
+    assert_equal %w[spec constant_time rsa curves certificates tls], enabled_groups(with_manifest)
+
+    ci_path = File.join(REPOSITORY_ROOT, ".github/workflows/ci.yml")
+    ci_yaml = load_yaml_with_aliases(File.read(ci_path, encoding: "UTF-8"))
+    tls_fuzz_job = ci_yaml.fetch("jobs").fetch("tls-fuzz")
+    assert_equal "TLS handshake fuzzer", tls_fuzz_job.fetch("name")
+
+    [alone, with_manifest].each do |selection|
+      step_outputs = parse_github_output(CiChanges.format_github_output(selection))
+      changes_outputs = evaluate_changes_job_outputs(ci_yaml, step_outputs)
+      assert_equal true, evaluate_compute_job_if(
+        tls_fuzz_job,
+        changes_result: "success",
+        changes_outputs: changes_outputs,
+        first_runner_result: "success",
+        workflow_cancelled: false
+      )
+    end
+  end
+
   def test_every_spec_support_helper_enables_all_non_unit_job_groups_that_consume_it
     support_files = Dir.glob("spec/support/*.cr", base: REPOSITORY_ROOT).sort
     refute_empty support_files
@@ -550,6 +575,7 @@ class CiChangesUnitAndBoundaryTest < Minitest::Test
       CiChanges::GROUPS.reject { |group| group == "tls" }.each_with_object({}) { |group, map| map[group] = "false" },
       { "spec" => "false", "complete" => "true" },
       CiChanges::GROUPS.each_with_object({}) { |group, map| map[group] = "false" }.merge("tls" => "", "complete" => "true"),
+      CiChanges::GROUPS.each_with_object({}) { |group, map| map[group] = "false" }.merge("tls" => "invalid", "complete" => "true"),
     ]
     partial_step_cases.each do |partial_step_outputs|
       evaluated_changes_outputs = evaluate_changes_job_outputs(ci_yaml, partial_step_outputs)
@@ -568,6 +594,21 @@ class CiChangesUnitAndBoundaryTest < Minitest::Test
                      "job #{job_id} (#{job["name"]}) must run in full on partial output #{partial_step_outputs.inspect}"
       end
     end
+
+    # Prove that `evaluate_changes_job_outputs` evaluates the workflow's real boolean operators
+    # rather than reconstructing completeness independently: mutating the first `&&` to `||` in memory
+    # lets `{"spec" => "false", "complete" => "true"}` evaluate true, whereas the workflow's real expression evaluates false.
+    real_complete_expr = ci_yaml.fetch("jobs").fetch("changes").fetch("outputs").fetch("complete").to_s
+    mutated_or_expr = real_complete_expr.sub("&&", "||")
+    refute_equal real_complete_expr, mutated_or_expr
+    assert_equal false, evaluate_github_boolean_expression(
+      real_complete_expr,
+      step_outputs: { "spec" => "false", "complete" => "true" }
+    )
+    assert_equal true, evaluate_github_boolean_expression(
+      mutated_or_expr,
+      step_outputs: { "spec" => "false", "complete" => "true" }
+    )
 
     # Also check direct job-output evaluation when `needs.changes.outputs` has only `{"spec" => "false"}`.
     compute_jobs.each do |job_id, job|
@@ -697,27 +738,20 @@ class CiChangesUnitAndBoundaryTest < Minitest::Test
     }
   end
 
-  # Evaluates `jobs.changes.outputs` in ci.yml from a `steps.select.outputs` map.
+  # Evaluates `jobs.changes.outputs` in ci.yml by executing each declared GitHub Actions
+  # output expression directly against `steps.select.outputs`.
   def evaluate_changes_job_outputs(ci_yaml, step_outputs)
     declared_outputs = ci_yaml.fetch("jobs").fetch("changes").fetch("outputs")
+    result = {}
     CiChanges::GROUPS.each do |group|
-      assert_equal "${{ steps.select.outputs.#{group} }}", declared_outputs.fetch(group)
+      raw_expr = declared_outputs.fetch(group).to_s.strip
+      assert_equal "${{ steps.select.outputs.#{group} }}", raw_expr
+      result[group] = step_outputs.fetch(group, "").to_s
     end
 
     complete_expr = declared_outputs.fetch("complete").to_s.strip
-    assert_includes complete_expr, "steps.select.outputs.complete == 'true'"
-    CiChanges::GROUPS.each do |group|
-      assert_includes complete_expr,
-                      "(steps.select.outputs.#{group} == 'true' || steps.select.outputs.#{group} == 'false')"
-    end
-
-    all_valid = step_outputs.fetch("complete", "") == "true" &&
-                CiChanges::GROUPS.all? { |group| %w[true false].include?(step_outputs.fetch(group, "")) }
-
-    result = CiChanges::GROUPS.each_with_object({}) do |group, map|
-      map[group] = step_outputs.fetch(group, "")
-    end
-    result["complete"] = all_valid ? "true" : "false"
+    complete_bool = evaluate_github_boolean_expression(complete_expr, step_outputs: step_outputs)
+    result["complete"] = complete_bool ? "true" : "false"
     result
   end
 
@@ -725,34 +759,210 @@ class CiChangesUnitAndBoundaryTest < Minitest::Test
   # including GitHub's implicit `success()` gate whenever no status function is present.
   def evaluate_compute_job_if(job, changes_result:, changes_outputs:, first_runner_result:, workflow_cancelled:)
     raw_if = job.fetch("if").to_s.strip
-    expression = raw_if.sub(/\A\$\{\{\s*/, "").sub(/\s*\}\}\z/, "")
     needs = Array(job["needs"])
 
-    has_status_function = expression.match?(/\b(?:always|cancelled|success|failure)\(\)/)
+    has_status_function = raw_if.match?(/\b(?:always|cancelled|success|failure)\(\)/)
     unless has_status_function
       return false if workflow_cancelled
       return false unless changes_result == "success"
       return false if needs.include?("constant-time-first-runner") && first_runner_result != "success"
     end
 
-    three_clause = /\A!cancelled\(\)\s*&&\s*\(needs\.changes\.result\s*!=\s*'success'\s*\|\|\s*needs\.changes\.outputs\.complete\s*!=\s*'true'\s*\|\|\s*needs\.changes\.outputs\.([a-z_]+)\s*!=\s*'false'\)\z/
-    two_clause = /\A!cancelled\(\)\s*&&\s*\(needs\.changes\.result\s*!=\s*'success'\s*\|\|\s*needs\.changes\.outputs\.([a-z_]+)\s*!=\s*'false'\)\z/
+    all_needs_succeeded = changes_result == "success" &&
+                          (!needs.include?("constant-time-first-runner") || first_runner_result == "success")
+    any_need_failed = changes_result == "failure" ||
+                      (needs.include?("constant-time-first-runner") && first_runner_result == "failure")
 
-    if (match = three_clause.match(expression))
-      group = match[1]
-      assert_includes CiChanges::GROUPS, group
-      !workflow_cancelled && (
-        changes_result != "success" ||
-        changes_outputs.fetch("complete", "") != "true" ||
-        changes_outputs.fetch(group, "") != "false"
-      )
-    elsif (match = two_clause.match(expression))
-      group = match[1]
-      assert_includes CiChanges::GROUPS, group
-      !workflow_cancelled && (changes_result != "success" || changes_outputs.fetch(group, "") != "false")
-    else
-      raise "unexpected compute job if expression: #{raw_if.inspect}"
+    evaluate_github_boolean_expression(
+      raw_if,
+      changes_result: changes_result,
+      changes_outputs: changes_outputs,
+      first_runner_result: first_runner_result,
+      functions: {
+        "always" => true,
+        "cancelled" => workflow_cancelled,
+        "success" => !workflow_cancelled && all_needs_succeeded,
+        "failure" => !workflow_cancelled && any_need_failed,
+      }
+    )
+  end
+
+  # Recursive-descent evaluator for GitHub Actions boolean expressions (`${{ ... }}`),
+  # preserving operator precedence (`()` > `!` > `==`/`!=` > `&&` > `||`).
+  def evaluate_github_boolean_expression(raw_expression, step_outputs: {}, changes_result: "", changes_outputs: {}, first_runner_result: "", functions: {})
+    stripped = raw_expression.to_s.strip
+    if stripped.start_with?("${{")
+      raise "unclosed ${{ in #{raw_expression.inspect}" unless stripped.end_with?("}}")
+
+      stripped = stripped[3...-2].strip
     end
+
+    tokens = tokenize_github_expression(stripped)
+    index = 0
+
+    resolve_identifier = lambda do |identifier|
+      if identifier.start_with?("steps.select.outputs.")
+        key = identifier.sub("steps.select.outputs.", "")
+        step_outputs.fetch(key, "").to_s
+      elsif identifier == "needs.changes.result"
+        changes_result.to_s
+      elsif identifier == "needs.constant-time-first-runner.result"
+        first_runner_result.to_s
+      elsif identifier.start_with?("needs.changes.outputs.")
+        key = identifier.sub("needs.changes.outputs.", "")
+        changes_outputs.fetch(key, "").to_s
+      elsif identifier == "true"
+        true
+      elsif identifier == "false"
+        false
+      else
+        raise "unsupported GitHub Actions identifier #{identifier.inspect} in #{raw_expression.inspect}"
+      end
+    end
+
+    truthy = lambda do |value|
+      !(value == false || value.nil? || value == "" || value == 0)
+    end
+
+    parse_or = nil
+    parse_primary = lambda do
+      token = tokens[index]
+      raise "unexpected end of expression in #{raw_expression.inspect}" unless token
+
+      case token[0]
+      when :lparen
+        index += 1
+        value = parse_or.call
+        closing = tokens[index]
+        raise "expected ')' in #{raw_expression.inspect}" unless closing && closing[0] == :rparen
+
+        index += 1
+        value
+      when :string
+        index += 1
+        token[1]
+      when :call
+        index += 1
+        fn_name = token[1]
+        raise "unsupported status function #{fn_name}() in #{raw_expression.inspect}" unless functions.key?(fn_name)
+
+        functions.fetch(fn_name)
+      when :ident
+        index += 1
+        resolve_identifier.call(token[1])
+      else
+        raise "unexpected token #{token.inspect} in #{raw_expression.inspect}"
+      end
+    end
+
+    parse_unary = lambda do
+      if tokens[index] && tokens[index][0] == :not
+        index += 1
+        !truthy.call(parse_unary.call)
+      else
+        parse_primary.call
+      end
+    end
+
+    parse_equality = lambda do
+      left = parse_unary.call
+      while tokens[index] && %i[eq neq].include?(tokens[index][0])
+        operator = tokens[index][0]
+        index += 1
+        right = parse_unary.call
+        equal = left.to_s.casecmp(right.to_s).zero? && left.class == right.class
+        left = operator == :eq ? equal : !equal
+      end
+      left
+    end
+
+    parse_and = lambda do
+      left = parse_equality.call
+      while tokens[index] && tokens[index][0] == :and
+        index += 1
+        right = parse_equality.call
+        left = truthy.call(left) ? right : left
+      end
+      left
+    end
+
+    parse_or = lambda do
+      left = parse_and.call
+      while tokens[index] && tokens[index][0] == :or
+        index += 1
+        right = parse_and.call
+        left = truthy.call(left) ? left : right
+      end
+      left
+    end
+
+    final_value = parse_or.call
+    if index != tokens.size
+      raise "unconsumed trailing token #{tokens[index].inspect} in #{raw_expression.inspect}"
+    end
+
+    truthy.call(final_value)
+  end
+
+  def tokenize_github_expression(text)
+    tokens = []
+    position = 0
+    while position < text.length
+      case text[position]
+      when " ", "\t", "\n", "\r"
+        position += 1
+      when "("
+        tokens << [:lparen]
+        position += 1
+      when ")"
+        tokens << [:rparen]
+        position += 1
+      when "'"
+        position += 1
+        literal = +""
+        while position < text.length
+          if text[position] == "'" && text[position + 1] == "'"
+            literal << "'"
+            position += 2
+          elsif text[position] == "'"
+            break
+          else
+            literal << text[position]
+            position += 1
+          end
+        end
+        raise "unterminated string literal in #{text.inspect}" unless text[position] == "'"
+
+        position += 1
+        tokens << [:string, literal]
+      else
+        if text[position, 2] == "&&"
+          tokens << [:and]
+          position += 2
+        elsif text[position, 2] == "||"
+          tokens << [:or]
+          position += 2
+        elsif text[position, 2] == "=="
+          tokens << [:eq]
+          position += 2
+        elsif text[position, 2] == "!="
+          tokens << [:neq]
+          position += 2
+        elsif text[position] == "!"
+          tokens << [:not]
+          position += 1
+        elsif (call_match = /\A([a-z_]+)\(\)/.match(text[position..-1]))
+          tokens << [:call, call_match[1]]
+          position += call_match[0].length
+        elsif (ident_match = /\A[A-Za-z_][A-Za-z0-9_.-]*/.match(text[position..-1]))
+          tokens << [:ident, ident_match[0]]
+          position += ident_match[0].length
+        else
+          raise "unrecognized character #{text[position].inspect} at offset #{position} in #{text.inspect}"
+        end
+      end
+    end
+    tokens
   end
 
   def enabled_groups(selection)

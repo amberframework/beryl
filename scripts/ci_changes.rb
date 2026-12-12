@@ -271,6 +271,8 @@ class CiChanges
       return %w[spec constant_time]
     end
 
+    return %w[spec constant_time rsa curves certificates tls] if path == "spec/vectors/rfc/rfc8448.txt"
+
     if %w[scripts/fetch_vectors.rb spec/support/vector_file.cr spec/support/wycheproof.cr].include?(path) ||
        path.start_with?("spec/vectors/")
       return %w[spec constant_time rsa curves certificates]
