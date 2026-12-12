@@ -121,36 +121,36 @@ module Beryl::Certificates
     # legacy subject-name hash, Beryl loads every hashed entry up front and
     # indexes trust anchors by their full DER subject `DistinguishedName`.
     #
-    # Each entry is parsed with the same PEM decoder as `from_pem`. When every
-    # entry is well-formed PEM, the store equals
+    # For entries the PEM decoder accepts, joining the files with `"\n"` in
+    # name order gives the same anchors as
     # `from_pem(joined, largest_text_bytesize: Math.max(1, joined.bytesize))`
-    # of those entries joined with `"\n"` in name order — including an empty
-    # directory, which yields an empty store equal to `from_pem("")` — and
-    # equals `from_pem(joined)` under its default 4 MiB cap whenever the
-    # joined text is at most `Encoding::PEM::LARGEST_TEXT_BYTESIZE`. An anchor
-    # named by more than
-    # one hashed link is held once. A file whose PEM is malformed (a bad
-    # block, a block never closed) is skipped whole, the certificates before
-    # its bad block included, as `from_pem` refuses the whole text. A symlink
-    # from a hashed name is followed wherever it leads, as OpenSSL follows it:
+    # when the joined text fits in a String. The default limit suffices up
+    # to 4 MiB. An empty directory gives the same store as `from_pem("")`.
+    # An anchor named by multiple links is held once.
+    #
+    # A malformed PEM block or one exceeding `Encoding::PEM::LARGEST_BASE64_BYTESIZE`
+    # discards the entire file, including earlier anchors. If PEM decoding
+    # succeeds but an individual certificate cannot be parsed, only that
+    # anchor is skipped. Both cases log a `MalformedCertificate` naming the
+    # file at debug level. The file still counts against the byte limits.
+    #
+    # A symlink from a hashed name is followed wherever it leads.
     # Debian's `/etc/ssl/certs` links hashed names into
     # `/usr/share/ca-certificates`, and whoever can place a hashed link in the
     # directory can as well place a certificate there.
     #
     # Each hashed entry is opened before it is examined, without waiting (so a
     # FIFO swapped in after the directory was listed cannot hang the reader),
-    # and the type is taken from the open file. Logged at debug level and
-    # skipped: an entry that cannot be opened (a link that dangles or loops, a
-    # file this process may not read), one that leads to something other than
-    # a regular file (a directory, a device, a FIFO), and a file whose PEM is
-    # malformed.
+    # and the type is taken from the open file. Unopenable entries and
+    # nonregular files are skipped and logged at debug level.
     #
     # Raises `Error` when a limit is below 1, when *path* contains an embedded
-    # null byte or is not a readable directory, when it holds more than
+    # null byte or is not a readable directory, when a read ends before
+    # the size reported by the open descriptor, when the directory holds more than
     # *largest_file_count* hashed entries, when one of them is larger than
     # *largest_file_bytesize* (checked before reading and bounded while
-    # reading without descriptor read buffering, allocating at most the limit
-    # and probing one separate byte for overflow), or when together they pass
+    # reading without descriptor read buffering, capping each payload buffer
+    # at the limit and probing one extra byte), or when together they pass
     # *largest_total_bytesize* (also checked before reading and bounded while
     # reading against the remaining aggregate allowance).
     def self.from_directory(path : Path | String, *,
@@ -171,13 +171,14 @@ module Beryl::Certificates
       total_bytesize = 0_i64
       list_of_names.each do |name|
         remaining_total_bytesize = largest_total_bytesize.to_i64 - total_bytesize
-        text = read_certificate_file(directory, name, largest_file_bytesize, remaining_total_bytesize, largest_total_bytesize)
+        path_of_entry = directory / name
+        text = read_certificate_file(directory, path_of_entry, largest_file_bytesize, remaining_total_bytesize, largest_total_bytesize)
         next unless text
         total_bytesize += text.bytesize
         begin
-          list_of_certificates.concat(certificates_from_pem(text, largest_file_bytesize))
+          list_of_certificates.concat(certificates_from_pem(text, largest_file_bytesize, path_of_entry))
         rescue error : MalformedCertificate
-          Log.debug { "skipped #{directory / name}: #{error.message}" }
+          log_skipped_certificate(error, path_of_entry, whole_file: true)
         end
       end
       TrustStore.new(list_of_certificates)
@@ -202,19 +203,29 @@ module Beryl::Certificates
       list_of_names.sort!
     end
 
-    private def self.certificates_from_pem(text : String, largest_text_bytesize : Int32) : Array(Certificate)
+    private def self.certificates_from_pem(text : String, largest_text_bytesize : Int32, path : Path? = nil) : Array(Certificate)
       list_of_certificates = [] of Certificate
       Encoding::PEM.decode_blocks(text, largest_text_bytesize: largest_text_bytesize).each do |block|
         next unless block.label == "CERTIFICATE"
         begin
           list_of_certificates << Certificate.new(block.bytes)
         rescue error : MalformedCertificate
-          Log.debug { "skipped a trust anchor that does not parse: #{error.message}" }
+          log_skipped_certificate(error, path, whole_file: false)
         end
       end
       list_of_certificates
     rescue error : Encoding::Error
-      raise MalformedCertificate.new("the PEM text is malformed: #{error.message}")
+      raise MalformedCertificate.new("the PEM text is malformed: #{error.message}", cause: error)
+    end
+
+    private def self.log_skipped_certificate(error : MalformedCertificate, path : Path?, *, whole_file : Bool) : Nil
+      if path
+        diagnostic = MalformedCertificate.new("#{path}: #{error.message}", cause: error)
+        action = whole_file ? "skipped" : "skipped a trust anchor in"
+        Log.debug(exception: diagnostic) { "#{action} #{diagnostic.message}" }
+      else
+        Log.debug { "skipped a trust anchor that does not parse: #{error.message}" }
+      end
     end
 
     private def self.certificate_file_name?(name : String) : Bool
@@ -241,7 +252,7 @@ module Beryl::Certificates
       true
     end
 
-    # The text of *name* in *directory*, following links, or nil (logged) when
+    # The text at *path* in *directory*, following links, or nil (logged) when
     # it cannot be opened or is not a regular file. Enforces both
     # *largest_file_bytesize* and *remaining_total_bytesize* before reading
     # (from the open descriptor's reported size) and again while reading (at
@@ -249,18 +260,17 @@ module Beryl::Certificates
     # read buffering disabled), so a large or growing file cannot allocate or
     # read ahead past either limit.
     private def self.read_certificate_file(directory : Path,
-                                           name : String,
+                                           path : Path,
                                            largest_file_bytesize : Int32,
                                            remaining_total_bytesize : Int64,
                                            largest_total_bytesize : Int32) : String?
-      path = directory / name
       file = open_without_waiting(path)
-      return nil unless file
+      return unless file
       begin
         file_status = file.info
         unless file_status.file?
           Log.debug { "skipped #{path}: it is a #{file_status.type.to_s.downcase}, not a regular file" }
-          return nil
+          return
         end
         read_bounded_file(file, directory, path, file_status.size, largest_file_bytesize, remaining_total_bytesize, largest_total_bytesize)
       rescue error : IO::Error
@@ -314,7 +324,10 @@ module Beryl::Certificates
           end
           {first_bytes_read, 0}
         end
-        return first_part if first_bytes_read < initial_size
+        # A valid prefix can omit a damaged block at the end of the file.
+        if first_bytes_read < initial_size
+          raise Error.new("#{path} shrank from #{initial_size} to #{first_bytes_read} bytes while it was read")
+        end
         return first_part if file.read(extra.to_slice) == 0
         if initial_size == read_limit
           raise_read_overflow(directory, path, largest_file_bytesize, remaining_total_bytesize, largest_total_bytesize)

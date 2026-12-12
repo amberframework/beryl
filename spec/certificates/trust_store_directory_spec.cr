@@ -1,5 +1,6 @@
 require "../spec_helper"
 require "file_utils"
+require "log/spec"
 
 private alias TrustStore = Beryl::Certificates::TrustStore
 
@@ -52,7 +53,7 @@ describe Beryl::Certificates::TrustStore do
         File.write(directory / "README", "This directory holds roots.\n" + ROOT_PEMS[0])
 
         store = TrustStore.from_directory(directory)
-        joined = %w(5ad8a5d6.0 5ad8a5d6.1).join("\n") { |name| File.read(directory / name) }
+        joined = %w[5ad8a5d6.0 5ad8a5d6.1].join("\n") { |name| File.read(directory / name) }
         anchors_of(store).should eq(anchors_of(TrustStore.from_pem(joined)))
         anchors_of(store).should eq(ROOT_PEMS.map { |pem| TrustStore.from_pem(pem).list_of_certificates.first.encoded })
         TrustStore.from_directory(directory.to_s).size.should eq(3)
@@ -135,6 +136,58 @@ describe Beryl::Certificates::TrustStore do
     end
 
     context "files that hold no certificate" do
+      {
+        "interior padding"       => "AA=A",
+        "split interior padding" => "AA=\r\n\tA",
+        "leading padding"        => "=AAA",
+        "excess padding"         => "A===",
+        "missing padding"        => "AA",
+        "a short final group"    => "AAAAA",
+        "nonzero padding bits"   => "AB==",
+        "an invalid character"   => "AA!A",
+        "an embedded null byte"  => "AA\0A",
+        "an invalid UTF-8 byte"  => "AA\xffA",
+        "a URL-safe character"   => "AA_A",
+        "a missing body"         => "",
+        "a blank body"           => " \t\r\n\t",
+      }.each do |description, body|
+        it "records the file with #{description} as malformed and keeps only the two neighboring anchors" do
+          with_directory do |directory|
+            path = directory / "00000002.0"
+            malformed = ROOT_PEMS[1] + "-----BEGIN CERTIFICATE-----\n#{body}\n-----END CERTIFICATE-----\n"
+            File.write(directory / "00000001.0", ROOT_PEMS[0])
+            File.write(path, malformed)
+            File.write(directory / "00000003.0", ROOT_PEMS[2])
+
+            expected = anchors_of(TrustStore.from_pem(ROOT_PEMS[0] + ROOT_PEMS[2]))
+            Log.capture("beryl.certificates", :debug) do |logs|
+              anchors_of(TrustStore.from_directory(directory)).should eq(expected)
+              error = expect_raises(Beryl::Certificates::MalformedCertificate, "the PEM text is malformed") do
+                TrustStore.from_pem(malformed)
+              end
+              logs.next(:debug, "skipped #{path}: #{error.message}")
+              recorded = logs.entry.exception.should be_a(Beryl::Certificates::MalformedCertificate)
+              recorded.message.should eq("#{path}: #{error.message}")
+              logs.empty
+            end
+          end
+        end
+      end
+
+      it "names the file for malformed DER but keeps its independently decoded anchors" do
+        with_directory do |directory|
+          path = directory / "00000001.0"
+          File.write(path, ROOT_PEMS[0] + "-----BEGIN CERTIFICATE-----\nAA==\n-----END CERTIFICATE-----\n")
+          Log.capture("beryl.certificates", :debug) do |logs|
+            anchors_of(TrustStore.from_directory(directory)).should eq(anchors_of(TrustStore.from_pem(ROOT_PEMS[0])))
+            logs.next(:debug, /skipped a trust anchor in .*00000001\.0: the certificate is malformed/)
+            recorded = logs.entry.exception.should be_a(Beryl::Certificates::MalformedCertificate)
+            logs.entry.message.should eq("skipped a trust anchor in #{recorded.message}")
+            logs.empty
+          end
+        end
+      end
+
       it "takes nothing from a PEM of another label, a binary file, or an empty file, and keeps the rest" do
         with_directory do |directory|
           File.write(directory / "00000001.0", ROOT_PEMS[0])
@@ -360,6 +413,19 @@ describe Beryl::Certificates::TrustStore do
     end
 
     context "just past the boundary: limits below 1, one past each cap, and growing files" do
+      it "refuses a file truncated after the size check even if the remaining prefix is a valid anchor" do
+        with_directory do |directory|
+          path = directory / "00000001.0"
+          File.write(path, ROOT_PEMS[0])
+          reported = ROOT_PEMS[0].bytesize + 1
+          File.open(path, "r") do |file|
+            expect_raises(Beryl::Certificates::Error, "#{path} shrank") do
+              TrustStore.read_bounded_file(file, directory, path, reported.to_i64, reported, reported.to_i64, reported)
+            end
+          end
+        end
+      end
+
       it "refuses 0 and -1 for each limit, naming the limit" do
         with_directory do |directory|
           File.write(directory / "00000001.0", "#")

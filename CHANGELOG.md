@@ -2,23 +2,18 @@
 
 ## Unreleased
 
-- Certificates: `TrustStore.from_directory(path)` reads an OpenSSL-style
-  hashed certificate directory as `SSL_CERT_DIR` / `CApath` does: only the
-  hashed entries `c_rehash` writes (`5ad8a5d6.0`), in order of file name
-  (stray unhashed `*.pem` / `*.crt` files, `README`, and `*.r0` CRLs are
-  not opened). `TrustStore.from_pem` now also takes an optional
-  `largest_text_bytesize:` limit (default 4 MiB, matching
-  `Encoding::PEM::LARGEST_TEXT_BYTESIZE`) so joined-PEM decoding matches
-  `from_directory` across any size; when every entry is well-formed PEM
-  the store equals `from_pem(joined, largest_text_bytesize: Math.max(1, joined.bytesize))`
-  of those entries joined with `"\n"` (including an empty directory), and
-  a file with a malformed block is skipped whole. Hashed symlinks are
-  followed; entries that cannot be opened or are not regular files (a FIFO
-  is never waited on) are skipped. At most 1,024 hashed entries, 1 MiB per
-  file and 16 MiB in all (both file and aggregate limits checked before
-  reading and bounded while reading without descriptor read buffering);
-  past a limit, for a limit below 1, or for a path containing a null byte,
-  it raises `Certificates::Error`.
+- `TrustStore.from_directory(path)` loads OpenSSL-style hashed certificate
+  entries such as `5ad8a5d6.0` in filename order. It follows hashed symlinks
+  and ignores unhashed files and CRLs. It skips unreadable or nonregular
+  entries. Malformed PEM discards the entire file and logs a
+  `Certificates::MalformedCertificate` naming its path. An unreadable DER
+  certificate in valid PEM is skipped individually.
+- The directory defaults are 1,024 hashed entries, 1 MiB per file and
+  16 MiB total. Exceeding a limit, supplying an invalid directory or
+  reading fewer bytes than the open file reported raises `Certificates::Error`.
+  `TrustStore.from_pem` accepts `largest_text_bytesize:` (default 4 MiB).
+  PEM bodies must be nonempty and have canonical padding. Each body is
+  capped at 715,827,880 bytes even when the text limit is raised.
 - TLS: `secp384r1` key exchange (`NamedGroup::Secp384r1`,
   `Secp384r1Exchange`). `list_of_groups` previously defaulted to
   `[X25519MLKEM768, X25519, Secp256r1]` and now appends `Secp384r1` last
