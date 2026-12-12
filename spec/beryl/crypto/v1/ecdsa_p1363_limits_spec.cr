@@ -26,70 +26,113 @@ private def make_valid_p384_fixed_width_signature(message : String) : {Beryl::Cr
   {public_key, signature}
 end
 
-describe "IEEE 1363 / RFC 7518 3.4 fixed-width ECDSA signature limits" do
-  it "accepts 64-byte fixed-width P-256 signatures and refuses 63, 65 and 0 bytes" do
-    private_key = Beryl::Crypto::V1::P256::PrivateKey.generate
-    public_key = private_key.public_key
-    signature = private_key.sign("p256 fixed width", format: Beryl::Crypto::V1::SignatureFormat::FixedWidth)
-    signature.size.should eq(64)
+describe Beryl::Crypto::V1::EllipticCurveSignatureEncoding do
+  describe ".decode" do
+    it "accepts exact 64-byte P-256 signatures in verify and decode" do
+      private_key = Beryl::Crypto::V1::P256::PrivateKey.generate
+      public_key = private_key.public_key
+      signature = private_key.sign("p256 fixed width", format: Beryl::Crypto::V1::SignatureFormat::FixedWidth)
+      signature.size.should eq(64)
 
-    public_key.verify("p256 fixed width", signature, format: Beryl::Crypto::V1::SignatureFormat::FixedWidth).should be_true
-    Beryl::Crypto::V1::EllipticCurveSignatureEncoding.decode(
-      signature, Beryl::Crypto::V1::SignatureFormat::FixedWidth, 32
-    ).should_not be_nil
+      public_key.verify("p256 fixed width", signature, format: Beryl::Crypto::V1::SignatureFormat::FixedWidth).should be_true
+      Beryl::Crypto::V1::EllipticCurveSignatureEncoding.decode(
+        signature, Beryl::Crypto::V1::SignatureFormat::FixedWidth, 32
+      ).should_not be_nil
+    end
 
-    short_signature = signature[0, 63]
-    public_key.verify("p256 fixed width", short_signature, format: Beryl::Crypto::V1::SignatureFormat::FixedWidth).should be_false
-    Beryl::Crypto::V1::EllipticCurveSignatureEncoding.decode(
-      short_signature, Beryl::Crypto::V1::SignatureFormat::FixedWidth, 32
-    ).should be_nil
+    it "accepts exact 96-byte P-384 signatures in verify and decode" do
+      public_key, signature = make_valid_p384_fixed_width_signature("p384 fixed width")
+      signature.size.should eq(96)
 
-    trailing_signature = Bytes.new(65)
-    signature.copy_to(trailing_signature)
-    public_key.verify("p256 fixed width", trailing_signature, format: Beryl::Crypto::V1::SignatureFormat::FixedWidth).should be_false
-    Beryl::Crypto::V1::EllipticCurveSignatureEncoding.decode(
-      trailing_signature, Beryl::Crypto::V1::SignatureFormat::FixedWidth, 32
-    ).should be_nil
+      public_key.verify("p384 fixed width", signature, format: Beryl::Crypto::V1::SignatureFormat::FixedWidth).should be_true
+      Beryl::Crypto::V1::EllipticCurveSignatureEncoding.decode(
+        signature, Beryl::Crypto::V1::SignatureFormat::FixedWidth, 48
+      ).should_not be_nil
+    end
 
-    leading_signature = Bytes.new(65)
-    signature.copy_to(leading_signature[1, 64])
-    public_key.verify("p256 fixed width", leading_signature, format: Beryl::Crypto::V1::SignatureFormat::FixedWidth).should be_false
+    context "at the boundary: exact 64-byte P-256 and 96-byte P-384 fixed-width signatures" do
+      it "decodes r and s slices of 32 bytes for P-256 and 48 bytes for P-384" do
+        private_key = Beryl::Crypto::V1::P256::PrivateKey.generate
+        p256_sig = private_key.sign("p256 boundary", format: Beryl::Crypto::V1::SignatureFormat::FixedWidth)
+        decoded_p256 = Beryl::Crypto::V1::EllipticCurveSignatureEncoding.decode(
+          p256_sig, Beryl::Crypto::V1::SignatureFormat::FixedWidth, 32
+        )
+        decoded_p256.should_not be_nil
+        if pair = decoded_p256
+          pair[0].size.should eq(32)
+          pair[1].size.should eq(32)
+        end
 
-    public_key.verify("p256 fixed width", Bytes.empty, format: Beryl::Crypto::V1::SignatureFormat::FixedWidth).should be_false
-    Beryl::Crypto::V1::EllipticCurveSignatureEncoding.decode(
-      Bytes.empty, Beryl::Crypto::V1::SignatureFormat::FixedWidth, 32
-    ).should be_nil
-  end
+        _, p384_sig = make_valid_p384_fixed_width_signature("p384 boundary")
+        decoded_p384 = Beryl::Crypto::V1::EllipticCurveSignatureEncoding.decode(
+          p384_sig, Beryl::Crypto::V1::SignatureFormat::FixedWidth, 48
+        )
+        decoded_p384.should_not be_nil
+        if pair = decoded_p384
+          pair[0].size.should eq(48)
+          pair[1].size.should eq(48)
+        end
+      end
+    end
 
-  it "accepts 96-byte fixed-width P-384 signatures and refuses 95, 97 and 0 bytes" do
-    public_key, signature = make_valid_p384_fixed_width_signature("p384 fixed width")
-    signature.size.should eq(96)
+    context "just past the boundary: P-256 (0, 63, 65 bytes) and P-384 (0, 95, 97 bytes)" do
+      it "refuses 0-byte and 63-byte signatures in both verify and decode" do
+        private_key = Beryl::Crypto::V1::P256::PrivateKey.generate
+        public_key = private_key.public_key
+        signature = private_key.sign("p256 fixed width", format: Beryl::Crypto::V1::SignatureFormat::FixedWidth)
 
-    public_key.verify("p384 fixed width", signature, format: Beryl::Crypto::V1::SignatureFormat::FixedWidth).should be_true
-    Beryl::Crypto::V1::EllipticCurveSignatureEncoding.decode(
-      signature, Beryl::Crypto::V1::SignatureFormat::FixedWidth, 48
-    ).should_not be_nil
+        {Bytes.empty, signature[0, 63]}.each do |short_signature|
+          public_key.verify("p256 fixed width", short_signature, format: Beryl::Crypto::V1::SignatureFormat::FixedWidth).should be_false
+          Beryl::Crypto::V1::EllipticCurveSignatureEncoding.decode(
+            short_signature, Beryl::Crypto::V1::SignatureFormat::FixedWidth, 32
+          ).should be_nil
+        end
+      end
 
-    short_signature = signature[0, 95]
-    public_key.verify("p384 fixed width", short_signature, format: Beryl::Crypto::V1::SignatureFormat::FixedWidth).should be_false
-    Beryl::Crypto::V1::EllipticCurveSignatureEncoding.decode(
-      short_signature, Beryl::Crypto::V1::SignatureFormat::FixedWidth, 48
-    ).should be_nil
+      it "refuses 65-byte signatures with a trailing or leading extra byte in both verify and decode" do
+        private_key = Beryl::Crypto::V1::P256::PrivateKey.generate
+        public_key = private_key.public_key
+        signature = private_key.sign("p256 fixed width", format: Beryl::Crypto::V1::SignatureFormat::FixedWidth)
 
-    trailing_signature = Bytes.new(97)
-    signature.copy_to(trailing_signature)
-    public_key.verify("p384 fixed width", trailing_signature, format: Beryl::Crypto::V1::SignatureFormat::FixedWidth).should be_false
-    Beryl::Crypto::V1::EllipticCurveSignatureEncoding.decode(
-      trailing_signature, Beryl::Crypto::V1::SignatureFormat::FixedWidth, 48
-    ).should be_nil
+        trailing_signature = Bytes.new(65)
+        signature.copy_to(trailing_signature)
+        leading_signature = Bytes.new(65)
+        signature.copy_to(leading_signature[1, 64])
 
-    leading_signature = Bytes.new(97)
-    signature.copy_to(leading_signature[1, 96])
-    public_key.verify("p384 fixed width", leading_signature, format: Beryl::Crypto::V1::SignatureFormat::FixedWidth).should be_false
+        {trailing_signature, leading_signature}.each do |oversized_signature|
+          public_key.verify("p256 fixed width", oversized_signature, format: Beryl::Crypto::V1::SignatureFormat::FixedWidth).should be_false
+          Beryl::Crypto::V1::EllipticCurveSignatureEncoding.decode(
+            oversized_signature, Beryl::Crypto::V1::SignatureFormat::FixedWidth, 32
+          ).should be_nil
+        end
+      end
 
-    public_key.verify("p384 fixed width", Bytes.empty, format: Beryl::Crypto::V1::SignatureFormat::FixedWidth).should be_false
-    Beryl::Crypto::V1::EllipticCurveSignatureEncoding.decode(
-      Bytes.empty, Beryl::Crypto::V1::SignatureFormat::FixedWidth, 48
-    ).should be_nil
+      it "refuses 0-byte and 95-byte signatures in both verify and decode" do
+        public_key, signature = make_valid_p384_fixed_width_signature("p384 fixed width")
+
+        {Bytes.empty, signature[0, 95]}.each do |short_signature|
+          public_key.verify("p384 fixed width", short_signature, format: Beryl::Crypto::V1::SignatureFormat::FixedWidth).should be_false
+          Beryl::Crypto::V1::EllipticCurveSignatureEncoding.decode(
+            short_signature, Beryl::Crypto::V1::SignatureFormat::FixedWidth, 48
+          ).should be_nil
+        end
+      end
+
+      it "refuses 97-byte signatures with a trailing or leading extra byte in both verify and decode" do
+        public_key, signature = make_valid_p384_fixed_width_signature("p384 fixed width")
+
+        trailing_signature = Bytes.new(97)
+        signature.copy_to(trailing_signature)
+        leading_signature = Bytes.new(97)
+        signature.copy_to(leading_signature[1, 96])
+
+        {trailing_signature, leading_signature}.each do |oversized_signature|
+          public_key.verify("p384 fixed width", oversized_signature, format: Beryl::Crypto::V1::SignatureFormat::FixedWidth).should be_false
+          Beryl::Crypto::V1::EllipticCurveSignatureEncoding.decode(
+            oversized_signature, Beryl::Crypto::V1::SignatureFormat::FixedWidth, 48
+          ).should be_nil
+        end
+      end
+    end
   end
 end
