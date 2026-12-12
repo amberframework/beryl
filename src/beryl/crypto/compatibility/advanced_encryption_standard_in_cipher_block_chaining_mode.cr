@@ -294,8 +294,10 @@ module Beryl::Crypto::Compatibility
       # Returns how many complete ciphertext bytes `update` emits for
       # *input_bytesize* new bytes following *pending_bytesize* held bytes
       # (`0..15`). Widens before adding so intermediate sums past `Int32::MAX`
-      # do not raise `OverflowError`, and raises `Beryl::Crypto::MessageTooLong`
-      # when the emitted slice would exceed `Int32::MAX`.
+      # do not raise `OverflowError`. Raises `ArgumentError` when
+      # *pending_bytesize* is outside `0..15` or *input_bytesize* is negative,
+      # and `Beryl::Crypto::MessageTooLong` when the emitted slice would exceed
+      # `Int32::MAX`.
       #
       # ```
       # Beryl::Crypto::Compatibility::AESCBC::Encryption.output_bytesize_for(15, 17) # => 32
@@ -412,8 +414,11 @@ module Beryl::Crypto::Compatibility
       # *input_bytesize* new bytes following *pending_bytesize* held bytes
       # (`0..16` with PKCS#7 padding, `0..15` with `padding: :none`). Widens
       # before adding so a retained block does not overflow `Int32` when the
-      # emitted output still fits, and raises `Beryl::Crypto::MessageTooLong`
-      # when the emitted slice would exceed `Int32::MAX`.
+      # emitted output still fits. Raises `ArgumentError` when
+      # *pending_bytesize* is outside the permitted range (`0..16` for PKCS#7,
+      # `0..15` for `padding: :none`) or *input_bytesize* is negative, and
+      # `Beryl::Crypto::MessageTooLong` when the emitted slice would exceed
+      # `Int32::MAX`.
       #
       # ```
       # Beryl::Crypto::Compatibility::AESCBC::Decryption.output_bytesize_for(16, 16) # => 16
