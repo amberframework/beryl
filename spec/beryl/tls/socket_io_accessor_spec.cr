@@ -189,13 +189,13 @@ describe Beryl::TLS::Socket do
           when timeout(2.seconds)
             fail "closing Socket#io did not unblock the peer read"
           end
-          expect_raises(Beryl::TLS::Error) do
-            if outcome.is_a?(Beryl::TLS::Error)
+          error = expect_raises(IO::EOFError) do
+            if outcome.is_a?(Exception)
               raise outcome
-            elsif outcome.is_a?(IO::Error)
-              raise Beryl::TLS::Error.new(outcome.message || "closed", Beryl::TLS::AlertDescription::CloseNotify)
             end
+            fail "expected IO::EOFError, got #{outcome.inspect} bytes"
           end
+          error.message.should eq("End of file reached")
         ensure
           tls_client.try(&.close)
           tls_server.try(&.close)
