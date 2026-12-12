@@ -49,12 +49,21 @@ module Beryl::Crypto::V1
     SHORT_TAG_64_BIT_LARGEST_PACKET_BYTESIZE = 32_768
     SHORT_TAG_64_BIT_MOST_DECRYPTIONS        = 1_u64 << 32
 
-    # SP 800-38D §8.3: at most 2^32 authenticated encryptions under one key
-    # when using nonces whose length is not 96 bits (12 bytes).
+    # SP 800-38D §8.3: at most 2^32 authenticated encryptions across all IV
+    # lengths under one key whenever the key is not restricted to
+    # deterministically constructed 96-bit (12-byte) nonces. Accounting is
+    # per cipher instance; callers sharing one key across instances remain
+    # responsible for enforcing the aggregate limit across them.
     LARGEST_NON_STANDARD_NONCE_ENCRYPTION_COUNT = 1_u64 << 32
 
+    # High bit of `@encryption_accounting` marks whether a non-12-byte nonce
+    # has been encrypted under this instance; the low 63 bits count every
+    # encryption under this instance across all nonce lengths.
+    private NON_STANDARD_NONCE_SEEN_BIT = 1_u64 << 63
+    private ENCRYPTION_COUNT_MASK       = NON_STANDARD_NONCE_SEEN_BIT - 1_u64
+
     @round_count : Int32
-    @non_standard_nonce_encryption_count = Atomic(UInt64).new(0_u64)
+    @encryption_accounting = Atomic(UInt64).new(0_u64)
     @short_tag_decryption_count = Atomic(UInt64).new(0_u64)
 
     # The portable code's round keys and hash key; empty when the processor's
@@ -104,22 +113,6 @@ module Beryl::Crypto::V1
       NONCE_BYTESIZE
     end
 
-    # :nodoc:
-    #
-    # Sets the non-12-byte-nonce encryption count so boundary specs can
-    # exercise the SP 800-38D §8.3 limit without running 2^32 encryptions.
-    def set_non_standard_nonce_encryption_count_for_testing(count : UInt64) : Nil
-      @non_standard_nonce_encryption_count.set(count)
-    end
-
-    # :nodoc:
-    #
-    # Sets the short-tag decryption count so boundary specs can exercise the
-    # SP 800-38D Appendix C decryption limits without running 2^32 decryptions.
-    def set_short_tag_decryption_count_for_testing(count : UInt64) : Nil
-      @short_tag_decryption_count.set(count)
-    end
-
     # Zeroes the expanded round keys and the GHASH key state (the portable
     # code's words, or the processor code's round key bytes and hash key powers).
     protected def wipe_key_material : Nil
@@ -133,24 +126,33 @@ module Beryl::Crypto::V1
       raise NonceSizeMismatch.new("a GCM nonce holds at least one byte") if nonce.empty?
     end
 
-    protected def ensure_encryption_is_within_limits(nonce : Bytes, plaintext_bytesize : Int32, associated_data_bytesize : Int32) : Nil
+    protected def ensure_encryption_packet_size_is_within_limits(plaintext_bytesize : Int32, associated_data_bytesize : Int32) : Nil
       ensure_short_tag_packet_size(plaintext_bytesize, associated_data_bytesize)
-      return if nonce.size == NONCE_BYTESIZE
+    end
 
+    protected def ensure_decryption_packet_size_is_within_limits(ciphertext_bytesize : Int32, associated_data_bytesize : Int32) : Nil
+      ensure_short_tag_packet_size(ciphertext_bytesize, associated_data_bytesize)
+    end
+
+    protected def ensure_encryption_is_within_limits(nonce : Bytes, plaintext_bytesize : Int32, associated_data_bytesize : Int32) : Nil
+      is_non_standard_nonce = nonce.size != NONCE_BYTESIZE
       loop do
-        current = @non_standard_nonce_encryption_count.get
-        if current >= LARGEST_NON_STANDARD_NONCE_ENCRYPTION_COUNT
+        current = @encryption_accounting.get
+        count = current & ENCRYPTION_COUNT_MASK
+        non_standard_applies = (current & NON_STANDARD_NONCE_SEEN_BIT) != 0_u64 || is_non_standard_nonce
+        if non_standard_applies && count >= LARGEST_NON_STANDARD_NONCE_ENCRYPTION_COUNT
           raise InvocationLimitReached.new(
-            "AES-GCM allows at most #{LARGEST_NON_STANDARD_NONCE_ENCRYPTION_COUNT} encryptions with non-12-byte nonces under one key (SP 800-38D §8.3)"
+            "AES-GCM allows at most #{LARGEST_NON_STANDARD_NONCE_ENCRYPTION_COUNT} encryptions under one key once a non-12-byte nonce is used (SP 800-38D §8.3)"
           )
         end
-        _, swapped = @non_standard_nonce_encryption_count.compare_and_set(current, current + 1_u64)
+        next_count = count < ENCRYPTION_COUNT_MASK ? count + 1_u64 : count
+        next_state = (non_standard_applies ? NON_STANDARD_NONCE_SEEN_BIT : 0_u64) | next_count
+        _, swapped = @encryption_accounting.compare_and_set(current, next_state)
         return if swapped
       end
     end
 
     protected def ensure_decryption_is_within_limits(nonce : Bytes, ciphertext_bytesize : Int32, associated_data_bytesize : Int32) : Nil
-      ensure_short_tag_packet_size(ciphertext_bytesize, associated_data_bytesize)
       limit = short_tag_decryption_limit
       return unless limit
 

@@ -57,6 +57,16 @@ module Beryl::Crypto::V1
     # Raises `NonceSizeMismatch` unless this cipher accepts *nonce*.
     protected abstract def ensure_nonce_is_accepted(nonce : Bytes) : Nil
 
+    # Checks cipher-specific packet-size limits without mutating state, before
+    # output-size arithmetic or buffer allocation on encryption.
+    protected def ensure_encryption_packet_size_is_within_limits(plaintext_bytesize : Int32, associated_data_bytesize : Int32) : Nil
+    end
+
+    # Checks cipher-specific packet-size limits without mutating state, before
+    # buffer allocation or invocation accounting on decryption and tag checks.
+    protected def ensure_decryption_packet_size_is_within_limits(ciphertext_bytesize : Int32, associated_data_bytesize : Int32) : Nil
+    end
+
     # Checks cipher-specific limits before sealing *plaintext_bytesize* bytes
     # with *associated_data_bytesize* bytes of associated data under *nonce*.
     protected def ensure_encryption_is_within_limits(nonce : Bytes, plaintext_bytesize : Int32, associated_data_bytesize : Int32) : Nil
@@ -104,8 +114,17 @@ module Beryl::Crypto::V1
     # Returns *plaintext* encrypted under *nonce*: the ciphertext, then the
     # tag.
     def encrypt(plaintext : Bytes | String, *, nonce : Bytes, associated_data : Bytes | String = Bytes.empty) : Bytes
-      ciphertext_and_tag = Bytes.new(plaintext.to_slice.size + @tag_bytesize)
-      encrypt(plaintext, into: ciphertext_and_tag, nonce: nonce, associated_data: associated_data)
+      ensure_key_is_not_wiped
+      plaintext_bytes = plaintext.to_slice
+      ensure_nonce_is_accepted(nonce)
+      associated_data_bytes = associated_data.to_slice
+      ensure_encryption_packet_size_is_within_limits(plaintext_bytes.size, associated_data_bytes.size)
+      expected_size = plaintext_bytes.size.to_i64 + @tag_bytesize
+      if expected_size > Int32::MAX
+        raise MessageTooLong.new("the encrypted message is #{expected_size} bytes, which exceeds the largest slice size")
+      end
+      ciphertext_and_tag = Bytes.new(expected_size.to_i32)
+      encrypt(plaintext_bytes, into: ciphertext_and_tag, nonce: nonce, associated_data: associated_data_bytes)
       ciphertext_and_tag
     end
 
@@ -116,12 +135,14 @@ module Beryl::Crypto::V1
       ensure_key_is_not_wiped
       plaintext_bytes = plaintext.to_slice
       ensure_nonce_is_accepted(nonce)
-      unless ciphertext_and_tag.size == plaintext_bytes.size + @tag_bytesize
+      associated_data_bytes = associated_data.to_slice
+      ensure_encryption_packet_size_is_within_limits(plaintext_bytes.size, associated_data_bytes.size)
+      expected_size = plaintext_bytes.size.to_i64 + @tag_bytesize
+      unless ciphertext_and_tag.size.to_i64 == expected_size
         raise OutputSizeMismatch.new(
-          "the encrypted message is #{plaintext_bytes.size + @tag_bytesize} bytes, the buffer holds #{ciphertext_and_tag.size}"
+          "the encrypted message is #{expected_size} bytes, the buffer holds #{ciphertext_and_tag.size}"
         )
       end
-      associated_data_bytes = associated_data.to_slice
       ensure_encryption_is_within_limits(nonce, plaintext_bytes.size, associated_data_bytes.size)
 
       ciphertext = ciphertext_and_tag[0, plaintext_bytes.size]
@@ -140,8 +161,12 @@ module Beryl::Crypto::V1
       ensure_nonce_is_accepted(nonce)
       return nil if ciphertext_and_tag.size < @tag_bytesize
 
-      plaintext = Bytes.new(ciphertext_and_tag.size - @tag_bytesize)
-      return nil unless decrypt(ciphertext_and_tag, into: plaintext, nonce: nonce, associated_data: associated_data)
+      ciphertext_bytesize = ciphertext_and_tag.size - @tag_bytesize
+      associated_data_bytes = associated_data.to_slice
+      ensure_decryption_packet_size_is_within_limits(ciphertext_bytesize, associated_data_bytes.size)
+
+      plaintext = Bytes.new(ciphertext_bytesize)
+      return nil unless decrypt(ciphertext_and_tag, into: plaintext, nonce: nonce, associated_data: associated_data_bytes)
 
       plaintext
     end
@@ -164,7 +189,13 @@ module Beryl::Crypto::V1
         )
       end
       associated_data_bytes = associated_data.to_slice
-      ensure_decryption_is_within_limits(nonce, plaintext.size, associated_data_bytes.size)
+      begin
+        ensure_decryption_packet_size_is_within_limits(plaintext.size, associated_data_bytes.size)
+        ensure_decryption_is_within_limits(nonce, plaintext.size, associated_data_bytes.size)
+      rescue error : MessageTooLong | InvocationLimitReached
+        SecretWiping.wipe(plaintext)
+        raise error
+      end
 
       # `open` reveals its verdict where it computes it; revealing it again
       # here tells the secret-flow check that the caller sees a public value.
@@ -187,6 +218,7 @@ module Beryl::Crypto::V1
 
       ciphertext_bytesize = ciphertext_and_tag.size - @tag_bytesize
       associated_data_bytes = associated_data.to_slice
+      ensure_decryption_packet_size_is_within_limits(ciphertext_bytesize, associated_data_bytes.size)
       ensure_decryption_is_within_limits(nonce, ciphertext_bytesize, associated_data_bytes.size)
       full_tag_storage = uninitialized UInt8[FULL_TAG_BYTESIZE]
       tags_match = DataIndependentTiming.run do

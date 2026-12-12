@@ -59,7 +59,7 @@ describe Beryl::Crypto::V1::AuthenticatedEncryption do
       end
     end
 
-    context "at the boundary: Appendix C packet caps (1,024 / 32,768 bytes) and §8.3 2^32 non-12-byte nonces" do
+    context "at the boundary: Appendix C packet caps (1,024 / 32,768 bytes) and §8.3 2^32 mixed/non-12-byte nonces" do
       it "accepts 0 and exact 1,024 combined bytes for 4-byte tags and 32,768 combined bytes for 8-byte tags" do
         key4 = Bytes.new(16) { |index| (index + 0x20).to_u8 }
         nonce4 = Bytes.new(12) { |index| (index + 0x30).to_u8 }
@@ -86,28 +86,36 @@ describe Beryl::Crypto::V1::AuthenticatedEncryption do
         end
       end
 
-      it "accepts up to 2^32 encryptions with non-12-byte nonces under one key (§8.3)" do
+      it "accepts up to 2^32 aggregate encryptions across mixed nonce lengths and preserves the pure 12-byte exception (§8.3)" do
         key = Bytes.new(16) { |index| (index + 0x70).to_u8 }
-        cipher = Beryl::Crypto::V1::AESGCM.new(key)
         nonce_11 = Bytes.new(11, 0x71_u8)
         nonce_13 = Bytes.new(13, 0x72_u8)
         nonce_12 = Bytes.new(12, 0x74_u8)
 
-        # Start two below 2^32 to prove allocating encrypt counts once per call
-        # (not twice through encrypt(into:)).
-        cipher.set_non_standard_nonce_encryption_count_for_testing((1_u64 << 32) - 2_u64)
-        sealed_first = cipher.encrypt("first", nonce: nonce_11)   # 2^32 - 1
-        sealed_second = cipher.encrypt("second", nonce: nonce_13) # 2^32
+        # Non-12-byte nonces followed by a final 12-byte nonce up to exact 2^32.
+        mixed_after = Beryl::Crypto::V1::AESGCM.new(key)
+        mixed_after.non_standard_nonce_encryption_count_for_spec = (1_u64 << 32) - 2_u64
+        sealed_first = mixed_after.encrypt("first", nonce: nonce_11) # 2^32 - 1 (counts once)
+        sealed_last = mixed_after.encrypt("last12", nonce: nonce_12) # 2^32
+        mixed_after.decrypt(sealed_first, nonce: nonce_11).should eq("first".to_slice)
+        mixed_after.decrypt(sealed_last, nonce: nonce_12).should eq("last12".to_slice)
 
-        cipher.decrypt(sealed_first, nonce: nonce_11).should eq("first".to_slice)
-        cipher.decrypt(sealed_second, nonce: nonce_13).should eq("second".to_slice)
-        sealed_12 = cipher.encrypt("standard", nonce: nonce_12)
-        cipher.decrypt(sealed_12, nonce: nonce_12).should eq("standard".to_slice)
+        # 2^32 - 1 pure 12-byte encryptions followed by a final non-12-byte encryption up to exact 2^32.
+        mixed_before = Beryl::Crypto::V1::AESGCM.new(key)
+        mixed_before.encryption_count_for_spec = (1_u64 << 32) - 1_u64
+        sealed_13 = mixed_before.encrypt("final13", nonce: nonce_13) # 2^32
+        mixed_before.decrypt(sealed_13, nonce: nonce_13).should eq("final13".to_slice)
+
+        # Pure 12-byte-only instance remains exempt past 2^32.
+        pure_12 = Beryl::Crypto::V1::AESGCM.new(key)
+        pure_12.encryption_count_for_spec = 1_u64 << 32
+        sealed_pure = pure_12.encrypt("pure12", nonce: nonce_12)
+        pure_12.decrypt(sealed_pure, nonce: nonce_12).should eq("pure12".to_slice)
       end
     end
 
-    context "just past the boundary: 1 byte over Appendix C caps and 2^32 + 1 non-12-byte nonces" do
-      it "refuses 1,025 bytes (4-byte tag) and 32,769 bytes (8-byte tag) with MessageTooLong and exact message" do
+    context "just past the boundary: 1 byte over Appendix C caps, Int32::MAX overflow, and 2^32 + 1 aggregate encryptions" do
+      it "refuses 1,025 bytes (4-byte tag), 32,769 bytes (8-byte tag), and Int32::MAX slices before allocation with MessageTooLong" do
         key4 = Bytes.new(16) { |index| (index + 0x20).to_u8 }
         nonce4 = Bytes.new(12) { |index| (index + 0x30).to_u8 }
         cipher4 = Beryl::Crypto::V1::AESGCM.new(key4, tag_bytesize: 4)
@@ -142,38 +150,77 @@ describe Beryl::Crypto::V1::AuthenticatedEncryption do
           end
           error.message.should eq(expected_8)
         end
+
+        # Overflow-safe pre-allocation rejection: a synthetic Int32::MAX slice is
+        # never dereferenced or allocated and never raises OverflowError.
+        huge_slice = Slice.new(Pointer(UInt8).null, Int32::MAX)
+        error = expect_raises(Beryl::Crypto::MessageTooLong) do
+          cipher4.encrypt(huge_slice, nonce: nonce4)
+        end
+        error.message.should eq("AES-GCM with a 4-byte tag takes at most 1024 bytes of message and associated data, not #{Int32::MAX}")
+
+        error = expect_raises(Beryl::Crypto::MessageTooLong) do
+          cipher4.encrypt(huge_slice, into: Bytes.empty, nonce: nonce4)
+        end
+        error.message.should eq("AES-GCM with a 4-byte tag takes at most 1024 bytes of message and associated data, not #{Int32::MAX}")
+
+        cipher16 = Beryl::Crypto::V1::AESGCM.new(key8)
+        error = expect_raises(Beryl::Crypto::MessageTooLong) do
+          cipher16.encrypt(huge_slice, nonce: nonce8)
+        end
+        error.message.should eq("the encrypted message is #{Int32::MAX.to_i64 + 16} bytes, which exceeds the largest slice size")
       end
 
-      it "refuses the (2^32 + 1)th non-12-byte nonce encryption with InvocationLimitReached and exact message (§8.3)" do
+      it "refuses the (2^32 + 1)th encryption for every nonce length in both mixed orders with InvocationLimitReached (§8.3)" do
         key = Bytes.new(16) { |index| (index + 0x70).to_u8 }
-        cipher = Beryl::Crypto::V1::AESGCM.new(key)
         nonce_1 = Bytes[0x73_u8]
         nonce_11 = Bytes.new(11, 0x71_u8)
         nonce_13 = Bytes.new(13, 0x72_u8)
         nonce_12 = Bytes.new(12, 0x74_u8)
+        expected_limit_error = "AES-GCM allows at most 4294967296 encryptions under one key once a non-12-byte nonce is used (SP 800-38D §8.3)"
 
-        cipher.set_non_standard_nonce_encryption_count_for_testing((1_u64 << 32) - 2_u64)
-        sealed_first = cipher.encrypt("first", nonce: nonce_11)
-        sealed_second = cipher.encrypt("second", nonce: nonce_13)
+        # Order A: non-12-byte nonce already seen, reaching 2^32 via a 12-byte nonce;
+        # next encryption fails for BOTH 12-byte and non-12-byte nonces.
+        cipher_a = Beryl::Crypto::V1::AESGCM.new(key)
+        cipher_a.non_standard_nonce_encryption_count_for_spec = (1_u64 << 32) - 2_u64
+        sealed_first = cipher_a.encrypt("first", nonce: nonce_11)
+        sealed_second = cipher_a.encrypt("second", nonce: nonce_12)
 
-        expected_limit_error = "AES-GCM allows at most 4294967296 encryptions with non-12-byte nonces under one key (SP 800-38D §8.3)"
-        {nonce_1, nonce_11, nonce_13}.each do |non_standard_nonce|
+        {nonce_12, nonce_1, nonce_11, nonce_13}.each do |any_nonce|
           error = expect_raises(Beryl::Crypto::InvocationLimitReached) do
-            cipher.encrypt("over", nonce: non_standard_nonce)
+            cipher_a.encrypt("over", nonce: any_nonce)
           end
           error.message.should eq(expected_limit_error)
 
           error = expect_raises(Beryl::Crypto::InvocationLimitReached) do
-            cipher.encrypt("over", into: Bytes.new(4 + 16), nonce: non_standard_nonce)
+            cipher_a.encrypt("over", into: Bytes.new(4 + 16), nonce: any_nonce)
           end
           error.message.should eq(expected_limit_error)
         end
+        cipher_a.decrypt(sealed_first, nonce: nonce_11).should eq("first".to_slice)
+        cipher_a.decrypt(sealed_second, nonce: nonce_12).should eq("second".to_slice)
 
-        # Decrypting and standard 12-byte nonce encryptions remain unaffected.
-        cipher.decrypt(sealed_first, nonce: nonce_11).should eq("first".to_slice)
-        cipher.decrypt(sealed_second, nonce: nonce_13).should eq("second".to_slice)
-        sealed_12 = cipher.encrypt("standard", nonce: nonce_12)
-        cipher.decrypt(sealed_12, nonce: nonce_12).should eq("standard".to_slice)
+        # Order B: 2^32 - 1 pure 12-byte encryptions, then 1 non-12-byte encryption reaches 2^32;
+        # next encryption fails for BOTH 12-byte and non-12-byte nonces.
+        cipher_b = Beryl::Crypto::V1::AESGCM.new(key)
+        cipher_b.encryption_count_for_spec = (1_u64 << 32) - 1_u64
+        sealed_b = cipher_b.encrypt("final", nonce: nonce_13)
+        {nonce_12, nonce_1, nonce_11, nonce_13}.each do |any_nonce|
+          error = expect_raises(Beryl::Crypto::InvocationLimitReached) do
+            cipher_b.encrypt("over", nonce: any_nonce)
+          end
+          error.message.should eq(expected_limit_error)
+        end
+        cipher_b.decrypt(sealed_b, nonce: nonce_13).should eq("final".to_slice)
+
+        # Order C: 2^32 pure 12-byte encryptions already occurred; introducing a non-12-byte
+        # nonce fails immediately with InvocationLimitReached.
+        cipher_c = Beryl::Crypto::V1::AESGCM.new(key)
+        cipher_c.encryption_count_for_spec = 1_u64 << 32
+        error = expect_raises(Beryl::Crypto::InvocationLimitReached) do
+          cipher_c.encrypt("over", nonce: nonce_11)
+        end
+        error.message.should eq(expected_limit_error)
       end
     end
   end
@@ -201,13 +248,13 @@ describe Beryl::Crypto::V1::AuthenticatedEncryption do
         nonce8 = Bytes.new(12) { |index| (index + 0x60).to_u8 }
         cipher8 = Beryl::Crypto::V1::AESGCM.new(key8, tag_bytesize: 8)
         sealed_64 = cipher8.encrypt("64-bit tag", nonce: nonce8)
-        cipher8.set_short_tag_decryption_count_for_testing((1_u64 << 32) - 1_u64)
+        cipher8.short_tag_decryption_count_for_spec = (1_u64 << 32) - 1_u64
         cipher8.decrypt(sealed_64, nonce: nonce8).should eq("64-bit tag".to_slice)
       end
     end
 
     context "just past the boundary: oversized short-tag packets and exceeding Appendix C decryption counts" do
-      it "refuses oversized packets and the (limit + 1)th decryption with exact error messages" do
+      it "refuses oversized packets before allocation, refuses (limit + 1)th decryptions, and zeroes caller into: buffers on both errors" do
         key4 = Bytes.new(16) { |index| (index + 0x20).to_u8 }
         nonce4 = Bytes.new(12) { |index| (index + 0x30).to_u8 }
         cipher4 = Beryl::Crypto::V1::AESGCM.new(key4, tag_bytesize: 4)
@@ -222,11 +269,20 @@ describe Beryl::Crypto::V1::AuthenticatedEncryption do
           end
           error.message.should eq(expected_4)
 
+          marker = Bytes.new(plaintext_size, 0xA5_u8)
           error = expect_raises(Beryl::Crypto::MessageTooLong) do
-            cipher4.decrypt(fake_sealed, into: Bytes.new(plaintext_size), nonce: nonce4, associated_data: aad)
+            cipher4.decrypt(fake_sealed, into: marker, nonce: nonce4, associated_data: aad)
           end
           error.message.should eq(expected_4)
+          marker.all?(&.zero?).should be_true
         end
+
+        # Pre-allocation rejection on allocating decrypt with synthetic Int32::MAX slice.
+        huge_sealed = Slice.new(Pointer(UInt8).null, Int32::MAX)
+        error = expect_raises(Beryl::Crypto::MessageTooLong) do
+          cipher4.decrypt(huge_sealed, nonce: nonce4)
+        end
+        error.message.should eq("AES-GCM with a 4-byte tag takes at most 1024 bytes of message and associated data, not #{Int32::MAX - 4}")
 
         # 2,049th decryption (4-byte tag) after end-to-end 2,048 decryptions.
         fresh = Beryl::Crypto::V1::AESGCM.new(key4, tag_bytesize: 4)
@@ -240,15 +296,17 @@ describe Beryl::Crypto::V1::AuthenticatedEncryption do
         end
         error.message.should eq(expected_limit_4)
 
+        limit_marker_4 = Bytes.new(2, 0xA5_u8)
         error = expect_raises(Beryl::Crypto::InvocationLimitReached) do
-          fresh.decrypt(sealed_short, into: Bytes.new(2), nonce: nonce4)
+          fresh.decrypt(sealed_short, into: limit_marker_4, nonce: nonce4)
         end
         error.message.should eq(expected_limit_4)
+        limit_marker_4.all?(&.zero?).should be_true
 
         # Forged tag attempts and authentic? consume the budget; oversized
         # packets rejected before GHASH do not.
         counted = Beryl::Crypto::V1::AESGCM.new(key4, tag_bytesize: 4)
-        counted.set_short_tag_decryption_count_for_testing(2046_u64)
+        counted.short_tag_decryption_count_for_spec = 2046_u64
         forged = sealed_short.dup
         forged[-1] ^= 0x01_u8
         counted.decrypt(forged, nonce: nonce4).should be_nil # 2,047th
@@ -278,10 +336,17 @@ describe Beryl::Crypto::V1::AuthenticatedEncryption do
             cipher8.decrypt(fake_sealed, nonce: nonce8, associated_data: aad)
           end
           error.message.should eq(expected_8)
+
+          marker8 = Bytes.new(plaintext_size, 0xA5_u8)
+          error = expect_raises(Beryl::Crypto::MessageTooLong) do
+            cipher8.decrypt(fake_sealed, into: marker8, nonce: nonce8, associated_data: aad)
+          end
+          error.message.should eq(expected_8)
+          marker8.all?(&.zero?).should be_true
         end
 
         sealed_64 = cipher8.encrypt("64-bit tag", nonce: nonce8)
-        cipher8.set_short_tag_decryption_count_for_testing((1_u64 << 32) - 1_u64)
+        cipher8.short_tag_decryption_count_for_spec = (1_u64 << 32) - 1_u64
         cipher8.decrypt(sealed_64, nonce: nonce8).should eq("64-bit tag".to_slice)
 
         expected_limit_8 = "AES-GCM with an 8-byte tag allows at most 4294967296 decryptions under one key (SP 800-38D Appendix C)"
@@ -290,10 +355,12 @@ describe Beryl::Crypto::V1::AuthenticatedEncryption do
         end
         error.message.should eq(expected_limit_8)
 
+        limit_marker_8 = Bytes.new(10, 0xA5_u8)
         error = expect_raises(Beryl::Crypto::InvocationLimitReached) do
-          cipher8.decrypt(sealed_64, into: Bytes.new(10), nonce: nonce8)
+          cipher8.decrypt(sealed_64, into: limit_marker_8, nonce: nonce8)
         end
         error.message.should eq(expected_limit_8)
+        limit_marker_8.all?(&.zero?).should be_true
       end
     end
   end
@@ -313,14 +380,14 @@ describe Beryl::Crypto::V1::AuthenticatedEncryption do
         nonce4 = Bytes.new(12) { |index| (index + 0x30).to_u8 }
         cipher4 = Beryl::Crypto::V1::AESGCM.new(key4, tag_bytesize: 4)
         sealed4 = cipher4.encrypt(Bytes.new(1024, 0x41_u8), nonce: nonce4)
-        cipher4.set_short_tag_decryption_count_for_testing(2047_u64)
+        cipher4.short_tag_decryption_count_for_spec = 2047_u64
         cipher4.authentic?(sealed4, nonce: nonce4).should be_true
 
         key8 = Bytes.new(32) { |index| (index + 0x50).to_u8 }
         nonce8 = Bytes.new(12) { |index| (index + 0x60).to_u8 }
         cipher8 = Beryl::Crypto::V1::AESGCM.new(key8, tag_bytesize: 8)
         sealed8 = cipher8.encrypt(Bytes.new(32_768, 0x51_u8), nonce: nonce8)
-        cipher8.set_short_tag_decryption_count_for_testing((1_u64 << 32) - 1_u64)
+        cipher8.short_tag_decryption_count_for_spec = (1_u64 << 32) - 1_u64
         cipher8.authentic?(sealed8, nonce: nonce8).should be_true
       end
     end
@@ -342,7 +409,7 @@ describe Beryl::Crypto::V1::AuthenticatedEncryption do
         end
 
         sealed_short = cipher4.encrypt("ok", nonce: nonce4)
-        cipher4.set_short_tag_decryption_count_for_testing(2048_u64)
+        cipher4.short_tag_decryption_count_for_spec = 2048_u64
         error = expect_raises(Beryl::Crypto::InvocationLimitReached) do
           cipher4.authentic?(sealed_short, nonce: nonce4)
         end
@@ -363,7 +430,7 @@ describe Beryl::Crypto::V1::AuthenticatedEncryption do
         end
 
         sealed_64 = cipher8.encrypt("64-bit tag", nonce: nonce8)
-        cipher8.set_short_tag_decryption_count_for_testing(1_u64 << 32)
+        cipher8.short_tag_decryption_count_for_spec = 1_u64 << 32
         error = expect_raises(Beryl::Crypto::InvocationLimitReached) do
           cipher8.authentic?(sealed_64, nonce: nonce8)
         end
