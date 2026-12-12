@@ -1359,6 +1359,20 @@
     {
       "source": "wycheproof",
       "license": "Apache-2.0 (C2SP/wycheproof)",
+      "url": "https://raw.githubusercontent.com/C2SP/wycheproof/65ca494727a52944c204441c860b039e6786b99b/testvectors_v1/ecdh_secp384r1_ecpoint_test.json",
+      "pinned_at": "commit 65ca494727a52944c204441c860b039e6786b99b (2026-11-11)",
+      "kind": "file",
+      "sha256": "ffa7835fe1de359dff762c8f1272b98acebd5578e2f855d969051ff956c6dca3",
+      "list_of_files": [
+        {
+          "stored_path": "wycheproof/ecdh_secp384r1_ecpoint_test.json",
+          "sha256": "ffa7835fe1de359dff762c8f1272b98acebd5578e2f855d969051ff956c6dca3"
+        }
+      ]
+    },
+    {
+      "source": "wycheproof",
+      "license": "Apache-2.0 (C2SP/wycheproof)",
       "url": "https://raw.githubusercontent.com/C2SP/wycheproof/65ca494727a52944c204441c860b039e6786b99b/testvectors_v1/ecdsa_secp256r1_sha256_test.json",
       "pinned_at": "commit 65ca494727a52944c204441c860b039e6786b99b (2026-11-11)",
       "kind": "file",
