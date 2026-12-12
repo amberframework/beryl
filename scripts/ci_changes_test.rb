@@ -449,6 +449,11 @@ class CiChangesUnitAndBoundaryTest < Minitest::Test
       assert_nil CiChanges.changed_paths_from_git(dir, head_sha, head_sha)
       assert_nil CiChanges.changed_paths_from_git(dir, unavailable_zero_sha, head_sha)
       assert_nil CiChanges.changed_paths_from_git(dir, head_sha, unavailable_max_sha)
+      assert_nil CiChanges.changed_paths_from_git(dir, head_sha, head_sha, merge_sha: unavailable_max_sha)
+      error = assert_raises(CiChanges::InputError) do
+        CiChanges.changed_paths_from_git(dir, head_sha, head_sha, merge_sha: "not-a-sha")
+      end
+      assert_includes error.message, "MERGE_SHA must be a 40-character lowercase hex commit SHA"
 
       FileUtils.mkdir_p(File.join(dir, "scripts"))
       fixture_script = File.join(dir, "scripts/ci_changes.rb")
@@ -496,6 +501,20 @@ class CiChangesUnitAndBoundaryTest < Minitest::Test
           "HEAD_REF" => "docs/empty-sha-envs",
           "BASE_SHA" => "",
           "HEAD_SHA" => "",
+        },
+        "unavailable_merge_sha" => {
+          "EVENT_NAME" => "pull_request",
+          "HEAD_REF" => "docs/missing-merge",
+          "BASE_SHA" => head_sha,
+          "HEAD_SHA" => head_sha,
+          "MERGE_SHA" => unavailable_max_sha,
+        },
+        "empty_merge_sha_env" => {
+          "EVENT_NAME" => "pull_request",
+          "HEAD_REF" => "docs/empty-merge",
+          "BASE_SHA" => head_sha,
+          "HEAD_SHA" => head_sha,
+          "MERGE_SHA" => "",
         },
       }
 
@@ -586,6 +605,90 @@ class CiChangesUnitAndBoundaryTest < Minitest::Test
       docs_to_source_paths = CiChanges.changed_paths_from_git(dir, base_sha, docs_to_source_sha)
       assert_equal ["README.md", "src/beryl/moved_from_readme.cr"], docs_to_source_paths.sort
       assert_equal CiChanges::GROUPS, enabled_groups(CiChanges.select_for_paths(docs_to_source_paths))
+    end
+  end
+
+  def test_rename_on_main_merged_with_branch_edit_selects_merged_destination_groups_as_well_as_branch_path
+    Dir.mktmpdir("ci-changes-main-rename-") do |dir|
+      git(dir, "init", "-q")
+      git(dir, "config", "user.email", "ci@example.com")
+      git(dir, "config", "user.name", "CI Test")
+      git(dir, "config", "diff.renames", "true")
+
+      FileUtils.mkdir_p(File.join(dir, "spec/beryl"))
+      FileUtils.mkdir_p(File.join(dir, "spec/support"))
+      FileUtils.mkdir_p(File.join(dir, "src/beryl/tls"))
+      FileUtils.mkdir_p(File.join(dir, "src/beryl/crypto/v1"))
+      helper_lines = (1..25).map { |line_number| "# shared helper line #{line_number}" }
+      File.write(File.join(dir, "spec/beryl/local_helper_spec.cr"), helper_lines.join("\n") + "\n")
+      File.write(File.join(dir, "src/beryl/tls/socket.cr"), (1..20).map { |n| "# tls line #{n}" }.join("\n") + "\n")
+      File.write(File.join(dir, "src/beryl/crypto/v1/rivest_shamir_adleman.cr"), (1..20).map { |n| "# rsa line #{n}" }.join("\n") + "\n")
+      git(dir, "add", ".")
+      git(dir, "commit", "-q", "-m", "fork point")
+      fork_point = git_rev_parse(dir, "HEAD")
+
+      # On main, move `spec/beryl/local_helper_spec.cr` (`spec`-only) to `spec/support/vector_file.cr`
+      # (`spec`, `constant_time`, `rsa`, `curves`, `certificates`), AND also rename an unrelated RSA file
+      # so we verify unrelated main renames do not pollute a separate TLS-only PR.
+      git(dir, "mv", "spec/beryl/local_helper_spec.cr", "spec/support/vector_file.cr")
+      git(dir, "mv", "src/beryl/crypto/v1/rivest_shamir_adleman.cr", "src/beryl/crypto/v1/montgomery_arithmetic.cr")
+      git(dir, "commit", "-q", "-m", "main promotes helper to spec/support/vector_file.cr")
+      base_sha = git_rev_parse(dir, "HEAD")
+
+      # 1. PR branch edits the pre-rename path `spec/beryl/local_helper_spec.cr`.
+      git(dir, "checkout", "-q", "-b", "pr/edit-pre-rename-helper", fork_point)
+      edited_lines = helper_lines.dup
+      edited_lines[12] = "# edited by PR branch on line 13"
+      File.write(File.join(dir, "spec/beryl/local_helper_spec.cr"), edited_lines.join("\n") + "\n")
+      git(dir, "add", ".")
+      git(dir, "commit", "-q", "-m", "PR edits helper at old path")
+      pr_head_sha = git_rev_parse(dir, "HEAD")
+
+      # Simulate GitHub Actions `refs/pull/<N>/merge` checking out the merge of main (base_sha) and pr_head_sha.
+      git(dir, "checkout", "-q", "-b", "gh-merge-1", base_sha)
+      git(dir, "merge", "-q", "--no-edit", pr_head_sha)
+      merge_sha = git_rev_parse(dir, "HEAD")
+
+      paths = CiChanges.changed_paths_from_git(dir, base_sha, pr_head_sha, merge_sha: merge_sha)
+      assert_equal ["spec/beryl/local_helper_spec.cr", "spec/support/vector_file.cr"], paths.sort
+      assert_equal %w[spec constant_time rsa curves certificates],
+                   enabled_groups(CiChanges.select_for_paths(paths))
+
+      FileUtils.mkdir_p(File.join(dir, "scripts"))
+      fixture_script = File.join(dir, "scripts/ci_changes.rb")
+      FileUtils.cp(SCRIPT, fixture_script)
+      env = {
+        "EVENT_NAME" => "pull_request",
+        "HEAD_REF" => "pr/edit-pre-rename-helper",
+        "BASE_SHA" => base_sha,
+        "HEAD_SHA" => pr_head_sha,
+        "MERGE_SHA" => merge_sha,
+      }
+      stdout, _stderr, status = Open3.capture3(env, RbConfig.ruby, fixture_script, "github-output")
+      assert status.success?
+      parsed = parse_github_output(stdout)
+      assert_equal "true", parsed.fetch("complete")
+      %w[spec constant_time rsa curves certificates].each do |group|
+        assert_equal "true", parsed.fetch(group), "expected #{group}=true after main renamed helper into spec/support/vector_file.cr"
+      end
+      %w[ciphers kem tls].each do |unaffected_group|
+        assert_equal "false", parsed.fetch(unaffected_group), "unrelated main RSA rename must not enable #{unaffected_group}"
+      end
+
+      # 2. A separate TLS-only PR forked from the same fork_point must NOT be blamed for main's renames.
+      git(dir, "checkout", "-q", "-b", "pr/tls-only", fork_point)
+      File.write(File.join(dir, "src/beryl/tls/socket.cr"), "# tls branch change\n" + File.read(File.join(dir, "src/beryl/tls/socket.cr")))
+      git(dir, "add", "src/beryl/tls/socket.cr")
+      git(dir, "commit", "-q", "-m", "PR edits tls socket only")
+      tls_pr_head = git_rev_parse(dir, "HEAD")
+
+      git(dir, "checkout", "-q", "-b", "gh-merge-2", base_sha)
+      git(dir, "merge", "-q", "--no-edit", tls_pr_head)
+      tls_merge_sha = git_rev_parse(dir, "HEAD")
+
+      tls_paths = CiChanges.changed_paths_from_git(dir, base_sha, tls_pr_head, merge_sha: tls_merge_sha)
+      assert_equal ["src/beryl/tls/socket.cr"], tls_paths
+      assert_equal %w[spec tls], enabled_groups(CiChanges.select_for_paths(tls_paths))
     end
   end
 
@@ -801,6 +904,13 @@ class CiChangesUnitAndBoundaryTest < Minitest::Test
 
     changes_outputs = ci_yaml.fetch("jobs").fetch("changes").fetch("outputs").keys.sort
     assert_equal (CiChanges::GROUPS + ["complete"]).sort, changes_outputs
+
+    select_step = ci_yaml.fetch("jobs").fetch("changes").fetch("steps").find { |step| step["id"] == "select" }
+    refute_nil select_step
+    select_env = select_step.fetch("env")
+    assert_equal "${{ github.event.pull_request.base.sha }}", select_env.fetch("BASE_SHA")
+    assert_equal "${{ github.event.pull_request.head.sha }}", select_env.fetch("HEAD_SHA")
+    assert_equal "${{ github.sha }}", select_env.fetch("MERGE_SHA")
 
     [ci_path, version_wf_path].each do |workflow_path|
       File.read(workflow_path, encoding: "UTF-8").each_line.with_index(1) do |line, line_number|

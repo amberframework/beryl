@@ -48,6 +48,7 @@ jobs:
           HEAD_REF: ${{ github.head_ref }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          MERGE_SHA: ${{ github.sha }}
         run: ruby scripts/ci_changes.rb github-output >> "$GITHUB_OUTPUT"
 
   spec:

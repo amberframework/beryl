@@ -24,12 +24,15 @@
 # A change in encoding or certificates enables certificates and tls, never the
 # crypto differentials or crypto timing suites. A change in tls enables tls and
 # spec alone. A change that touches only unit or boundary specs under
-# spec/beryl/ or spec/certificates/ enables spec alone. A documentation-only or
-# version-references-only change enables none of the compute groups, so each
-# required check marks skipped at once. Any unrecognized or shared core path
-# enables every group (fail-closed). The selector writes `complete=true` only
-# after all eight boolean group outputs validate; if the selector job fails or
-# emits an empty or partial output, every compute job runs in full.
+# spec/beryl/ or spec/certificates/ enables spec alone (except
+# spec/beryl/crypto/processor_cipher_instructions_spec.cr, which the cipher
+# differential jobs run directly and which therefore enables spec and ciphers).
+# A documentation-only or version-references-only change enables none of the
+# compute groups, so each required check marks skipped at once. Any
+# unrecognized or shared core path enables every group (fail-closed). The
+# selector writes `complete=true` only after all eight boolean group outputs
+# validate; if the selector job fails or emits an empty or partial output,
+# every compute job runs in full.
 #
 # Ruby 2.6 or later, standard library only.
 
@@ -301,17 +304,35 @@ class CiChanges
     false
   end
 
-  def self.changed_paths_from_git(repository_root, base_sha, head_sha)
+  def self.changed_paths_from_git(repository_root, base_sha, head_sha, merge_sha: nil)
     validate_commit_sha("BASE_SHA", base_sha)
     validate_commit_sha("HEAD_SHA", head_sha)
+    validate_commit_sha("MERGE_SHA", merge_sha) unless merge_sha.nil?
+
+    branch_paths = diff_name_only_three_dot(repository_root, base_sha, head_sha)
+    return nil if branch_paths.nil?
+
+    paths = branch_paths.dup
+    if merge_sha && merge_sha != head_sha
+      merged_paths = diff_name_only_three_dot(repository_root, base_sha, merge_sha)
+      return nil if merged_paths.nil?
+
+      paths.concat(merged_paths)
+    end
+
+    paths.uniq!
+    paths.empty? ? nil : paths
+  end
+
+  def self.diff_name_only_three_dot(repository_root, left_sha, right_sha)
     output, _stderr, status = Open3.capture3(
-      "git", "-C", repository_root, "diff", "--no-renames", "--name-only", "-z", "#{base_sha}...#{head_sha}"
+      "git", "-C", repository_root, "diff", "--no-renames", "--name-only", "-z", "#{left_sha}...#{right_sha}"
     )
     return nil unless status.success?
 
-    paths = output.split("\0").reject(&:empty?)
-    paths.empty? ? nil : paths
+    output.split("\0").reject(&:empty?)
   end
+  private_class_method :diff_name_only_three_dot
 
   def self.validate_selection(selection)
     raise InputError, "selection must be a Hash, got #{selection.class}" unless selection.is_a?(Hash)
@@ -353,11 +374,18 @@ if $PROGRAM_NAME == __FILE__
       if event_name == "pull_request" && !CiChanges.release_branch?(head_ref)
         base_sha = ENV["BASE_SHA"]
         head_sha = ENV["HEAD_SHA"]
-        if base_sha && head_sha && CiChanges::COMMIT_SHA.match?(base_sha) && CiChanges::COMMIT_SHA.match?(head_sha)
-          list_of_paths = CiChanges.changed_paths_from_git(repository_root, base_sha, head_sha)
+        merge_sha = ENV["MERGE_SHA"]
+        shas_valid = base_sha && head_sha &&
+                     CiChanges::COMMIT_SHA.match?(base_sha) &&
+                     CiChanges::COMMIT_SHA.match?(head_sha) &&
+                     (merge_sha.nil? || CiChanges::COMMIT_SHA.match?(merge_sha))
+        if shas_valid
+          list_of_paths = CiChanges.changed_paths_from_git(
+            repository_root, base_sha, head_sha, merge_sha: merge_sha
+          )
         end
         if list_of_paths.nil?
-          warn "ci_changes.rb: falling back to all groups (git diff unavailable or empty for #{base_sha}..#{head_sha})"
+          warn "ci_changes.rb: falling back to all groups (git diff unavailable or empty for #{base_sha}..#{head_sha} merge=#{merge_sha})"
         else
           warn "ci_changes.rb: #{list_of_paths.size} changed path(s): #{list_of_paths.first(20).join(", ")}"
         end
