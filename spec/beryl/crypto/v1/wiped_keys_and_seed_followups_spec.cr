@@ -11,6 +11,25 @@ private class WriteFailingIO < IO
   end
 end
 
+private class WriteObservingIO < IO
+  getter? saw_write = false
+  getter? observed_all_zero_during_write = false
+
+  def initialize(@watched_bytes : Bytes)
+  end
+
+  def read(slice : Bytes) : Int32
+    0
+  end
+
+  def write(slice : Bytes) : Nil
+    unless @saw_write
+      @saw_write = true
+      @observed_all_zero_during_write = @watched_bytes.all?(&.zero?)
+    end
+  end
+end
+
 private def expect_key_wiped(expected_message : String, &) : Nil
   error = expect_raises(Beryl::Crypto::KeyWiped) { yield }
   error.message.should eq(expected_message)
@@ -614,7 +633,7 @@ describe Beryl::TLS::ClientHandshake do
     end
 
     context "at the boundary: rejected cached session tickets taken before compatibility checks" do
-      it "wipes the resumption PSK when a taken ticket is rejected for hash, verifier, or CNSA 2.0 mismatch" do
+      it "wipes the resumption PSK immediately on rejection before the ClientHello is written, while keeping an accepted ticket live until handshake exit" do
         # 1. Incompatible cipher suite hash (AES-256-GCM / SHA-384 ticket on SHA-256-only client context).
         hash_context = TlsHarness.client_context
         hash_context.list_of_cipher_suites = [Beryl::TLS::CipherSuite::TLS_AES_128_GCM_SHA256]
@@ -623,9 +642,13 @@ describe Beryl::TLS::ClientHandshake do
           verifier: hash_context.certificate_verifier,
         )
         hash_context.session_cache.store(hash_ticket)
-        expect_raises(IO::Error) do
-          Beryl::TLS::Socket::Client.new(WriteFailingIO.new, hash_context, hostname: "localhost")
+        hash_io = WriteObservingIO.new(hash_psk)
+        hash_error = expect_raises(IO::EOFError) do
+          Beryl::TLS::Socket::Client.new(hash_io, hash_context, hostname: "localhost")
         end
+        hash_error.message.should eq("End of file reached")
+        hash_io.saw_write?.should be_true
+        hash_io.observed_all_zero_during_write?.should be_true
         hash_psk.all?(&.zero?).should be_true
 
         # 2. Incompatible certificate verifier (ticket came from a different verifier instance).
@@ -636,9 +659,13 @@ describe Beryl::TLS::ClientHandshake do
           verifier: other_verifier,
         )
         verifier_context.session_cache.store(verifier_ticket)
-        expect_raises(IO::Error) do
-          Beryl::TLS::Socket::Client.new(WriteFailingIO.new, verifier_context, hostname: "localhost")
+        verifier_io = WriteObservingIO.new(verifier_psk)
+        verifier_error = expect_raises(IO::EOFError) do
+          Beryl::TLS::Socket::Client.new(verifier_io, verifier_context, hostname: "localhost")
         end
+        verifier_error.message.should eq("End of file reached")
+        verifier_io.saw_write?.should be_true
+        verifier_io.observed_all_zero_during_write?.should be_true
         verifier_psk.all?(&.zero?).should be_true
 
         # 3. Incompatible CNSA 2.0 requirement (non-CNSA ticket on a CNSA 2.0 client context).
@@ -650,10 +677,30 @@ describe Beryl::TLS::ClientHandshake do
           is_cnsa_2: false,
         )
         cnsa_context.session_cache.store(cnsa_ticket)
-        expect_raises(IO::Error) do
-          Beryl::TLS::Socket::Client.new(WriteFailingIO.new, cnsa_context, hostname: "localhost")
+        cnsa_io = WriteObservingIO.new(cnsa_psk)
+        cnsa_error = expect_raises(IO::EOFError) do
+          Beryl::TLS::Socket::Client.new(cnsa_io, cnsa_context, hostname: "localhost")
         end
+        cnsa_error.message.should eq("End of file reached")
+        cnsa_io.saw_write?.should be_true
+        cnsa_io.observed_all_zero_during_write?.should be_true
         cnsa_psk.all?(&.zero?).should be_true
+
+        # Control: an accepted ticket remains live while ClientHello is written and is wiped when the handshake ends.
+        accepted_context = TlsHarness.client_context
+        accepted_ticket, accepted_psk = make_test_session_ticket(
+          suite: Beryl::TLS::CipherSuite::TLS_AES_128_GCM_SHA256,
+          verifier: accepted_context.certificate_verifier,
+        )
+        accepted_context.session_cache.store(accepted_ticket)
+        accepted_io = WriteObservingIO.new(accepted_psk)
+        accepted_error = expect_raises(IO::EOFError) do
+          Beryl::TLS::Socket::Client.new(accepted_io, accepted_context, hostname: "localhost")
+        end
+        accepted_error.message.should eq("End of file reached")
+        accepted_io.saw_write?.should be_true
+        accepted_io.observed_all_zero_during_write?.should be_false
+        accepted_psk.all?(&.zero?).should be_true
       end
     end
 
@@ -687,6 +734,95 @@ describe Beryl::TLS::ClientHandshake do
         standalone_x25519_key.is_wiped?.should be_true
         standalone_x25519_key.to_slice.all?(&.zero?).should be_true
         accepted_psk.all?(&.zero?).should be_true
+      end
+    end
+  end
+
+  describe "#complete" do
+    it "completes a handshake from an externally supplied offer and wipes its key exchange" do
+      server_context = TlsHarness.server_context
+      client_context = TlsHarness.client_context
+      client_io, server_io = UNIXSocket.pair
+      server_io.read_timeout = 2.seconds
+
+      server_result = Channel(Beryl::TLS::Socket::Server | Exception).new(1)
+      spawn do
+        server_result.send(Beryl::TLS::Socket::Server.new(server_io, server_context, sync_close: true))
+      rescue error
+        server_io.close unless server_io.closed?
+        server_result.send(error)
+      end
+
+      x25519_key = Beryl::Crypto::V1::X25519::PrivateKey.generate
+      exchange = Beryl::TLS::X25519Exchange.new(x25519_key)
+      client_hello = Beryl::TLS::Messages::ClientHello.new(
+        Random::Secure.random_bytes(32),
+        Bytes.empty,
+        [Beryl::TLS::CipherSuite::TLS_AES_128_GCM_SHA256.value],
+        [
+          Beryl::TLS::Messages::Extension.new(Beryl::TLS::ExtensionType::ServerName.value, Beryl::TLS::Messages::ExtensionCodec.encode_server_name("localhost")),
+          Beryl::TLS::Messages::Extension.new(Beryl::TLS::ExtensionType::SupportedGroups.value, Beryl::TLS::Messages::ExtensionCodec.encode_u16_list([Beryl::TLS::NamedGroup::X25519.value])),
+          Beryl::TLS::Messages::Extension.new(Beryl::TLS::ExtensionType::SignatureAlgorithms.value, Beryl::TLS::Messages::ExtensionCodec.encode_u16_list([Beryl::TLS::SignatureScheme::EcdsaSecp256r1Sha256.value])),
+          Beryl::TLS::Messages::Extension.new(Beryl::TLS::ExtensionType::KeyShare.value, Beryl::TLS::Messages::ExtensionCodec.encode_client_key_shares([
+            Beryl::TLS::Messages::ExtensionCodec::KeyShareEntry.new(Beryl::TLS::NamedGroup::X25519.value, exchange.public_key_bytes),
+          ])),
+          Beryl::TLS::Messages::Extension.new(Beryl::TLS::ExtensionType::SupportedVersions.value, Beryl::TLS::Messages::ExtensionCodec.encode_client_supported_versions([Beryl::TLS::ProtocolVersion::TLS_1_3])),
+        ]
+      )
+      message = client_hello.encode
+      begin
+        record_layer = Beryl::TLS::RecordLayer.new(client_io)
+        record_layer.write_handshake(message, legacy_record_version: Beryl::TLS::ProtocolVersion::TLS_1_0)
+        record_layer.flush
+
+        offer = Beryl::TLS::ClientHandshake::Offer.new(client_hello, message, [exchange] of Beryl::TLS::KeyExchange, nil)
+        outcome = Beryl::TLS::ClientHandshake.new(record_layer, client_context, "localhost").complete(offer)
+        outcome.cipher_suite.should eq(Beryl::TLS::CipherSuite::TLS_AES_128_GCM_SHA256)
+        x25519_key.is_wiped?.should be_true
+        x25519_key.to_slice.all?(&.zero?).should be_true
+      ensure
+        client_io.close unless client_io.closed?
+        server = server_result.receive
+        server.close if server.is_a?(Beryl::TLS::Socket::Server) && !server.closed?
+      end
+    end
+
+    context "at the boundary: externally supplied offer with no session ticket" do
+      it "registers and wipes the offer's key exchange when reading ServerHello hits EOF" do
+        client_context = TlsHarness.client_context
+        x25519_key = Beryl::Crypto::V1::X25519::PrivateKey.generate
+        exchange = Beryl::TLS::X25519Exchange.new(x25519_key)
+        client_hello = Beryl::TLS::Messages::ClientHello.new(
+          Bytes.new(32, 0x11_u8), Bytes.empty, [Beryl::TLS::CipherSuite::TLS_AES_128_GCM_SHA256.value], [] of Beryl::TLS::Messages::Extension
+        )
+        offer = Beryl::TLS::ClientHandshake::Offer.new(client_hello, client_hello.encode, [exchange] of Beryl::TLS::KeyExchange, nil)
+        handshake = Beryl::TLS::ClientHandshake.new(Beryl::TLS::RecordLayer.new(IO::Memory.new), client_context, "localhost")
+        error = expect_raises(IO::EOFError) { handshake.complete(offer) }
+        error.message.should eq("End of file reached")
+        x25519_key.is_wiped?.should be_true
+        x25519_key.to_slice.all?(&.zero?).should be_true
+      end
+    end
+
+    context "just past the boundary: externally supplied offer with a session ticket hits EOF before ServerHello" do
+      it "wipes both the offer's key exchange and session ticket PSK in ensure" do
+        client_context = TlsHarness.client_context
+        x25519_key = Beryl::Crypto::V1::X25519::PrivateKey.generate
+        exchange = Beryl::TLS::X25519Exchange.new(x25519_key)
+        ticket, psk = make_test_session_ticket(
+          suite: Beryl::TLS::CipherSuite::TLS_AES_128_GCM_SHA256,
+          verifier: client_context.certificate_verifier,
+        )
+        client_hello = Beryl::TLS::Messages::ClientHello.new(
+          Bytes.new(32, 0x22_u8), Bytes.empty, [Beryl::TLS::CipherSuite::TLS_AES_128_GCM_SHA256.value], [] of Beryl::TLS::Messages::Extension
+        )
+        offer = Beryl::TLS::ClientHandshake::Offer.new(client_hello, client_hello.encode, [exchange] of Beryl::TLS::KeyExchange, ticket)
+        handshake = Beryl::TLS::ClientHandshake.new(Beryl::TLS::RecordLayer.new(IO::Memory.new), client_context, "localhost")
+        error = expect_raises(IO::EOFError) { handshake.complete(offer) }
+        error.message.should eq("End of file reached")
+        x25519_key.is_wiped?.should be_true
+        x25519_key.to_slice.all?(&.zero?).should be_true
+        psk.all?(&.zero?).should be_true
       end
     end
   end
