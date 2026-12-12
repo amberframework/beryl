@@ -65,6 +65,24 @@ module Beryl::TLS
       @limits = limits
     end
 
+    # Returns the `IO` this TLS socket wraps for reading and writing records
+    # (a `TCPSocket` for a network connection).
+    #
+    # Callers that enforce connection deadlines may shut down or close this
+    # underlying transport directly without writing a `close_notify` alert:
+    #
+    # ```
+    # if tcp = socket.io.as?(TCPSocket)
+    #   tcp.read_timeout = 30.seconds
+    # end
+    # ```
+    #
+    # Reading from or writing to it directly while TLS records are in flight
+    # corrupts the TLS stream.
+    def io : IO
+      @io
+    end
+
     # The negotiated ALPN protocol, or nil.
     def alpn_protocol : String?
       handshake_outcome.alpn_protocol
