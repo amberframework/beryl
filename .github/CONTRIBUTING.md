@@ -6,7 +6,9 @@ We follow [Amber’s contributor process](https://github.com/amberframework/ambe
 
 ## Before you start
 
-Questions go to [SUPPORT.md](../SUPPORT.md); open an issue once there is a defect or an agreed change. A way to learn a secret, forge something or get a bad chain verified goes to private vulnerability reporting ([SECURITY.md](../SECURITY.md)), never to a public issue.
+Start with [SUPPORT.md](../SUPPORT.md). If a guide still leaves a step unclear, use the documentation question form. Use the other forms for public defects and agreed changes.
+
+Follow [SECURITY.md](../SECURITY.md) to report secret leaks, accepted forgeries or alterations, invalid certificate chains that pass verification, and inputs that crash or stall a reader privately. Share reproducing inputs only in the private report.
 
 1. Every change starts from an issue. If none exists, open one in the shape below and wait for a maintainer to confirm it on the issue before starting work. A typo or a broken link needs no issue: write `No issue: <why>` in the description.
 2. Read the issue, every comment on it, and its linked pull requests. Search open pull requests for `#N`: `gh pr list -R amberframework/beryl --search "#N"`.
@@ -41,7 +43,7 @@ Every pull request is reviewed by a fresh reviewer who did not write it, whoever
 - Something listed under "What done looks like" on the issue that the change does not do.
 - A claim in the description that the diff contradicts.
 - Work that can get stuck with no recovery: a job, fiber or connection that can stop without reaching success or a visible failure.
-- A change to a public method, setting or default with no upgrade note.
+- Beryl applies a stricter rule than Amber’s advisory guidance. A change to a public method, setting or default requires an upgrade note before merge.
 - A missing boundary test: for each new or changed behavior, specs for the smallest valid value, the largest valid value and one step outside each, with the specific error asserted.
 - A deleted, skipped or loosened spec without a reason and a same-layer replacement.
 - An unpinned dependency, or a CI action not pinned to a full commit SHA.
