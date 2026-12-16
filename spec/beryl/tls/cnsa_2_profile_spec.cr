@@ -112,6 +112,37 @@ private class DeclaredVerifier < TLS::CertificateVerifier
   end
 end
 
+# `WebPkiVerifier`'s checks (`ChainVerification` to *trust_store*, the
+# name, the digitalSignature key usage, `CertificateVerifier.alert_for`) on
+# a monotonic clock that does not move. Path building's elapsed-time budget
+# (`Limits#largest_elapsed_time`) then never runs out, so the outcome does
+# not depend on how fast the run is (#268).
+private class FrozenClockVerifier < TLS::CertificateVerifier
+  @instant_source : Proc(Time::Instant)
+
+  def initialize(@trust_store : Beryl::Certificates::TrustStore)
+    frozen_instant = Time.instant
+    @instant_source = -> : Time::Instant { frozen_instant }
+  end
+
+  def validates_chain_to_trust_anchor? : Bool
+    true
+  end
+
+  def verify_chain(chain : Array(Beryl::Certificates::Certificate), hostname : String?) : Nil
+    leaf = chain.first? || raise TLS::CertificateRejected.new("the server sent no certificate", TLS::AlertDescription::DecodeError)
+    identity = hostname.try { |name| Beryl::Certificates::ServiceIdentity.new(name) }
+    Beryl::Certificates::ChainVerification.new(@trust_store, instant_source: @instant_source).verify(
+      leaf, chain[1..],
+      identity: identity,
+      time: Time.utc,
+      required_key_usage: Beryl::Certificates::KeyUsage::DigitalSignature,
+    )
+  rescue failure : Beryl::Certificates::VerificationFailed
+    raise TLS::CertificateRejected.new("the certificate chain did not verify: #{failure.message}", TLS::CertificateVerifier.alert_for(failure))
+  end
+end
+
 # A misbehaving server's key: it signs CertificateVerify with *scheme*
 # whatever the client offered.
 private class SchemeForcingKey < TLS::CertifiedKey
@@ -388,19 +419,17 @@ describe "Beryl::TLS CNSA 2.0 profile" do
       end
     end
 
-    it "refuses a server chain from an authority it does not trust (§8.4, unknown_ca)" do
-      # The client trusts a root of another name, and the server sends its
-      # leaf alone, so no anchor or intermediate is named as the leaf's
-      # issuer: path building checks no signature and ends at once in
-      # NoTrustedPath. Two roots of one name would cost ML-DSA-87
-      # signature checks against the wrong key, which a slow run can push
-      # past the 50 ms path-building budget (BadCertificate, #268).
-      server_key = post_quantum_authority.issue(KeyKind::MlDsa87)
-      server_context = TLS::Context::Server.new
-      server_context.certified_key = TLS::CertifiedKey.new([server_key.list_of_certificates.first], server_key.private_key)
-      server_context.require_cnsa_2_profile
-      trusted_authority = Authority.new("Beryl Test Root ML-DSA-87, trusted by the client", key_kind: KeyKind::MlDsa87)
-      TlsHarness.connect(server_context, profile_client(trusted_authority)) do |client_result, _|
+    it "refuses a server chain from an authority it does not trust, one that shares the trusted root's name (§8.4, unknown_ca)" do
+      # Two roots of one name and two keys: path building checks the leaf
+      # against the trusted root (wrong key) and goes on through the
+      # server's root, so it checks ML-DSA-87 signatures before it reaches
+      # NoTrustedPath. The verifier's clock stands still, so the 50 ms
+      # path-building budget cannot end it first with BudgetExceeded
+      # (BadCertificate) on a slow run (#268).
+      server_context = profile_server(post_quantum_authority)
+      client_context = profile_client(post_quantum_authority)
+      client_context.certificate_verifier = FrozenClockVerifier.new(client_context.trust_store)
+      TlsHarness.connect(server_context, client_context) do |client_result, _|
         alert_of(client_result).should eq(TLS::AlertDescription::UnknownCa)
       end
     end
