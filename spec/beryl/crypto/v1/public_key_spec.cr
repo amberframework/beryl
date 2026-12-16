@@ -228,6 +228,12 @@ describe Beryl::Crypto::V1::P256 do
 end
 
 describe Beryl::Crypto::V1::P384 do
+  it "runs the module's ECDH example with the fully qualified public key type: a 48-byte secret" do
+    peer_point = Beryl::Crypto::V1::P384::PrivateKey.generate.public_key.to_uncompressed
+    private_key = Beryl::Crypto::V1::P384::PrivateKey.generate
+    private_key.shared_secret(Beryl::Crypto::V1::P384::PublicKey.new(peer_point)).size.should eq(48)
+  end
+
   it "refuses signatures over another message" do
     private_scalar = Bytes.new(48) { |index| (index + 1).to_u8 }
     point = P384::Arithmetic.encode_uncompressed(P384::Arithmetic.multiply_generator(private_scalar))

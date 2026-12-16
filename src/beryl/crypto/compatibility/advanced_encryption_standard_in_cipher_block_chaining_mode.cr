@@ -167,7 +167,7 @@ module Beryl::Crypto::Compatibility
     #
     # Raises `ArgumentError` without writing when *padded_plaintext* is a
     # non-empty read-only slice (such as `String#to_slice`). An empty
-    # read-only slice such as `Bytes.empty` is accepted because no bytes are
+    # read-only slice such as `"".to_slice` is accepted because no bytes are
     # written to it.
     def decrypt(ciphertext : Bytes, *, into padded_plaintext : Bytes, initialization_vector : Bytes,
                 padding : Padding = Padding::PKCS7) : Int32?

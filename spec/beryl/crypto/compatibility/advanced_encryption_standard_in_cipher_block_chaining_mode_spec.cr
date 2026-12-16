@@ -81,6 +81,17 @@ describe Beryl::Crypto::Compatibility::AdvancedEncryptionStandardInCipherBlockCh
         cipher.decrypt(unpadded_block, into: unpadded_out, initialization_vector: iv, padding: :none).should eq(16)
         unpadded_out.should eq(Bytes.new(16, 0x42_u8))
       end
+
+      it "accepts the documented empty read-only destination, \"\".to_slice, for empty ciphertext" do
+        cipher = AESCBC.new(Bytes.new(16, 7_u8))
+        iv = Bytes.new(16, 3_u8)
+        empty_read_only = "".to_slice
+        empty_read_only.read_only?.should be_true
+        Bytes.empty.read_only?.should be_false
+
+        cipher.decrypt(Bytes.empty, into: empty_read_only, initialization_vector: iv, padding: :pkcs7).should be_nil
+        cipher.decrypt(Bytes.empty, into: empty_read_only, initialization_vector: iv, padding: :none).should eq(0)
+      end
     end
 
     context "just past the boundary: malformed ciphertext lengths, empty PKCS#7, and read-only destinations" do
@@ -659,7 +670,7 @@ describe Beryl::Crypto::Compatibility::AdvancedEncryptionStandardInCipherBlockCh
   end
 
   describe "#final" do
-    it "returns the unpadded trailing plaintext for PKCS#7, Bytes.empty for padding: :none, and wipes retained bytes" do
+    it "returns the unpadded trailing plaintext for PKCS#7 and wipes the retained block" do
       cipher = AESCBC.new(Bytes.new(16, 6_u8))
       iv = Bytes.new(16, 7_u8)
       decryption = InspectableDecryption.new(cipher, iv, AESCBC::Padding::PKCS7)

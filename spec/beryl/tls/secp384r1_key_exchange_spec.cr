@@ -264,6 +264,10 @@ describe "Beryl::TLS secp384r1" do
   end
 
   context "the log line for a connection without the hybrid post-quantum exchange" do
+    it "goes to Beryl::TLS::Log, whose source is beryl.tls" do
+      Beryl::TLS::Log.source.should eq("beryl.tls")
+    end
+
     it "is written once by each end that falls back to secp384r1" do
       server_context = TlsHarness.server_context
       server_context.list_of_groups = [SECP384R1]
