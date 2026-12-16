@@ -389,8 +389,18 @@ describe "Beryl::TLS CNSA 2.0 profile" do
     end
 
     it "refuses a server chain from an authority it does not trust (§8.4, unknown_ca)" do
-      server_context = profile_server(post_quantum_authority)
-      TlsHarness.connect(server_context, profile_client(post_quantum_authority)) do |client_result, _|
+      # The client trusts a root of another name, and the server sends its
+      # leaf alone, so no anchor or intermediate is named as the leaf's
+      # issuer: path building checks no signature and ends at once in
+      # NoTrustedPath. Two roots of one name would cost ML-DSA-87
+      # signature checks against the wrong key, which a slow run can push
+      # past the 50 ms path-building budget (BadCertificate, #268).
+      server_key = post_quantum_authority.issue(KeyKind::MlDsa87)
+      server_context = TLS::Context::Server.new
+      server_context.certified_key = TLS::CertifiedKey.new([server_key.list_of_certificates.first], server_key.private_key)
+      server_context.require_cnsa_2_profile
+      trusted_authority = Authority.new("Beryl Test Root ML-DSA-87, trusted by the client", key_kind: KeyKind::MlDsa87)
+      TlsHarness.connect(server_context, profile_client(trusted_authority)) do |client_result, _|
         alert_of(client_result).should eq(TLS::AlertDescription::UnknownCa)
       end
     end
