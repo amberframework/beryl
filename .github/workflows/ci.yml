@@ -430,16 +430,23 @@ jobs:
       - name: Fetch the published vectors kept out of git (checked by sha256)
         run: ruby scripts/fetch_vectors.rb --missing
       - name: The runner selects the SHA-512 assembly, not the portable code
+        id: selection
         run: |
           selected=$(crystal eval 'require "./src/beryl"; puts Beryl::Crypto::V1::SecureHashWith64BitWords.compression_in_use')
           echo "SHA-512 compression on this runner: $selected"
           case "$selected" in
-            "AVX-512 message schedule with BMI2 rounds"|"AVX2 message schedule with BMI2 rounds") ;;
+            "AVX-512 message schedule with BMI2 rounds") echo "avx512=true" >> "$GITHUB_OUTPUT" ;;
+            "AVX2 message schedule with BMI2 rounds")
+              echo "avx512=false" >> "$GITHUB_OUTPUT"
+              echo "::notice::this runner has no AVX-512, so only the AVX2 schedule runs under the Windows x64 convention" ;;
             *) echo "::error::expected the x86-64 SHA-512 assembly, got: $selected"; exit 1 ;;
           esac
       - name: Hash specs and NIST CAVP SHA vectors, with the processor's widest schedule
         run: crystal spec spec/beryl/crypto/hash_function_spec.cr spec/beryl/crypto/cavp_secure_hash_spec.cr
-      - name: The same without AVX-512 (AVX2 schedule)
+      # Only a runner that took the AVX-512 schedule above has a second
+      # schedule left to run; on an AVX2 runner this would repeat the step.
+      - name: The same without AVX-512 (AVX2 schedule), on a runner that has AVX-512
+        if: steps.selection.outputs.avx512 == 'true'
         run: crystal spec -Dberyl_without_avx512 spec/beryl/crypto/hash_function_spec.cr spec/beryl/crypto/cavp_secure_hash_spec.cr
 
   # The same checks on macOS x86-64 (Intel), the other hosted non-Linux
