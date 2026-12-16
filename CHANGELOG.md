@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- Upgrade note — narrower result types (#271).
+  `Compatibility::AESCBC::Encryption.output_bytesize_for` and
+  `Compatibility::AESCBC::Decryption.output_bytesize_for` return `UInt32`
+  (was `Int32`); `Compatibility::AESCTR.block_count_for` returns `UInt32`
+  (was `UInt64`) and `Compatibility::AESCTR.step_for` returns
+  `{UInt32, UInt32}` (was `{UInt64, Int32}`). The values are unchanged.
+  A caller that slices or sizes `Bytes` with a result converts it with
+  `.to_i32`; one that adds it to a `UInt64` counter converts it with
+  `.to_u64`. The internal `TLS::KeyExchange.decode_uncompressed_point` takes
+  the point length as `UInt8`, and `TLS::Secp384r1Exchange::SHARE_BYTESIZE`
+  is `97_u8`.
+
 ## 0.2.12 (2026-12-12)
 
 Two security fixes in the Compatibility AES-CTR and AES-CBC APIs, plus
