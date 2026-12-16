@@ -11,7 +11,7 @@
 # requests, each changed path enables the job groups whose code, inputs or
 # downstream callers can change:
 #
-#   spec           Specs, published vectors, linkage (x86-64, Crystal floor, AArch64)
+#   spec           Specs, published vectors, linkage (x86-64, Crystal floor, AArch64, Windows x86-64 SHA-512)
 #   constant_time  Valgrind secret taint, LLVM IR secret flow, dudect timing + replay
 #   rsa            RSA constant-time timing (4 jobs) and libcrypto RSA differential (2 jobs)
 #   ciphers        libcrypto cipher differentials (x86-64, portable, AArch64)
