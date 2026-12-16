@@ -209,16 +209,33 @@ Dir.mktmpdir("beryl-interop") do |work|
     results << { peer: peer, case_name: case_name, ok: missing.empty?, missing: missing.map(&:source) }
     status = missing.empty? ? "ok" : "FAILED (looked for #{missing.map(&:source).join(", ")})"
     puts format("%-34s %-46s %s", peer, case_name, status)
-    puts output.lines.last(15).map { |line| "    | #{line}" }.join unless missing.empty?
+    next if missing.empty?
+
+    # A tool prints its errors and alerts to stderr, ahead of the buffered
+    # report, so they are shown even when they fall outside the tail.
+    list_of_lines = output.lines
+    tail = list_of_lines.last(15)
+    list_of_errors = (list_of_lines - tail).select { |line| line.match?(/error|alert/i) }
+    puts (list_of_errors + tail).map { |line| "    | #{line}" }.join
   end
 
+  # Runs a cell against the Beryl example server. Its output is read as it
+  # comes, so the pipe never fills, and is shown after any cell that failed
+  # against it.
   with_beryl_server = lambda do |kind, extra, &block|
-    pid, port, = start_server([beryl_server, "--port", "0", "--certificate-chain", chain.(kind), "--private-key", key.(kind), *extra],
-                              ready: %r{listening on https://127\.0\.0\.1:(\d+)})
+    pid, port, reader = start_server([beryl_server, "--port", "0", "--certificate-chain", chain.(kind), "--private-key", key.(kind), *extra],
+                                     ready: %r{listening on https://127\.0\.0\.1:(\d+)})
+    server_output = Thread.new { reader.read.to_s }
+    recorded_count = results.size
     begin
       block.call(port)
     ensure
       stop_server(pid)
+      output = server_output.value
+      if results.drop(recorded_count).any? { |result| !result[:ok] }
+        puts "    the Beryl server's output:"
+        puts output.lines.last(30).map { |line| "    | #{line}" }.join
+      end
     end
   end
 
