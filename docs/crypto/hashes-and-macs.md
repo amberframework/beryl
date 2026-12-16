@@ -2,7 +2,7 @@
 
 `Beryl::Crypto` implements these standards in Crystal. Nothing here calls OpenSSL or any other C library.
 
-Status: milestones B1 (make it work) and F1 (make it fast) of the Beryl cryptography plan. The code passes every published vector listed below and agrees with OpenSSL 4.1.0 on millions of random inputs. It passes the three constant-time checks described under "How it is tested". Those gates, not an outside audit, decide when Beryl becomes a default, and every pull request must pass them to merge. Its speed next to OpenSSL 4.1.0 is under "Speed".
+Status: milestones B1 (make it work) and F1 (make it fast) of the Beryl cryptography plan. The code passes every published vector listed below and agrees with OpenSSL 4.1.0 on millions of random inputs. It passes the three constant-time checks described under "How it is tested". Those gates, not an outside audit, decide when Beryl becomes a default, and every pull request that touches these paths must pass them to merge. Its speed next to OpenSSL 4.1.0 is under "Speed".
 
 ## Which call to use
 
@@ -207,7 +207,7 @@ The portable code was not measured against OpenSSL here, because on this process
 
 The differential, the vector pin check and the benchmark are the only places this repository uses OpenSSL. The library requires none of it.
 
-CI (`.github/workflows/ci.yml`) runs the quick suite (on the code the processor selects, then on the portable code alone), the slow vectors, the linkage probe and all three constant-time checks on every pull request, on Linux x86-64, and the suite, the memory-checker run and the compiled-code check again on Linux AArch64. The differential runs on request (`workflow_dispatch`), because it takes one to two hours; it then runs three times: on Linux x86-64 with the code the processor selects, on Linux x86-64 with the portable code alone, and on Linux AArch64.
+CI (`.github/workflows/ci.yml`) runs the quick suite (on the code the processor selects, then on the portable code alone), the slow vectors, the linkage probe and all three constant-time checks on Linux x86-64, and the suite, the memory-checker run and the compiled-code check again on Linux AArch64, on pushes to `main`, release pull requests, and pull requests whose changed paths affect the hashes, MACs or shared core (`scripts/ci_changes.rb`; unit-spec-only changes run the spec and AArch64 suites without the timing job, and documentation-only changes skip compute jobs). The differential runs on request (`workflow_dispatch`), because it takes one to two hours; it then runs three times: on Linux x86-64 with the code the processor selects, on Linux x86-64 with the portable code alone, and on Linux AArch64.
 
 The compiled-code check is a taint analysis written for this code, one function at a time, and it was itself tested by planting leaks (an early-exit comparison in `verify`, a secret-dependent `raise` in a compression function, a secret-dependent `break` in PBKDF2): it reported each one. Assembly is opaque to that analysis, so the checker reads its text instead: every instruction must be on a list of instructions whose timing does not depend on their operands, the only conditional branch must close the loop on the count of blocks, and memory may be addressed only as a register plus a constant. That rule was tested the same way (a branch on a data register, a load indexed by a register, a division, a second write to the counting register): it reported each one. Its header states its limits.
 

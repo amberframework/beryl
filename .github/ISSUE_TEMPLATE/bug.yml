@@ -1,11 +1,11 @@
 name: Bug report
-description: Beryl gave a wrong result, refused valid input, crashed or ran slow.
-labels: ["bug"]
+description: Report a public correctness, compilation or performance problem.
+labels: ["kind:bug"]
 body:
   - type: markdown
     attributes:
       value: |
-        Thanks for the report. If it could leak a secret, let a forgery through or verify a chain that should fail, please report it privately through [SECURITY.md](https://github.com/amberframework/beryl/security/policy) instead.
+        If an input can crash or stall a reader, reveal a secret, allow a forgery or alteration, or validate an invalid certificate chain, please report it privately through [SECURITY.md](https://github.com/amberframework/beryl/security/policy) instead.
   - type: dropdown
     id: area
     attributes:
@@ -28,7 +28,7 @@ body:
         - Wrong result (differs from the standard or from OpenSSL)
         - Valid input refused
         - Slower than the docs say
-        - Crash or exception
+        - Unexpected error in a public test case
         - Compile error
     validations:
       required: true
@@ -75,3 +75,12 @@ body:
     attributes:
       label: Output or error
       render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: done
+    attributes:
+      label: What done looks like
+      description: Give a command or spec and its expected result for each check. A small example with the expected output also works.
+    validations:
+      required: true

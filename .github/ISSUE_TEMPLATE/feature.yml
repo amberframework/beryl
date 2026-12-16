@@ -1,6 +1,6 @@
 name: Algorithm or feature request
 description: An algorithm, format or feature Beryl should have.
-labels: ["enhancement"]
+labels: ["kind:enhancement"]
 body:
   - type: input
     id: feature
@@ -19,5 +19,12 @@ body:
     attributes:
       label: Where you would use it
       description: The app or protocol that needs it.
+    validations:
+      required: true
+  - type: textarea
+    id: done
+    attributes:
+      label: What done looks like
+      description: Give a command or spec and its expected result for each check. A small example with the expected output also works.
     validations:
       required: true

@@ -2,7 +2,7 @@
 
 `Beryl::Crypto` implements these standards in Crystal. Nothing here calls OpenSSL or any other C library.
 
-Status: milestone B3 (make it work) of the Beryl cryptography plan, and milestone F3 (speed: assembly field and RSA arithmetic on AArch64). Each section below lists the published vectors the code passes, its differential against OpenSSL, and its three constant-time checks. Those gates, not an outside audit, decide when Beryl becomes a default, and every pull request must pass them to merge.
+Status: milestone B3 (make it work) of the Beryl cryptography plan, and milestone F3 (speed: assembly field and RSA arithmetic on AArch64). Each section below lists the published vectors the code passes, its differential against OpenSSL, and its three constant-time checks. Those gates, not an outside audit, decide when Beryl becomes a default, and every pull request that touches these paths must pass them to merge.
 
 ## Elliptic curves
 
@@ -75,7 +75,7 @@ The slow suite (`--tag slow`) also runs the RFC 7748 iteration to 1,000,000 step
 
 #### Differential against OpenSSL
 
-`spec/differential/libcrypto_curve_differential_spec.cr`, against OpenSSL 4.1.0 on the build Mac and against the runner's OpenSSL on every pull request (x86-64 and AArch64):
+`spec/differential/libcrypto_curve_differential_spec.cr`, against OpenSSL 4.1.0 on the build Mac and against the runner's OpenSSL in CI on x86-64 and AArch64 (on pushes to `main`, release pull requests, and pull requests whose changed paths affect the curves or their vectors):
 
 | Algorithm | Cases | Altered cases | Mismatches |
 |---|---|---|---|
@@ -265,7 +265,7 @@ The Wycheproof files that carry private keys (`rsa_oaep_*`, `rsa_pkcs1_*_sig_gen
 
 #### Constant time, three methods
 
-- Timing (`spec/constant_time/rsa_timing_spec.cr`, dudect's method): the private operation at 2,048, 3,072 and 4,096 bits on a fixed input against random inputs, OAEP decoding of well-formed encodings against encodings broken at any place, and of encodings broken at the first byte against ones broken before the separator; |t| < 4.5. A planted early exit in OAEP decoding is reported. 200,000 measurements per class on the build Mac for each pull request, 50,000 in CI.
+- Timing (`spec/constant_time/rsa_timing_spec.cr`, dudect's method): the private operation at 2,048, 3,072 and 4,096 bits on a fixed input against random inputs, OAEP decoding of well-formed encodings against encodings broken at any place, and of encodings broken at the first byte against ones broken before the separator; |t| < 4.5. A planted early exit in OAEP decoding is reported. 200,000 measurements per class on the build Mac, 50,000 in CI when RSA or its inputs change (and on pushes to `main`).
 - Memory checker (`spec/probes/secret_taint.cr`, Linux CI): the Chinese remainder exponentiation with primes, exponents, coefficient, modulus and input all undefined to Memcheck at 2,048, 3,072 and 4,096 bits, the component check, and OAEP decoding under SHA-1 and SHA-256.
 - Compiled code (`spec/probes/secret_flow.cr`, `scripts/check_secret_flow.rb`): key construction, PKCS #1 v1.5 and PSS signing, and OAEP decryption. `MontgomeryArithmetic` is a secret-buffer module and the RSA key types are cipher objects to the checker. A planted table lookup indexed by an exponent byte (`leaky_table_selection`) is reported.
 

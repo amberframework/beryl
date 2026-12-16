@@ -81,6 +81,109 @@ describe TimingCheckReplay do
 end
 
 describe TimingLeakMeasurement do
+  describe ".recorded_measurements_per_class" do
+    it "rounds positive requests up to a whole number of half-batches" do
+      TimingLeakMeasurement.recorded_measurements_per_class(1_000).should eq(1_024_i64)
+      TimingLeakMeasurement.recorded_measurements_per_class(10_240).should eq(10_240_i64)
+    end
+
+    context "at the boundary: smallest positive request and Welch's t cutoff" do
+      it "rounds 1 to 512, 9_728 to 9_728 (below 10_000), and 9_729 to 10_240 (at least 10_000)" do
+        TimingLeakMeasurement.recorded_measurements_per_class(1).should eq(512_i64)
+        TimingLeakMeasurement.recorded_measurements_per_class(512).should eq(512_i64)
+        TimingLeakMeasurement.recorded_measurements_per_class(513).should eq(1_024_i64)
+        TimingLeakMeasurement.recorded_measurements_per_class(9_728).should eq(9_728_i64)
+        TimingLeakMeasurement.recorded_measurements_per_class(9_729).should eq(10_240_i64)
+        TimingLeakMeasurement::MINIMUM_MEASUREMENTS_FOR_VERDICT.should eq(9_729)
+      end
+    end
+
+    context "just past the boundary: zero and negative requests" do
+      it "refuses 0 and -1 with ArgumentError and does not claim streams in .for_stream" do
+        [0, -1].each do |invalid_count|
+          expected = "measurements_per_class must be positive, not #{invalid_count}"
+
+          error = expect_raises(ArgumentError) { TimingLeakMeasurement.recorded_measurements_per_class(invalid_count) }
+          error.message.should eq(expected)
+
+          init_error = expect_raises(ArgumentError) { TimingLeakMeasurement.new(invalid_count, Random::PCG32.new(1_u64, 92_u64)) }
+          init_error.message.should eq(expected)
+
+          stream_error = expect_raises(ArgumentError) { TimingLeakMeasurement.for_stream(invalid_count, 92_u64) }
+          stream_error.message.should eq(expected)
+        end
+
+        # Stream 92 remains unclaimed after the invalid requests above.
+        measurement, _ = TimingLeakMeasurement.for_stream(9_729, 92_u64)
+        measurement.replay.stream.should eq(92_u64)
+      end
+    end
+  end
+
+  describe "#run" do
+    it "runs at the smallest verdict-capable request (9_729 -> 10_240 observations) and detects a planted leak" do
+      measurement, _ = TimingLeakMeasurement.for_stream(9_729, 93_u64)
+      list_of_classes_in_batch = Array(Bool).new(TimingLeakMeasurement::BATCH_SIZE, false)
+      sink = 0_u64
+      fill_batch = ->(list_of_classes : Array(Bool)) do
+        list_of_classes.each_with_index { |is_second_class, slot| list_of_classes_in_batch[slot] = is_second_class }
+        nil
+      end
+      prepare = ->(_slot : Int32) { nil }
+
+      measurement.run(fill_batch, prepare) do |slot|
+        rounds = list_of_classes_in_batch[slot] ? 50 : 1_000
+        rounds.times { |index| sink = (sink &* 6364136223846793005_u64) &+ index }
+      end
+
+      sink.should_not eq(42_u64)
+      measurement.list_of_run_summaries.size.should eq(2)
+      measurement.list_of_run_summaries.each do |summary|
+        summary.first_class_count.should eq(10_240_i64)
+        summary.second_class_count.should eq(10_240_i64)
+        summary.signed_t.should be > TimingLeakMeasurement::LEAK_THRESHOLD
+      end
+      measurement.shows_no_leak?.should be_false
+    end
+
+    context "at the boundary: smallest verdict-capable count (9_729) with identical classes" do
+      it "records 10_240 observations per class and allows shows_no_leak? to pass" do
+        measurement, _ = TimingLeakMeasurement.for_stream(9_729, 94_u64)
+        fill_batch = ->(_list_of_classes : Array(Bool)) { nil }
+        prepare = ->(_slot : Int32) { nil }
+        sink = 0_u64
+
+        measurement.run(fill_batch, prepare) do |slot|
+          sink = (sink &* 6364136223846793005_u64) &+ slot.to_u64
+        end
+
+        sink.should_not eq(42_u64)
+        measurement.list_of_run_summaries.size.should be >= TimingLeakMeasurement::RUNS_TO_DECIDE
+        measurement.list_of_run_summaries.each do |summary|
+          summary.first_class_count.should eq(10_240_i64)
+          summary.second_class_count.should eq(10_240_i64)
+        end
+        measurement.shows_no_leak?.should be_true
+      end
+    end
+
+    context "just past the boundary: 9_728 requested observations (rounds to 9_728 < 10_000)" do
+      it "refuses to issue a statistical verdict with ArgumentError" do
+        measurement, _ = TimingLeakMeasurement.for_stream(9_728, 95_u64)
+        fill_batch = ->(_list_of_classes : Array(Bool)) { nil }
+        prepare = ->(_slot : Int32) { nil }
+
+        error = expect_raises(ArgumentError) do
+          measurement.run(fill_batch, prepare) { |_slot| }
+        end
+        error.message.should eq(
+          "measurements_per_class must be at least 9729 to record 10000 observations per class for Welch's t, not 9728"
+        )
+        measurement.shows_no_leak?.should be_false
+      end
+    end
+  end
+
   describe "#run_exactly" do
     it "measures every run asked for and gives a positive t when the first class is slower" do
       measurement, generator = TimingLeakMeasurement.for_stream(10_240, 90_u64)
@@ -102,11 +205,51 @@ describe TimingLeakMeasurement do
       measurement.list_of_run_summaries.size.should eq(3)
       measurement.list_of_absolute_t.size.should eq(3)
       measurement.list_of_run_summaries.each do |summary|
+        summary.first_class_count.should eq(10_240_i64)
+        summary.second_class_count.should eq(10_240_i64)
         summary.signed_t.should be > TimingLeakMeasurement::LEAK_THRESHOLD
         summary.first_class_mean_nanoseconds.should be > summary.second_class_mean_nanoseconds
       end
       measurement.shows_no_leak?.should be_false
       measurement.replay.stream.should eq(90_u64)
+    end
+
+    context "at the boundary: count-only studies below the 10_000-observation Welch's t threshold" do
+      it "rounds 1_000 to 1_024 and 9_728 to 9_728 without returning a clean shows_no_leak? verdict" do
+        fill_batch = ->(_list_of_classes : Array(Bool)) { nil }
+        prepare = ->(_slot : Int32) { nil }
+
+        small_measurement, _ = TimingLeakMeasurement.for_stream(1_000, 91_u64)
+        small_measurement.run_exactly(2, fill_batch, prepare) { |_slot| }
+        small_measurement.list_of_run_summaries.each do |summary|
+          summary.first_class_count.should eq(1_024_i64)
+          summary.second_class_count.should eq(1_024_i64)
+        end
+        small_measurement.shows_no_leak?.should be_false
+
+        cutoff_measurement, _ = TimingLeakMeasurement.for_stream(9_728, 96_u64)
+        cutoff_measurement.run_exactly(2, fill_batch, prepare) { |_slot| }
+        cutoff_measurement.list_of_run_summaries.each do |summary|
+          summary.first_class_count.should eq(9_728_i64)
+          summary.second_class_count.should eq(9_728_i64)
+        end
+        cutoff_measurement.shows_no_leak?.should be_false
+      end
+    end
+
+    context "just past the boundary: nonpositive run_count" do
+      it "refuses 0 and -1 with ArgumentError" do
+        measurement = TimingLeakMeasurement.new(1_000, Random::PCG32.new(1_u64, 97_u64))
+        fill_batch = ->(_list_of_classes : Array(Bool)) { nil }
+        prepare = ->(_slot : Int32) { nil }
+
+        [0, -1].each do |invalid_runs|
+          error = expect_raises(ArgumentError) do
+            measurement.run_exactly(invalid_runs, fill_batch, prepare) { |_slot| }
+          end
+          error.message.should eq("run_count must be positive, not #{invalid_runs}")
+        end
+      end
     end
   end
 end
