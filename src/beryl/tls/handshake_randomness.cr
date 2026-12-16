@@ -98,7 +98,7 @@ module Beryl::TLS
     # `illegal_parameter` for a share of another length or form, and for
     # one the block refuses: off the curve, a coordinate not below p, or
     # the point at infinity.
-    def self.decode_uncompressed_point(peer_key_exchange : Bytes, group_name : String, bytesize : Int32, & : Bytes -> K) : K forall K
+    def self.decode_uncompressed_point(peer_key_exchange : Bytes, group_name : String, bytesize : UInt8, & : Bytes -> K) : K forall K
       unless peer_key_exchange.size == bytesize && peer_key_exchange.first? == 4
         raise Error.new("a #{group_name} share that is not an uncompressed point of #{bytesize} bytes", AlertDescription::IllegalParameter)
       end
@@ -344,7 +344,7 @@ module Beryl::TLS
 
     def shared_secret(peer_key_exchange : Bytes) : Bytes
       refuse_if_wiped
-      peer = KeyExchange.decode_uncompressed_point(peer_key_exchange, "secp256r1", 65) do |encoded|
+      peer = KeyExchange.decode_uncompressed_point(peer_key_exchange, "secp256r1", 65_u8) do |encoded|
         Crypto::V1::P256::PublicKey.new(encoded)
       end
       @private_key.shared_secret(peer)
@@ -367,7 +367,7 @@ module Beryl::TLS
   # HelloRetryRequest.
   class Secp384r1Exchange < KeyExchange
     # The size of an uncompressed P-384 point.
-    SHARE_BYTESIZE = 1 + 2 * Crypto::V1::P384::Arithmetic::BYTESIZE
+    SHARE_BYTESIZE = (1 + 2 * Crypto::V1::P384::Arithmetic::BYTESIZE).to_u8
 
     # Creates a secp384r1 exchange holding *private_key*.
     def initialize(@private_key : Crypto::V1::P384::PrivateKey)

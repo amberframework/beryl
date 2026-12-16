@@ -497,16 +497,17 @@ end
 
 describe Beryl::Crypto::Compatibility::AdvancedEncryptionStandardInCipherBlockChainingMode::Encryption do
   describe ".output_bytesize_for" do
-    it "returns the complete block bytes emitted for buffered plus new bytes" do
-      AESCBC::Encryption.output_bytesize_for(5, 27).should eq(32)
+    it "returns the complete block bytes emitted for buffered plus new bytes, as a UInt32" do
+      AESCBC::Encryption.output_bytesize_for(5, 27).should be_a(UInt32)
+      AESCBC::Encryption.output_bytesize_for(5, 27).should eq(32_u32)
     end
 
     context "at the boundary: zero bytes and largest chunk whose output fits in Int32::MAX" do
       it "emits 0 for 0+15 bytes and 2,147,483,632 for pending 15 + (Int32::MAX - 15) and pending 1 + (Int32::MAX - 1)" do
-        AESCBC::Encryption.output_bytesize_for(0, 0).should eq(0)
-        AESCBC::Encryption.output_bytesize_for(0, 15).should eq(0)
-        AESCBC::Encryption.output_bytesize_for(15, Int32::MAX - 15).should eq(2_147_483_632)
-        AESCBC::Encryption.output_bytesize_for(1, Int32::MAX - 1).should eq(2_147_483_632)
+        AESCBC::Encryption.output_bytesize_for(0, 0).should eq(0_u32)
+        AESCBC::Encryption.output_bytesize_for(0, 15).should eq(0_u32)
+        AESCBC::Encryption.output_bytesize_for(15, Int32::MAX - 15).should eq(2_147_483_632_u32)
+        AESCBC::Encryption.output_bytesize_for(1, Int32::MAX - 1).should eq(2_147_483_632_u32)
       end
     end
 
@@ -574,20 +575,22 @@ end
 
 describe Beryl::Crypto::Compatibility::AdvancedEncryptionStandardInCipherBlockChainingMode::Decryption do
   describe ".output_bytesize_for" do
-    it "holds back the last block for PKCS#7 and emits all complete blocks for padding: :none" do
-      AESCBC::Decryption.output_bytesize_for(16, 16, AESCBC::Padding::PKCS7).should eq(16)
-      AESCBC::Decryption.output_bytesize_for(0, 16, AESCBC::Padding::None).should eq(16)
+    it "holds back the last block for PKCS#7 and emits all complete blocks for padding: :none, as a UInt32" do
+      AESCBC::Decryption.output_bytesize_for(16, 16, AESCBC::Padding::PKCS7).should be_a(UInt32)
+      AESCBC::Decryption.output_bytesize_for(0, 16, AESCBC::Padding::None).should be_a(UInt32)
+      AESCBC::Decryption.output_bytesize_for(16, 16, AESCBC::Padding::PKCS7).should eq(16_u32)
+      AESCBC::Decryption.output_bytesize_for(0, 16, AESCBC::Padding::None).should eq(16_u32)
     end
 
     context "at the boundary: retained block pushes intermediate sum past Int32::MAX while emitted output fits" do
       it "emits 2,147,483,632 for PKCS#7 pending 16 + (Int32::MAX - 15) and for unpadded pending 15 + (Int32::MAX - 15)" do
-        AESCBC::Decryption.output_bytesize_for(0, 0, AESCBC::Padding::PKCS7).should eq(0)
-        AESCBC::Decryption.output_bytesize_for(0, 16, AESCBC::Padding::PKCS7).should eq(0)
-        AESCBC::Decryption.output_bytesize_for(0, 0, AESCBC::Padding::None).should eq(0)
+        AESCBC::Decryption.output_bytesize_for(0, 0, AESCBC::Padding::PKCS7).should eq(0_u32)
+        AESCBC::Decryption.output_bytesize_for(0, 16, AESCBC::Padding::PKCS7).should eq(0_u32)
+        AESCBC::Decryption.output_bytesize_for(0, 0, AESCBC::Padding::None).should eq(0_u32)
 
         # 16 + 2,147,483,632 = 2,147,483,648 (exceeds Int32::MAX), yet holding back 16 bytes emits 2,147,483,632 <= Int32::MAX.
-        AESCBC::Decryption.output_bytesize_for(16, Int32::MAX - 15, AESCBC::Padding::PKCS7).should eq(2_147_483_632)
-        AESCBC::Decryption.output_bytesize_for(15, Int32::MAX - 15, AESCBC::Padding::None).should eq(2_147_483_632)
+        AESCBC::Decryption.output_bytesize_for(16, Int32::MAX - 15, AESCBC::Padding::PKCS7).should eq(2_147_483_632_u32)
+        AESCBC::Decryption.output_bytesize_for(15, Int32::MAX - 15, AESCBC::Padding::None).should eq(2_147_483_632_u32)
       end
     end
 
