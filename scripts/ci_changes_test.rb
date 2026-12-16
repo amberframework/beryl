@@ -435,7 +435,7 @@ class CiChangesUnitAndBoundaryTest < Minitest::Test
     ci_path = File.join(REPOSITORY_ROOT, ".github/workflows/ci.yml")
     ci_yaml = load_yaml_with_aliases(File.read(ci_path, encoding: "UTF-8"))
     compute_jobs = ci_yaml.fetch("jobs").select { |_job_id, job| Array(job["needs"]).include?("changes") }
-    assert_equal 23, compute_jobs.size
+    assert_equal 24, compute_jobs.size
 
     Dir.mktmpdir("ci-changes-fallback-") do |dir|
       git(dir, "init", "-q")
@@ -723,11 +723,11 @@ class CiChangesUnitAndBoundaryTest < Minitest::Test
 
       # With MERGE_SHA unset on this divergent rename fixture, the selector must NOT
       # silently drop back to branch-only paths (`spec` alone) — it must fall back to
-      # all eight groups, `complete=true`, and select all 23 compute jobs in ci.yml.
+      # all eight groups, `complete=true`, and select all 24 compute jobs in ci.yml.
       ci_path = File.join(REPOSITORY_ROOT, ".github/workflows/ci.yml")
       ci_yaml = load_yaml_with_aliases(File.read(ci_path, encoding: "UTF-8"))
       compute_jobs = ci_yaml.fetch("jobs").select { |_job_id, job| Array(job["needs"]).include?("changes") }
-      assert_equal 23, compute_jobs.size
+      assert_equal 24, compute_jobs.size
 
       no_merge_env = {
         "EVENT_NAME" => "pull_request",
@@ -979,7 +979,7 @@ class CiChangesUnitAndBoundaryTest < Minitest::Test
       needs = Array(job["needs"])
       needs.include?("changes")
     end
-    assert_equal 23, compute_jobs.size
+    assert_equal 24, compute_jobs.size
 
     required_jobs = compute_jobs.values.select { |job| REQUIRED_MAIN_STATUS_CHECKS.include?(job["name"]) }
     assert_equal REQUIRED_MAIN_STATUS_CHECKS.sort, required_jobs.map { |job| job["name"] }.sort
