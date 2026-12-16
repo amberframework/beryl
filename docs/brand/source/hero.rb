@@ -107,7 +107,7 @@ THEMES.each do |name, theme|
         #{text_at('Fraunces-600', 36, -0.005, 'Cryptography in pure Crystal.', left: left, baseline: 192, fill: theme[:text])}
         #{text_at('Fraunces-600', 36, -0.005, 'No OpenSSL linked.', left: left, baseline: 236, fill: theme[:text])}
         #{text_at('Manrope-500', 17.5, 0, 'Hashes, AEADs, Ed25519, X25519, P-256, P-384, RSA and X.509.', left: left + 1, baseline: 274, fill: theme[:muted])}
-        #{text_at('Manrope-500', 17.5, 0, 'Checked against OpenSSL and for constant time on every PR.', left: left + 1, baseline: 298, fill: theme[:muted])}
+        #{text_at('Manrope-500', 17.5, 0, 'Checked against OpenSSL and for constant time on every merge.', left: left + 1, baseline: 298, fill: theme[:muted])}
 
         <!-- the live digest -->
         <rect x="#{left}" y="#{strip_top}" width="#{strip_width}" height="#{strip_height}" rx="14" fill="#{theme[:strip]}" stroke="#{theme[:edge]}" stroke-width="1.2"/>
