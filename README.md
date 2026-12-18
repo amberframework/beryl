@@ -47,7 +47,7 @@ Beryl::Certificates.verify_server_chain(chain, hostname: "example.com") # => the
 
 The calls on `Beryl::Crypto` always use the algorithm Beryl recommends today. `Beryl::Crypto::V1` names each algorithm exactly, and `Beryl::Crypto::Compatibility` holds the old ones that existing formats still need.
 
-**Platforms:** Linux on x86-64 and AArch64, macOS on Apple Silicon, and Windows on x86-64. Intel Macs (macOS on x86-64) are not supported since 0.2.13.
+**Platforms:** Linux on x86-64 and AArch64, and macOS on Apple Silicon. On Windows x86-64, CI runs only the SHA-384/512 hash specs and NIST CAVP SHA vectors; the rest of Beryl is untested there, and `TrustStore.system` reads Unix bundle paths only, so set `SSL_CERT_FILE`. Intel Macs (macOS on x86-64) are not supported since 0.2.13.
 
 > [!NOTE]
 > Beryl is opt-in today. It becomes a default in Amber once its own gates pass, and every pull request must pass the gates that cover its changed paths to merge (pushes to `main` and release pull requests run them all). Beryl has the hashes, MACs, AEADs, public-key algorithms and certificate validation below, and TLS 1.3 as a client and a server ([docs/tls.md](docs/tls.md), [CHANGELOG.md](CHANGELOG.md)).

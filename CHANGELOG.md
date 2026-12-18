@@ -57,11 +57,11 @@ use a key after `wipe`, build `TLS::Limits` or call
   the point length as `UInt8`, and `TLS::Secp384r1Exchange::SHARE_BYTESIZE`
   is `97_u8`.
 - Intel Macs (macOS on x86-64) are not supported as of 0.2.13: Beryl
-  supports Linux on x86-64 and AArch64, macOS on Apple Silicon, and
-  Windows on x86-64. CI no longer runs a macOS x86-64 job. The x86-64
-  SHA-384/512 assembly crashed on Intel Macs (#286, in 0.2.12 too), so a
-  build for one hashes with the portable code; that build is not tested.
-  Linux and Windows x86-64 keep the assembly.
+  supports Linux on x86-64 and AArch64 and macOS on Apple Silicon, and CI
+  runs the SHA-384/512 hash specs on Windows x86-64. CI no longer runs a
+  macOS x86-64 job. The x86-64 SHA-384/512 assembly crashed on Intel Macs
+  (#286, in 0.2.12 too), so a build for one hashes with the portable code;
+  that build is not tested. Linux and Windows x86-64 keep the assembly.
 - `Edwards25519Group` builds its 64 base-point window tables in place and
   reads them through a pointer, without copying `StaticArray` values; the
   constant's type and values are unchanged (#258).
