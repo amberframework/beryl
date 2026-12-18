@@ -74,19 +74,6 @@ describe "Beryl hashes on the processor's SHA instructions" do
     {% end %}
   end
 
-  # The x86-64 SHA-512 assembly crashes on macOS (amberframework/beryl#286),
-  # so a macOS x86-64 build hashes SHA-384 and SHA-512 with the portable
-  # code whatever the processor has. CI runs this on macos-15-intel.
-  {% if flag?(:x86_64) && flag?(:darwin) %}
-    it "picks the portable SHA-512 code on macOS x86-64 (#286)" do
-      Beryl::Crypto::V1::SecureHashWith64BitWords::HAS_VECTOR_MESSAGE_SCHEDULE.should be_false
-      Beryl::Crypto::V1::SecureHashWith64BitWords.compression_in_use.should eq("portable code")
-      Beryl::Crypto::V1::SHA512.digest("abc".to_slice).hexstring.should eq(
-        "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a" \
-        "2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f")
-    end
-  {% end %}
-
   # The x86-64 SHA-512 code mixes two blocks per statement and the last one
   # alone, so every count of blocks from 1 to 33, and every length one or
   # two bytes either side of a block boundary, takes a different mix of the

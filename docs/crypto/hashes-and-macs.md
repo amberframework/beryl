@@ -133,7 +133,7 @@ Every SHA hash runs on the processor's own SHA instructions where the processor 
 | Linux on AArch64 | ARMv8 SHA1 and SHA2 instructions | ARMv8.2 SHA512 instructions | `getauxval(AT_HWCAP)`, each of the three on its own bit |
 | Linux on x86-64 | SHA extensions (SHA-NI) | AVX2 (or AVX-512) message schedule with BMI2 rounds | CPUID |
 | Windows on x86-64 | portable code | AVX2 (or AVX-512) message schedule with BMI2 rounds | CPUID |
-| macOS on x86-64 (Intel) | portable code | portable code: the assembly crashes there ([#286](https://github.com/amberframework/beryl/issues/286)) | |
+| macOS on x86-64 (Intel) | not supported since 0.2.13 | not supported since 0.2.13 | |
 | Anything else, or built with `-Dberyl_portable_hashes` | portable code | portable code | |
 
 MD5 is portable code on every platform; no processor has MD5 instructions.

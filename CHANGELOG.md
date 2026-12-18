@@ -6,10 +6,10 @@ Wiped keys now refuse to be used, AES-GCM enforces the NIST limits for
 short tags and non-12-byte nonces, a TLS server refuses `oid_filters` in a
 ClientHello, the Edwards25519 base-point tables are built in place,
 boundary specs cover the remaining RFC 8446, RFC 5280, X.690 DER and
-RFC 7468 PEM limits, and Intel Macs hash SHA-384 and SHA-512 with the
-portable code. Read the upgrade notes below if you call `AESGCM` with 4- or
-8-byte tags or non-12-byte nonces, encrypt more than `Int32::MAX` bytes
-with an AEAD, use a key after `wipe`, build `TLS::Limits` or call
+RFC 7468 PEM limits, and Intel Macs are no longer supported. Read the
+upgrade notes below if you call `AESGCM` with 4- or 8-byte tags or
+non-12-byte nonces, encrypt more than `Int32::MAX` bytes with an AEAD,
+use a key after `wipe`, build `TLS::Limits` or call
 `TLS::KeySchedule.expand_label`, run a TLS server whose clients send
 `oid_filters`, or use the Compatibility AES-CBC/CTR size helpers.
 
@@ -56,12 +56,12 @@ with an AEAD, use a key after `wipe`, build `TLS::Limits` or call
   `.to_u64`. The internal `TLS::KeyExchange.decode_uncompressed_point` takes
   the point length as `UInt8`, and `TLS::Secp384r1Exchange::SHARE_BYTESIZE`
   is `97_u8`.
-- macOS on x86-64 (Intel) hashes SHA-384, SHA-512, SHA-512/224 and
-  SHA-512/256 with the portable code. The x86-64 assembly crashed there
-  (signal 11, #286), in 0.2.12 as well; it stays on Linux and Windows
-  x86-64, where CI runs it. An Intel Mac that crashed hashing with SHA-384
-  or SHA-512 (an Ed25519 signature, HMAC-SHA-512, a TLS SHA-384 suite) works
-  on 0.2.13.
+- Intel Macs (macOS on x86-64) are not supported as of 0.2.13: Beryl
+  supports Linux on x86-64 and AArch64, macOS on Apple Silicon, and
+  Windows on x86-64. CI no longer runs a macOS x86-64 job. The x86-64
+  SHA-384/512 assembly crashed on Intel Macs (#286, in 0.2.12 too), so a
+  build for one hashes with the portable code; that build is not tested.
+  Linux and Windows x86-64 keep the assembly.
 - `Edwards25519Group` builds its 64 base-point window tables in place and
   reads them through a pointer, without copying `StaticArray` values; the
   constant's type and values are unchanged (#258).
@@ -69,10 +69,9 @@ with an AEAD, use a key after `wipe`, build `TLS::Limits` or call
   key schedule (#235, #249), RFC 5280 limits (#251), and X.690 DER and
   RFC 7468 PEM limits (#250).
 - CI: pushes to `main` queue without canceling one another (#269); the
-  SHA-384/512 assembly runs on Windows x86-64, and a manual dispatch, which
-  a release runs, checks the hashes on macOS x86-64 (#281, #286); a failed
-  interop cell prints the server's output (#282); the CNSA 2.0
-  `unknown_ca` spec holds its verifier clock still (#278).
+  SHA-384/512 assembly runs on Windows x86-64 (#281); a failed interop
+  cell prints the server's output (#282); the CNSA 2.0 `unknown_ca` spec
+  holds its verifier clock still (#278).
 - Docs: the contributor guide and issue forms (#272, #276), private
   reporting for reader crashes (#275), the README brand art (#277), and
   corrections in the TLS and cipher API docs (#279).

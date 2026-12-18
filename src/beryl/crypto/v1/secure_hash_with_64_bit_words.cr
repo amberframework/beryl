@@ -85,10 +85,10 @@ module Beryl::Crypto::V1
     # Whether `compress` runs the x86-64 assembly with the vector message
     # schedule (`X8664HashInstructions.compress_sha512_blocks`): on a
     # processor with AVX2, BMI1 and BMI2, unless the program was compiled
-    # with `-Dberyl_portable_hashes`. macOS on x86-64 runs the portable code:
-    # the assembly crashes there (signal 11, amberframework/beryl#286), so it
-    # stays on the x86-64 targets CI runs it on, Linux and Windows, until
-    # #286 fixes it for macOS.
+    # with `-Dberyl_portable_hashes`, or for macOS. Intel Macs are not
+    # supported since 0.2.13, and the assembly crashed there
+    # (amberframework/beryl#286); a build for one gets the portable code
+    # rather than that crash. Linux and Windows x86-64 keep the assembly.
     {% if flag?(:x86_64) && !flag?(:darwin) && !flag?(:beryl_portable_hashes) %}
       HAS_VECTOR_MESSAGE_SCHEDULE = ProcessorFeatures::HAS_AVX2 && ProcessorFeatures::HAS_BIT_MANIPULATION_INSTRUCTIONS
     {% else %}
