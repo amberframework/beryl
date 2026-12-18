@@ -449,13 +449,15 @@ jobs:
         if: steps.selection.outputs.avx512 == 'true'
         run: crystal spec -Dberyl_without_avx512 spec/beryl/crypto/hash_function_spec.cr spec/beryl/crypto/cavp_secure_hash_spec.cr
 
-  # The same checks on macOS x86-64 (Intel), the other hosted non-Linux
-  # x86-64 target. Hosted macOS runners are a release step: this job runs on
-  # a tag, a release/** push or a manual dispatch, never on a pull request
-  # or a push to main.
+  # The hash checks on macOS x86-64 (Intel), the other hosted non-Linux
+  # x86-64 target. macOS x86-64 runs the portable SHA-512 code, because the
+  # assembly crashes there (#286); this job checks that the build picks it
+  # and that it hashes right. Hosted macOS runners are a release step: this
+  # workflow runs on push only for main, so this job runs on a manual
+  # dispatch, which a release starts on the commit it tags.
   sha512-assembly-macos-intel:
-    name: SHA-384/512 assembly on macOS x86-64 (release and manual runs)
-    if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (startsWith(github.ref, 'refs/tags/') || startsWith(github.ref, 'refs/heads/release/'))) }}
+    name: SHA-384/512 portable code on macOS x86-64 (manual runs, #286)
+    if: ${{ github.event_name == 'workflow_dispatch' }}
     runs-on: macos-15-intel
     timeout-minutes: 30
     steps:
@@ -467,16 +469,15 @@ jobs:
         run: shards install --frozen --skip-postinstall --skip-executables
       - name: Fetch the published vectors kept out of git (checked by sha256)
         run: ruby scripts/fetch_vectors.rb --missing
-      - name: The runner selects the SHA-512 assembly, not the portable code
+      - name: The runner selects the portable SHA-512 code, not the assembly (#286)
         run: |
           selected=$(crystal eval 'require "./src/beryl"; puts Beryl::Crypto::V1::SecureHashWith64BitWords.compression_in_use')
           echo "SHA-512 compression on this runner: $selected"
-          case "$selected" in
-            "AVX-512 message schedule with BMI2 rounds"|"AVX2 message schedule with BMI2 rounds") ;;
-            *) echo "::error::expected the x86-64 SHA-512 assembly, got: $selected"; exit 1 ;;
-          esac
-      - name: Hash specs and NIST CAVP SHA vectors, with the processor's widest schedule
-        run: crystal spec spec/beryl/crypto/hash_function_spec.cr spec/beryl/crypto/cavp_secure_hash_spec.cr
+          if [ "$selected" != "portable code" ]; then
+            echo "::error::expected the portable SHA-512 code on macOS x86-64 (#286), got: $selected"; exit 1
+          fi
+      - name: Hash specs, the processor-selection spec and NIST CAVP SHA vectors, on the portable code
+        run: crystal spec spec/beryl/crypto/hash_function_spec.cr spec/beryl/crypto/processor_instructions_spec.cr spec/beryl/crypto/cavp_secure_hash_spec.cr
 
   # Each required status check of main has its own literal job name (not a
   # matrix cell), so when `if:` skips a job GitHub emits `skipped` under the
