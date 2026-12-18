@@ -449,35 +449,6 @@ jobs:
         if: steps.selection.outputs.avx512 == 'true'
         run: crystal spec -Dberyl_without_avx512 spec/beryl/crypto/hash_function_spec.cr spec/beryl/crypto/cavp_secure_hash_spec.cr
 
-  # The same checks on macOS x86-64 (Intel), the other hosted non-Linux
-  # x86-64 target. Hosted macOS runners are a release step: this job runs on
-  # a tag, a release/** push or a manual dispatch, never on a pull request
-  # or a push to main.
-  sha512-assembly-macos-intel:
-    name: SHA-384/512 assembly on macOS x86-64 (release and manual runs)
-    if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (startsWith(github.ref, 'refs/tags/') || startsWith(github.ref, 'refs/heads/release/'))) }}
-    runs-on: macos-15-intel
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-      - uses: crystal-lang/install-crystal@d8ef131ecec0352ce0e39b81b0a6d95def58fe2f # v1
-        with:
-          crystal: 1.21.0
-      - name: Install dependencies
-        run: shards install --frozen --skip-postinstall --skip-executables
-      - name: Fetch the published vectors kept out of git (checked by sha256)
-        run: ruby scripts/fetch_vectors.rb --missing
-      - name: The runner selects the SHA-512 assembly, not the portable code
-        run: |
-          selected=$(crystal eval 'require "./src/beryl"; puts Beryl::Crypto::V1::SecureHashWith64BitWords.compression_in_use')
-          echo "SHA-512 compression on this runner: $selected"
-          case "$selected" in
-            "AVX-512 message schedule with BMI2 rounds"|"AVX2 message schedule with BMI2 rounds") ;;
-            *) echo "::error::expected the x86-64 SHA-512 assembly, got: $selected"; exit 1 ;;
-          esac
-      - name: Hash specs and NIST CAVP SHA vectors, with the processor's widest schedule
-        run: crystal spec spec/beryl/crypto/hash_function_spec.cr spec/beryl/crypto/cavp_secure_hash_spec.cr
-
   # Each required status check of main has its own literal job name (not a
   # matrix cell), so when `if:` skips a job GitHub emits `skipped` under the
   # exact required check name instead of an unexpanded `${{ matrix.* }}` label.

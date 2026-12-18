@@ -47,6 +47,8 @@ Beryl::Certificates.verify_server_chain(chain, hostname: "example.com") # => the
 
 The calls on `Beryl::Crypto` always use the algorithm Beryl recommends today. `Beryl::Crypto::V1` names each algorithm exactly, and `Beryl::Crypto::Compatibility` holds the old ones that existing formats still need.
 
+**Platforms:** Linux on x86-64 and AArch64, and macOS on Apple Silicon. On Windows x86-64, CI runs only the SHA-384/512 hash specs and NIST CAVP SHA vectors; the rest of Beryl is untested there, and `TrustStore.system` reads Unix bundle paths only, so set `SSL_CERT_FILE`. Intel Macs (macOS on x86-64) are not supported since 0.2.13.
+
 > [!NOTE]
 > Beryl is opt-in today. It becomes a default in Amber once its own gates pass, and every pull request must pass the gates that cover its changed paths to merge (pushes to `main` and release pull requests run them all). Beryl has the hashes, MACs, AEADs, public-key algorithms and certificate validation below, and TLS 1.3 as a client and a server ([docs/tls.md](docs/tls.md), [CHANGELOG.md](CHANGELOG.md)).
 
@@ -182,7 +184,7 @@ flowchart LR
     class ct gate
 ```
 
-CI ([ci.yml](.github/workflows/ci.yml)) runs the complete suite on Linux x86-64 and Linux AArch64 on pushes to `main` (at most one running and one pending for the newest commit, never canceling a `main` run mid-flight), manual dispatch, release-branch pull request, and shared-core change (with the hash differential on request, below); other pull requests run every check affected by their changed paths ([scripts/ci_changes.rb](scripts/ci_changes.rb)) and fall back to the complete suite if selection fails. The SHA-384 and SHA-512 x86-64 assembly also runs on Windows x86-64 (hash specs and NIST CAVP SHA vectors, after a check that the runner selects the assembly) whenever the Linux spec jobs run, and on macOS x86-64 on a manual dispatch, which a release runs on the commit it tags.
+CI ([ci.yml](.github/workflows/ci.yml)) runs the complete suite on Linux x86-64 and Linux AArch64 on pushes to `main` (at most one running and one pending for the newest commit, never canceling a `main` run mid-flight), manual dispatch, release-branch pull request, and shared-core change (with the hash differential on request, below); other pull requests run every check affected by their changed paths ([scripts/ci_changes.rb](scripts/ci_changes.rb)) and fall back to the complete suite if selection fails. The SHA-384 and SHA-512 x86-64 assembly also runs on Windows x86-64 (hash specs and NIST CAVP SHA vectors, after a check that the runner selects the assembly) whenever the Linux spec jobs run.
 
 - **Published vectors and Wycheproof.** 4,957 cases for the hashes and MACs, 2,957 for the curves, the NIST CAVP and Wycheproof files for the ciphers and RSA, and 5,947 Wycheproof cases whose keys are read from DER. Every vector file is pinned by sha256 and checked again before it is read.
 - **x509-limbo.** Of its 9,807 cases, 9,799 run and every one matches its expected result, the six ML-DSA cases of RFC 9881 among them; the 8 skipped are printed with the reason.
