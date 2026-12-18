@@ -42,6 +42,14 @@ describe Beryl::Encoding::PrivacyEnhancedMail do
     end
 
     context "at the boundary: the shortest body and a text exactly at its limit" do
+      it "decodes an empty and a blank body to no bytes, as PEM.encode(Bytes.empty) writes them (CERT-14)" do
+        {"", " \t"}.each do |body|
+          PEM.decode_blocks(block_around(body)).should eq([PEM::Block.new("A", Bytes.empty)])
+        end
+        empty_block = PEM.encode(Bytes.empty, label: "A")
+        PEM.decode(empty_block, label: "A").should eq([Bytes.empty])
+      end
+
       it "decodes one quartet with two padding characters to one byte" do
         PEM.decode_blocks(block_around("AA==")).should eq([PEM::Block.new("A", Bytes[0])])
       end
@@ -52,15 +60,7 @@ describe Beryl::Encoding::PrivacyEnhancedMail do
       end
     end
 
-    context "just past the boundary: empty, non-ASCII, misplaced padding, oversized and unterminated input" do
-      it "refuses an empty body and a blank one" do
-        {"", " \t"}.each do |body|
-          expect_raises(Beryl::Encoding::MalformedEncoding, "a block has no base64 data (before line 3)") do
-            PEM.decode_blocks(block_around(body))
-          end
-        end
-      end
-
+    context "just past the boundary: non-ASCII, misplaced padding, oversized and unterminated input" do
       it "refuses a non-ASCII byte in a body" do
         expect_raises(Beryl::Encoding::MalformedEncoding, "a block holds a non-ASCII base64 byte (before line 3)") do
           PEM.decode_blocks(block_around("AA\xffA"))

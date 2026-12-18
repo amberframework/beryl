@@ -188,8 +188,6 @@ describe Beryl::Certificates::TrustStore do
         "an embedded null byte"  => "AA\0A",
         "an invalid UTF-8 byte"  => "AA\xffA",
         "a URL-safe character"   => "AA_A",
-        "a missing body"         => "",
-        "a blank body"           => " \t\r\n\t",
       }.each do |description, body|
         it "records the file with #{description} as malformed and keeps only the two neighboring anchors" do
           with_directory do |directory|
@@ -214,16 +212,20 @@ describe Beryl::Certificates::TrustStore do
         end
       end
 
-      it "names the file for malformed DER but keeps its independently decoded anchors" do
-        with_directory do |directory|
-          path = directory / "00000001.0"
-          File.write(path, ROOT_PEMS[0] + "-----BEGIN CERTIFICATE-----\nAA==\n-----END CERTIFICATE-----\n")
-          Log.capture("beryl.certificates", :debug) do |logs|
-            anchors_of(TrustStore.from_directory(directory.to_s)).should eq(anchors_of(TrustStore.from_pem(ROOT_PEMS[0])))
-            logs.next(:debug, /skipped a trust anchor in .*00000001\.0: the certificate is malformed/)
-            recorded = logs.entry.exception.should be_a(Beryl::Certificates::MalformedCertificate)
-            logs.entry.message.should eq("skipped a trust anchor in #{recorded.message}")
-            logs.empty
+      # An empty or blank body is valid PEM (CERT-14) holding empty DER, so
+      # like any unreadable DER it skips that one anchor, not the file.
+      {"one byte of DER" => "AA==", "a missing body" => "", "a blank body" => " \t\r\n\t"}.each do |description, body|
+        it "names the file for malformed DER (#{description}) but keeps its independently decoded anchors" do
+          with_directory do |directory|
+            path = directory / "00000001.0"
+            File.write(path, ROOT_PEMS[0] + "-----BEGIN CERTIFICATE-----\n#{body}\n-----END CERTIFICATE-----\n")
+            Log.capture("beryl.certificates", :debug) do |logs|
+              anchors_of(TrustStore.from_directory(directory.to_s)).should eq(anchors_of(TrustStore.from_pem(ROOT_PEMS[0])))
+              logs.next(:debug, /skipped a trust anchor in .*00000001\.0: the certificate is malformed/)
+              recorded = logs.entry.exception.should be_a(Beryl::Certificates::MalformedCertificate)
+              logs.entry.message.should eq("skipped a trust anchor in #{recorded.message}")
+              logs.empty
+            end
           end
         end
       end

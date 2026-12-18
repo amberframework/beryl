@@ -123,9 +123,6 @@ module Beryl::Encoding
         raise MalformedEncoding.new("a block holds a non-ASCII base64 byte (before line #{line_index + 1})")
       end
       compact = body.includes?(' ') || body.includes?('\t') ? body.delete(" \t") : body
-      if compact.empty?
-        raise MalformedEncoding.new("a block has no base64 data (before line #{line_index + 1})")
-      end
       unless compact.each_char.all? { |character| character.ascii_alphanumeric? || character == '+' || character == '/' || character == '=' }
         raise MalformedEncoding.new("a block holds a character that is not base64 (before line #{line_index + 1})")
       end

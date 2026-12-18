@@ -16,11 +16,9 @@
   `TrustStore.from_pem` accepts `largest_text_bytesize : UInt32` (default
   4 MiB, 1 through `Int32::MAX`).
 - Upgrade note — stricter PEM bodies in `Encoding::PEM.decode_blocks`
-  (and so `decode`, `TrustStore.from_pem` and every PEM reader). Before, a
-  block with an empty or blank body decoded to `Bytes.empty`; now it raises
-  `MalformedEncoding` ("a block has no base64 data"), so the text
-  `PEM.encode(Bytes.empty, label: ...)` writes no longer reads back. Before,
-  a body was limited only by the text limit; now each body is capped at
+  (and so `decode`, `TrustStore.from_pem` and every PEM reader). Empty
+  bodies still decode to `Bytes.empty` (CERT-14). Before, a body was
+  limited only by the text limit; now each body is capped at
   715,827,880 bytes (`PEM::LARGEST_BASE64_BYTESIZE`) even when the text
   limit is raised, raising `LimitExceeded`. Before, padding inside a group
   (`AA=A`) slipped past the padding check and could raise `Base64::Error`;
