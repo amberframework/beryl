@@ -40,6 +40,7 @@ require "optparse"
 require "socket"
 require "timeout"
 require "tmpdir"
+require_relative "chrome_cleanup"
 require_relative "test_certificates"
 
 REPOSITORY_ROOT = File.expand_path("../..", __dir__)
@@ -208,16 +209,33 @@ Dir.mktmpdir("beryl-interop") do |work|
     results << { peer: peer, case_name: case_name, ok: missing.empty?, missing: missing.map(&:source) }
     status = missing.empty? ? "ok" : "FAILED (looked for #{missing.map(&:source).join(", ")})"
     puts format("%-34s %-46s %s", peer, case_name, status)
-    puts output.lines.last(15).map { |line| "    | #{line}" }.join unless missing.empty?
+    next if missing.empty?
+
+    # A tool prints its errors and alerts to stderr, ahead of the buffered
+    # report, so they are shown even when they fall outside the tail.
+    list_of_lines = output.lines
+    tail = list_of_lines.last(15)
+    list_of_errors = (list_of_lines - tail).select { |line| line.match?(/error|alert/i) }
+    puts (list_of_errors + tail).map { |line| "    | #{line}" }.join
   end
 
+  # Runs a cell against the Beryl example server. Its output is read as it
+  # comes, so the pipe never fills, and is shown after any cell that failed
+  # against it.
   with_beryl_server = lambda do |kind, extra, &block|
-    pid, port, = start_server([beryl_server, "--port", "0", "--certificate-chain", chain.(kind), "--private-key", key.(kind), *extra],
-                              ready: %r{listening on https://127\.0\.0\.1:(\d+)})
+    pid, port, reader = start_server([beryl_server, "--port", "0", "--certificate-chain", chain.(kind), "--private-key", key.(kind), *extra],
+                                     ready: %r{listening on https://127\.0\.0\.1:(\d+)})
+    server_output = Thread.new { reader.read.to_s }
+    recorded_count = results.size
     begin
       block.call(port)
     ensure
       stop_server(pid)
+      output = server_output.value
+      if results.drop(recorded_count).any? { |result| !result[:ok] }
+        puts "    the Beryl server's output:"
+        puts output.lines.last(30).map { |line| "    | #{line}" }.join
+      end
     end
   end
 
@@ -698,12 +716,11 @@ Dir.mktmpdir("beryl-interop") do |work|
       ensure
         stop_server(pid)
         # A helper that left the process group (one that called setsid)
-        # would outlive the kill; any process still naming the profile
-        # fails the cell and is killed before the profile is removed.
-        survivors, = Open3.capture2("pgrep", "-f", "--", "--user-data-dir=#{profile}")
-        unless survivors.strip.empty?
-          system("pkill", "-KILL", "-f", "--", "--user-data-dir=#{profile}")
-          output = "#{output}Chrome processes outlived the cell: #{survivors.split.join(", ")}\n"
+        # would outlive the kill; poll for up to 2 s after SIGKILL before
+        # counting any process still naming the profile as a survivor.
+        survivors = InteropChromeCleanup.wait_for_exit_or_kill(profile)
+        unless survivors.empty?
+          output = "#{output}Chrome processes outlived the cell: #{survivors.join(", ")}\n"
           has_survivors = true
         end
       end

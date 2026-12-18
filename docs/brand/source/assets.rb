@@ -146,7 +146,7 @@ def verified_panel(palette)
   width = 1280
   height = 330
   body = chart_frame(palette, width, height, 'How Beryl is checked',
-                     ['Published vectors, Wycheproof, a differential against OpenSSL and three constant-time checks. Every pull request must pass them.'])
+                     ['Published vectors, Wycheproof, a differential against OpenSSL and three constant-time checks. All of them run on every merge.'])
   stats = [
     ['9,799', 'x509-limbo cases run', 'every one matches its', palette[:accent], 'expected result'],
     ['0', 'mismatches against OpenSSL', '1,000,000 X25519 cases; 200,000 per', palette[:text], 'P-256, P-384 and Ed25519 check'],

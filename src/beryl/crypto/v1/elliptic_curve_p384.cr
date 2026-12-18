@@ -16,7 +16,7 @@ module Beryl::Crypto::V1
   # key = Beryl::Crypto::V1::P384::PublicKey.new(encoded_point)
   # key.verify(message, der_signature) # => true or false
   # private_key = Beryl::Crypto::V1::P384::PrivateKey.generate
-  # private_key.shared_secret(P384::PublicKey.new(peer_point)) # 48 bytes, the x coordinate
+  # private_key.shared_secret(Beryl::Crypto::V1::P384::PublicKey.new(peer_point)) # 48 bytes, the x coordinate
   # ```
   #
   # Key generation, signing and ECDH multiply by a secret scalar in

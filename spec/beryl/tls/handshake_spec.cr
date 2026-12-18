@@ -960,4 +960,113 @@ describe "Beryl::TLS handshakes over a socket pair" do
       http_server.close
     end
   end
+
+  describe "verification failure to alert mapping (RFC 8446 §6.2, CERT-45)" do
+    it "maps every FailureReason to its RFC 8446 §6.2 alert description" do
+      expected_by_reason = {
+        Beryl::Certificates::FailureReason::MalformedLeaf             => TLS::AlertDescription::BadCertificate,
+        Beryl::Certificates::FailureReason::LeafExpiredOrNotYetValid  => TLS::AlertDescription::CertificateExpired,
+        Beryl::Certificates::FailureReason::LeafProfileViolation      => TLS::AlertDescription::BadCertificate,
+        Beryl::Certificates::FailureReason::UsageNotAllowed           => TLS::AlertDescription::BadCertificate,
+        Beryl::Certificates::FailureReason::NameMismatch              => TLS::AlertDescription::BadCertificate,
+        Beryl::Certificates::FailureReason::NoTrustedPath             => TLS::AlertDescription::UnknownCa,
+        Beryl::Certificates::FailureReason::BudgetExceeded            => TLS::AlertDescription::BadCertificate,
+        Beryl::Certificates::FailureReason::Revoked                   => TLS::AlertDescription::CertificateRevoked,
+        Beryl::Certificates::FailureReason::TooManyCertificates       => TLS::AlertDescription::BadCertificate,
+        Beryl::Certificates::FailureReason::SignatureAlgorithmRefused => TLS::AlertDescription::BadCertificate,
+      }
+      expected_by_reason.keys.should eq(Beryl::Certificates::FailureReason.values)
+
+      expected_by_reason.each do |reason, expected_alert|
+        failure = Beryl::Certificates::VerificationFailed.new(reason, "test")
+        TLS::CertificateVerifier.alert_for(failure).should eq(expected_alert)
+      end
+    end
+
+    it "completes a handshake with a CRL revoking another serial and ends with certificate_revoked when the leaf serial is listed" do
+      authority = TestCertificateAuthority::Authority.new("CRL Handshake Test Root")
+      server_context = TLS::Context::Server.new
+      server_context.certified_key = authority.issue
+      leaf_serial = server_context.certified_key.list_of_certificates.first.serial_number
+
+      other_serial = leaf_serial.dup
+      other_serial[other_serial.size - 1] ^= 0x01_u8
+      other_crl = build_signed_crl_for_handshake_spec(authority, [other_serial])
+
+      # Valid: CRL lists a different serial -> handshake completes.
+      ok_client_context = TLS::Context::Client.new
+      ok_client_context.certificate_verifier = RevocationCheckingHandshakeVerifier.new(authority.trust_store, [other_crl])
+      TlsHarness.connect(server_context, ok_client_context) do |client_result, server_result|
+        raise client_result if client_result.is_a?(Exception)
+        raise server_result if server_result.is_a?(Exception)
+      end
+
+      # Refused: CRL lists the leaf's serial -> client sends certificate_revoked.
+      revoking_crl = build_signed_crl_for_handshake_spec(authority, [leaf_serial])
+      revoked_client_context = TLS::Context::Client.new
+      revoked_client_context.certificate_verifier = RevocationCheckingHandshakeVerifier.new(authority.trust_store, [revoking_crl])
+      TlsHarness.connect(server_context, revoked_client_context) do |client_result, server_result|
+        if client_result.is_a?(TLS::CertificateRejected)
+          client_result.alert_description.should eq(TLS::AlertDescription::CertificateRevoked)
+        else
+          fail "expected Beryl::TLS::CertificateRejected, got #{client_result.inspect}"
+        end
+        if server_result.is_a?(TLS::PeerAlert)
+          server_result.alert_description.should eq(TLS::AlertDescription::CertificateRevoked)
+        else
+          fail "expected Beryl::TLS::PeerAlert, got #{server_result.inspect}"
+        end
+      end
+    end
+  end
+end
+
+# Builds a signed v2 X.509 CRL under *authority* listing *revoked_serials*.
+private def build_signed_crl_for_handshake_spec(
+  authority : TestCertificateAuthority::Authority,
+  revoked_serials : Array(Bytes),
+  *,
+  this_update : Time = Time.utc - 1.hour,
+  next_update : Time = Time.utc + 1.day,
+) : Beryl::Certificates::CertificateRevocationList
+  algorithm = DerWriter.sequence(DerWriter.object_identifier("1.2.840.10045.4.3.2"))
+  tbs_parts = [
+    DerWriter.small_integer(1), # v2
+    algorithm,
+    TestCertificateAuthority.name(authority.common_name),
+    TestCertificateAuthority.time(this_update),
+    TestCertificateAuthority.time(next_update),
+  ]
+  unless revoked_serials.empty?
+    entries = revoked_serials.map do |serial|
+      DerWriter.sequence(DerWriter.integer(serial), TestCertificateAuthority.time(this_update))
+    end
+    tbs_parts << DerWriter.element(0x30_u8, DerWriter.concat(entries))
+  end
+  crl_number_ext = TestCertificateAuthority.extension("2.5.29.20", false, DerWriter.small_integer(1))
+  tbs_parts << DerWriter.context(0, DerWriter.sequence(crl_number_ext))
+  tbs = DerWriter.element(0x30_u8, DerWriter.concat(tbs_parts))
+  signature = authority.private_key.sign(tbs)
+  der = DerWriter.sequence(tbs, algorithm, DerWriter.element(0x03_u8, Bytes[0] + signature))
+  Beryl::Certificates::CertificateRevocationList.new(der)
+end
+
+# A TLS verifier that enforces CRLs through `ChainVerification` and maps
+# failures with `CertificateVerifier.alert_for` (RFC 8446 §6.2).
+private class RevocationCheckingHandshakeVerifier < TLS::CertificateVerifier
+  def initialize(@trust_store : Beryl::Certificates::TrustStore, @revocation_lists : Array(Beryl::Certificates::CertificateRevocationList))
+  end
+
+  def verify_chain(chain : Array(Beryl::Certificates::Certificate), hostname : String?) : Nil
+    leaf = chain.first? || raise TLS::CertificateRejected.new("the server sent no certificate", TLS::AlertDescription::DecodeError)
+    identity = hostname.try { |name| Beryl::Certificates::ServiceIdentity.new(name) }
+    Beryl::Certificates::ChainVerification.new(@trust_store).verify(
+      leaf, chain[1..],
+      identity: identity,
+      list_of_revocation_lists: @revocation_lists,
+      required_key_usage: Beryl::Certificates::KeyUsage::DigitalSignature,
+    )
+  rescue failure : Beryl::Certificates::VerificationFailed
+    raise TLS::CertificateRejected.new("the certificate chain did not verify: #{failure.message}", TLS::CertificateVerifier.alert_for(failure))
+  end
 end

@@ -28,15 +28,24 @@ advisory unless you would rather stay anonymous.
 The latest release is supported. Security fixes land on `main` and ship in
 the next release ([CHANGELOG.md](CHANGELOG.md)).
 
-## What Beryl checks on every pull request
+## What Beryl checks in CI
 
-- Published vectors (NIST CAVP, the RFCs), Wycheproof and x509-limbo.
+- Published vectors (NIST CAVP, ACVP, the RFCs), Wycheproof and x509-limbo.
 - A differential against OpenSSL on random and altered inputs for the ciphers,
-  curves, RSA and certificates (the hashes and MACs on request).
+  curves, RSA, SHA-3, SHAKE, ML-KEM and certificates (the hashes and MACs on
+  request).
 - Constant time three ways: timing statistics after dudect, a Valgrind
   run with every secret marked undefined, and a taint check of the
   compiled LLVM IR.
-- A DER fuzzer over every certificate reader.
+- A DER fuzzer over every certificate reader, and a TLS handshake fuzzer,
+  OpenSSL/curl/Go interoperability matrix, BoringSSL BoGo and tlsfuzzer.
 - A probe that fails if the library links libssl or libcrypto.
+
+Every push to `main`, every manual workflow dispatch, every pull request from a
+release branch (`release/*` or `release-*`), and every change to shared core or
+unmapped paths runs the complete suite above (with the hash and MAC
+differential on request). Other pull requests run every check affected by their
+changed paths (`scripts/ci_changes.rb`), and fall back to the complete suite if
+path selection fails.
 
 Each guide in [docs/](docs/) lists its gates and how to run them.
