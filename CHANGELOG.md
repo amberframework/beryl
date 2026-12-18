@@ -18,9 +18,9 @@ RFC 7468 PEM limits. Read the upgrade notes below if you call
   and `#shared_secret` after a wipe, raise `KeyWiped`; before, they worked
   on zeroed key bytes. `PrivateKey#dup` on X25519, P-256 and P-384 returns
   an independent copy. `DecapsulationKey#seed(&)` yields a copy of the
-  seed and wipes it after the block. A TLS client wipes its first
-  ClientHello key shares and a refused session ticket's PSK when the
-  handshake fails.
+  seed and wipes it after the block. A TLS client wipes a refused session
+  ticket's PSK as soon as it refuses the ticket, and its first ClientHello
+  key shares when the handshake ends.
 - Upgrade note — AES-GCM limits from NIST SP 800-38D (#245). 4-byte tags
   allow at most 1,024 bytes of ciphertext plus AAD and 2,048 decryptions
   per instance; 8-byte tags allow 32,768 bytes and 2^32 decryptions
@@ -28,12 +28,19 @@ RFC 7468 PEM limits. Read the upgrade notes below if you call
   `Beryl::Crypto::InvocationLimitReached`. Once an instance has used a
   nonce that is not 12 bytes, the 2^32 + 1st encryption raises
   `InvocationLimitReached` (section 8.3). An AEAD `encrypt` whose output
-  would pass `Int32::MAX` raises `MessageTooLong` (before:
+  would pass `Int32::MAX` raises `MessageTooLong`, and `encrypt(into:)`
+  raises `OutputSizeMismatch` with the 64-bit size it needs (before, both:
   `OverflowError`). Tags of 12 to 16 bytes with 12-byte nonces are
   unaffected.
 - Upgrade note — `TLS::ServerHandshake` refuses `oid_filters` (extension
   48) in a ClientHello with `illegal_parameter` (RFC 8446 section 4.2);
   before, it ignored it (#249).
+- Upgrade note — TLS argument checks (#235). `TLS::Limits.new` raises
+  `ArgumentError` ("a handshake timeout must be positive") for a zero or
+  negative `handshake_timeout`; before, it accepted one.
+  `TLS::KeySchedule.expand_label` raises `ArgumentError` for a length
+  below 0 or above 65,535 or a context over 255 bytes; before, it raised
+  `OverflowError`.
 - Upgrade note — narrower result types (#271).
   `Compatibility::AESCBC::Encryption.output_bytesize_for` and
   `Compatibility::AESCBC::Decryption.output_bytesize_for` return `UInt32`
@@ -52,8 +59,8 @@ RFC 7468 PEM limits. Read the upgrade notes below if you call
   key schedule (#235, #249), RFC 5280 limits (#251), and X.690 DER and
   RFC 7468 PEM limits (#250).
 - CI: pushes to `main` queue without canceling one another (#269); the
-  SHA-384/512 assembly runs on Windows x86-64, and on macOS x86-64 at a
-  release (#281); a failed interop cell prints the server's output (#282);
+  SHA-384/512 assembly runs on Windows x86-64, and on macOS x86-64 in a
+  manually dispatched run, the release step (#281); a failed interop cell prints the server's output (#282);
   the CNSA 2.0 `unknown_ca` spec holds its verifier clock still (#278).
 - Docs: the contributor guide and issue forms (#272, #276), private
   reporting for reader crashes (#275), the README brand art (#277), and
