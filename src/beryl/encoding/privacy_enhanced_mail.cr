@@ -24,18 +24,19 @@ module Beryl::Encoding
     # 250 KB and a certificate chain is usually a few KB.
     LARGEST_TEXT_BYTESIZE = 4 * 1024 * 1024
 
-    # The last complete quartet that fits both of Crystal's Base64 size
-    # calculations. Raising the text limit still leaves this per-block cap.
-    LARGEST_BASE64_BYTESIZE = Int32::MAX // 3 // 4 * 4
+    # The largest Base64 body one block may hold, 715,827,880 bytes: the last
+    # whole quartet whose decoded size times 4 fits in Int32. `Base64.decode`
+    # multiplies the input length by 3 and `strict_encode` the decoded length
+    # by 4, both in Int32, so a longer body would overflow there. Raising the
+    # text limit still leaves this per-block cap.
+    LARGEST_BASE64_BYTESIZE = (Int32::MAX // 3 // 4 * 4).to_u32
 
     # :nodoc:
-    # Checks a growing body before appending the next line. Round up to
-    # include an unfinished quartet. Base64.decode multiplies the input
-    # length by 3 and strict_encode multiplies the decoded length by 4,
-    # both in Int32 before division. Check the larger product in Int64.
-    def self.check_base64_size(bytesize : Int32) : Nil
-      decoded_capacity = (bytesize.to_i64 + 3) // 4 * 3
-      if decoded_capacity * 4 > Int32::MAX
+    # Checks a growing body before the next line is appended: *bytesize* is
+    # the body's length with that line. Raises `LimitExceeded` past
+    # `LARGEST_BASE64_BYTESIZE`.
+    def self.check_base64_size(bytesize : UInt32) : Nil
+      if bytesize > LARGEST_BASE64_BYTESIZE
         raise LimitExceeded.new("a base64 body exceeds #{LARGEST_BASE64_BYTESIZE} bytes")
       end
     end
@@ -63,8 +64,8 @@ module Beryl::Encoding
             open_label = nil
             body = String::Builder.new
           else
-            # The two lengths are disjoint parts of the same Int32-sized text.
-            check_base64_size(body.bytesize + line.bytesize)
+            # Disjoint parts of the same text, so the sum fits its Int32 size.
+            check_base64_size((body.bytesize + line.bytesize).to_u32)
             body << line
           end
         elsif line.starts_with?("-----BEGIN ")

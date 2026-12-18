@@ -2,18 +2,31 @@
 
 ## Unreleased
 
-- `TrustStore.from_directory(path)` loads OpenSSL-style hashed certificate
-  entries such as `5ad8a5d6.0` in filename order. It follows hashed symlinks
-  and ignores unhashed files and CRLs. It skips unreadable or nonregular
-  entries. Malformed PEM discards the entire file and logs a
+- `TrustStore.from_directory(path : String)` loads OpenSSL-style hashed
+  certificate entries such as `5ad8a5d6.0` in filename order. It follows
+  hashed symlinks and ignores unhashed files and CRLs. It skips unreadable
+  or nonregular entries. Malformed PEM discards the entire file and logs a
   `Certificates::MalformedCertificate` naming its path. An unreadable DER
   certificate in valid PEM is skipped individually.
-- The directory defaults are 1,024 hashed entries, 1 MiB per file and
-  16 MiB total. Exceeding a limit, supplying an invalid directory or
-  reading fewer bytes than the open file reported raises `Certificates::Error`.
-  `TrustStore.from_pem` accepts `largest_text_bytesize:` (default 4 MiB).
-  PEM bodies must be nonempty and have canonical padding. Each body is
-  capped at 715,827,880 bytes even when the text limit is raised.
+- The directory limits are `largest_file_count : UInt16` (default 1,024
+  hashed entries), `largest_file_bytesize : UInt32` (default 1 MiB, at most
+  `Int32::MAX`) and `largest_total_bytesize : UInt32` (default 16 MiB).
+  Exceeding a limit, a limit of 0, an invalid directory or reading fewer
+  bytes than the open file reported raises `Certificates::Error`.
+  `TrustStore.from_pem` accepts `largest_text_bytesize : UInt32` (default
+  4 MiB, 1 through `Int32::MAX`).
+- Upgrade note — stricter PEM bodies in `Encoding::PEM.decode_blocks`
+  (and so `decode`, `TrustStore.from_pem` and every PEM reader). Before, a
+  block with an empty or blank body decoded to `Bytes.empty`; now it raises
+  `MalformedEncoding` ("a block has no base64 data"), so the text
+  `PEM.encode(Bytes.empty, label: ...)` writes no longer reads back. Before,
+  a body was limited only by the text limit; now each body is capped at
+  715,827,880 bytes (`PEM::LARGEST_BASE64_BYTESIZE`) even when the text
+  limit is raised, raising `LimitExceeded`. Before, padding inside a group
+  (`AA=A`) slipped past the padding check and could raise `Base64::Error`;
+  now it raises `MalformedEncoding`, as a non-ASCII byte does. The unclosed-block and mismatched-END messages no
+  longer quote the labels: they read "a PEM block is never closed" and
+  "the END label differs from the BEGIN label (line N)".
 
 ## 0.2.13 (2026-12-18)
 

@@ -28,16 +28,53 @@ end
 
 # *text* followed by comment lines (text outside a PEM block, which the
 # reader ignores) to exactly *bytesize* bytes.
-private def padded_to(text : String, bytesize : Int32) : String
-  padding = bytesize - text.bytesize
-  raise "#{text.bytesize} bytes of text do not fit in #{bytesize}" if padding < 0
-  text + ("#" * padding)
+private def padded_to(text : String, bytesize : UInt32) : String
+  raise "#{text.bytesize} bytes of text do not fit in #{bytesize}" if text.bytesize > bytesize
+  text + ("#" * (bytesize - text.bytesize))
 end
 
 # A valid OpenSSL-style hashed entry name for *index* (eight lowercase hex
 # digits, a dot, and a sequence number).
 private def hashed_name(index : Int32, sequence : Int32 = 0) : String
   "#{index.to_s(16).rjust(8, '0')}.#{sequence}"
+end
+
+# Byte *index* of the growth-spec pattern, which repeats every 251 bytes
+# (a prime, so no power-of-two buffer size lines up with it).
+private def pattern_byte(index : UInt32) : UInt8
+  (index % 251).to_u8
+end
+
+# Writes *bytesize* pattern bytes to a hashed file in a new directory and
+# yields the directory, the file's path and the pattern as a String.
+private def with_pattern_file(bytesize : UInt32, &)
+  pattern = String.new(Bytes.new(bytesize.to_i32) { |index| pattern_byte(index.to_u32) })
+  with_directory do |directory|
+    path = directory / "00000001.0"
+    File.write(path, pattern)
+    yield directory, path, pattern
+  end
+end
+
+# Reads *path* through `read_bounded_file` with *reported_size* and a
+# per-file limit of *read_limit* (the aggregate allowance is larger), then
+# checks the descriptor stopped at the bytes returned or at one past the
+# limit.
+private def read_pattern_file(directory : Path, path : Path, reported_size : UInt64, read_limit : UInt32) : String
+  File.open(path, "r") do |file|
+    begin
+      result = TrustStore.read_bounded_file(file, directory, path, reported_size, read_limit, UInt32::MAX, UInt32::MAX)
+      {% if flag?(:unix) %}
+        LibC.lseek(file.fd, 0, IO::Seek::Current.value).should eq(result.bytesize)
+      {% end %}
+      result
+    rescue error : Beryl::Certificates::Error
+      {% if flag?(:unix) %}
+        LibC.lseek(file.fd, 0, IO::Seek::Current.value).should eq(read_limit.to_i64 + 1)
+      {% end %}
+      raise error
+    end
+  end
 end
 
 describe Beryl::Certificates::TrustStore do
@@ -52,17 +89,17 @@ describe Beryl::Certificates::TrustStore do
         File.symlink("third.crt", directory / "5ad8a5d6.1")
         File.write(directory / "README", "This directory holds roots.\n" + ROOT_PEMS[0])
 
-        store = TrustStore.from_directory(directory)
+        store = TrustStore.from_directory(directory.to_s)
         joined = %w[5ad8a5d6.0 5ad8a5d6.1].join("\n") { |name| File.read(directory / name) }
         anchors_of(store).should eq(anchors_of(TrustStore.from_pem(joined)))
         anchors_of(store).should eq(ROOT_PEMS.map { |pem| TrustStore.from_pem(pem).list_of_certificates.first.encoded })
-        TrustStore.from_directory(directory.to_s).size.should eq(3)
       end
     end
 
-    it "gives an empty store for an empty directory" do
+    it "gives the same empty store as from_pem(\"\") for an empty directory" do
       with_directory do |directory|
-        TrustStore.from_directory(directory).size.should eq(0)
+        TrustStore.from_directory(directory.to_s).size.should eq(0)
+        anchors_of(TrustStore.from_directory(directory.to_s)).should eq(anchors_of(TrustStore.from_pem("")))
       end
     end
 
@@ -73,7 +110,7 @@ describe Beryl::Certificates::TrustStore do
         File.write(directory / "retired.crt", ROOT_PEMS[1])
         File.write(directory / "roots.txt", ROOT_PEMS[0])
         File.write(directory / "roots.pem.bak", ROOT_PEMS[0])
-        TrustStore.from_directory(directory).size.should eq(0)
+        TrustStore.from_directory(directory.to_s).size.should eq(0)
       end
     end
 
@@ -81,10 +118,13 @@ describe Beryl::Certificates::TrustStore do
       with_directory do |directory|
         File.write(directory / "5ad8a5d6.0", ROOT_PEMS[0])
         expect_raises(Beryl::Certificates::Error, /cannot read the certificate directory/) do
-          TrustStore.from_directory(directory / "5ad8a5d6.0")
+          TrustStore.from_directory((directory / "5ad8a5d6.0").to_s)
         end
         expect_raises(Beryl::Certificates::Error, /cannot read the certificate directory/) do
-          TrustStore.from_directory(directory / "absent")
+          TrustStore.from_directory((directory / "absent").to_s)
+        end
+        expect_raises(Beryl::Certificates::Error, /cannot read the certificate directory/) do
+          TrustStore.from_directory("")
         end
         expect_raises(Beryl::Certificates::Error, /cannot read the certificate directory: path contains a null byte/) do
           TrustStore.from_directory("#{directory}\0ignored")
@@ -101,7 +141,7 @@ describe Beryl::Certificates::TrustStore do
           {"retired.pem", "retired.crt", "0a1b2c3d.r0", "0a1b2c3.0", "0a1b2c3d4.0", "0A1B2C3E.0", "0a1b2c3d."}.each do |name|
             File.write(directory / name, ROOT_PEMS[2])
           end
-          anchors_of(TrustStore.from_directory(directory)).should eq(anchors_of(TrustStore.from_pem(ROOT_PEMS[0] + ROOT_PEMS[1])))
+          anchors_of(TrustStore.from_directory(directory.to_s)).should eq(anchors_of(TrustStore.from_pem(ROOT_PEMS[0] + ROOT_PEMS[1])))
         end
       end
 
@@ -111,7 +151,7 @@ describe Beryl::Certificates::TrustStore do
           File.write(directory / "retired.pem", ROOT_PEMS[2])
           File.symlink("root.pem", directory / "0a1b2c3d.0")
           File.symlink("root.pem", directory / "0a1b2c3d.1")
-          anchors_of(TrustStore.from_directory(directory)).should eq(anchors_of(TrustStore.from_pem(ROOT_PEMS[0])))
+          anchors_of(TrustStore.from_directory(directory.to_s)).should eq(anchors_of(TrustStore.from_pem(ROOT_PEMS[0])))
         end
       end
 
@@ -125,8 +165,8 @@ describe Beryl::Certificates::TrustStore do
           joined = list_of_names.join("\n") { |name| File.read(directory / name) }
           joined.bytesize.should be > Beryl::Encoding::PEM::LARGEST_TEXT_BYTESIZE
 
-          store = TrustStore.from_directory(directory)
-          anchors_of(store).should eq(anchors_of(TrustStore.from_pem(joined, largest_text_bytesize: joined.bytesize)))
+          store = TrustStore.from_directory(directory.to_s)
+          anchors_of(store).should eq(anchors_of(TrustStore.from_pem(joined, largest_text_bytesize: joined.bytesize.to_u32)))
           store.size.should eq(3)
           expect_raises(Beryl::Certificates::MalformedCertificate, /the limit is #{Beryl::Encoding::PEM::LARGEST_TEXT_BYTESIZE}/) do
             TrustStore.from_pem(joined)
@@ -161,7 +201,7 @@ describe Beryl::Certificates::TrustStore do
 
             expected = anchors_of(TrustStore.from_pem(ROOT_PEMS[0] + ROOT_PEMS[2]))
             Log.capture("beryl.certificates", :debug) do |logs|
-              anchors_of(TrustStore.from_directory(directory)).should eq(expected)
+              anchors_of(TrustStore.from_directory(directory.to_s)).should eq(expected)
               error = expect_raises(Beryl::Certificates::MalformedCertificate, "the PEM text is malformed") do
                 TrustStore.from_pem(malformed)
               end
@@ -179,7 +219,7 @@ describe Beryl::Certificates::TrustStore do
           path = directory / "00000001.0"
           File.write(path, ROOT_PEMS[0] + "-----BEGIN CERTIFICATE-----\nAA==\n-----END CERTIFICATE-----\n")
           Log.capture("beryl.certificates", :debug) do |logs|
-            anchors_of(TrustStore.from_directory(directory)).should eq(anchors_of(TrustStore.from_pem(ROOT_PEMS[0])))
+            anchors_of(TrustStore.from_directory(directory.to_s)).should eq(anchors_of(TrustStore.from_pem(ROOT_PEMS[0])))
             logs.next(:debug, /skipped a trust anchor in .*00000001\.0: the certificate is malformed/)
             recorded = logs.entry.exception.should be_a(Beryl::Certificates::MalformedCertificate)
             logs.entry.message.should eq("skipped a trust anchor in #{recorded.message}")
@@ -194,7 +234,7 @@ describe Beryl::Certificates::TrustStore do
           File.write(directory / "00000002.0", Beryl::Encoding::PEM.encode(Bytes.new(48, 7_u8), label: "PRIVATE KEY"))
           File.write(directory / "00000003.0", Bytes[0x30, 0x82, 0x01, 0x00, 0xFF, 0x00, 0x0A])
           File.write(directory / "00000004.0", "")
-          anchors_of(TrustStore.from_directory(directory)).should eq(anchors_of(TrustStore.from_pem(ROOT_PEMS[0])))
+          anchors_of(TrustStore.from_directory(directory.to_s)).should eq(anchors_of(TrustStore.from_pem(ROOT_PEMS[0])))
         end
       end
 
@@ -202,9 +242,11 @@ describe Beryl::Certificates::TrustStore do
         with_directory do |directory|
           File.write(directory / "00000001.0", ROOT_PEMS[0])
           File.write(directory / "00000002.0", ROOT_PEMS[1] + ROOT_PEMS[2] + "-----BEGIN CERTIFICATE-----\nMIIB\n")
-          anchors_of(TrustStore.from_directory(directory)).should eq(anchors_of(TrustStore.from_pem(ROOT_PEMS[0])))
+          anchors_of(TrustStore.from_directory(directory.to_s)).should eq(anchors_of(TrustStore.from_pem(ROOT_PEMS[0])))
           # from_pem refuses the same text whole.
-          expect_raises(Beryl::Certificates::MalformedCertificate) { TrustStore.from_pem(File.read(directory / "00000002.0")) }
+          expect_raises(Beryl::Certificates::MalformedCertificate, "the PEM text is malformed: a PEM block is never closed") do
+            TrustStore.from_pem(File.read(directory / "00000002.0"))
+          end
         end
       end
 
@@ -214,7 +256,7 @@ describe Beryl::Certificates::TrustStore do
           File.write(directory / "00000002.0", "-----BEGIN CERTIFICATE-----\nnot base64 at all!\n-----END CERTIFICATE-----\n")
           File.write(directory / "00000003.0", "-----BEGIN CERTIFICATE-----\nMIIB\n")
           File.write(directory / "00000004.0", ROOT_PEMS[1])
-          anchors_of(TrustStore.from_directory(directory)).should eq(anchors_of(TrustStore.from_pem(ROOT_PEMS[0] + ROOT_PEMS[1])))
+          anchors_of(TrustStore.from_directory(directory.to_s)).should eq(anchors_of(TrustStore.from_pem(ROOT_PEMS[0] + ROOT_PEMS[1])))
         end
       end
     end
@@ -227,7 +269,7 @@ describe Beryl::Certificates::TrustStore do
             File.write(directory / "00000002.0", ROOT_PEMS[0])
             File.symlink((outside / "elsewhere.crt").to_s, directory / "00000001.0")
             File.symlink("../#{outside.basename}/elsewhere.crt", directory / "00000001.1")
-            anchors_of(TrustStore.from_directory(directory)).should eq(anchors_of(TrustStore.from_pem(ROOT_PEMS[1] + ROOT_PEMS[0])))
+            anchors_of(TrustStore.from_directory(directory.to_s)).should eq(anchors_of(TrustStore.from_pem(ROOT_PEMS[1] + ROOT_PEMS[0])))
           end
         end
       end
@@ -239,7 +281,7 @@ describe Beryl::Certificates::TrustStore do
             File.symlink("/dev/zero", directory / "00000002.0")
             File.symlink(outside.to_s, directory / "00000003.0")
             Dir.mkdir(directory / "00000004.0")
-            anchors_of(TrustStore.from_directory(directory)).should eq(anchors_of(TrustStore.from_pem(ROOT_PEMS[0])))
+            anchors_of(TrustStore.from_directory(directory.to_s)).should eq(anchors_of(TrustStore.from_pem(ROOT_PEMS[0])))
           end
         end
       end
@@ -251,7 +293,7 @@ describe Beryl::Certificates::TrustStore do
           File.symlink("00000004.0", directory / "00000003.0")
           File.symlink("00000003.0", directory / "00000004.0")
           File.symlink("0a1b2c3d.0", directory / "0a1b2c3d.0")
-          anchors_of(TrustStore.from_directory(directory)).should eq(anchors_of(TrustStore.from_pem(ROOT_PEMS[0])))
+          anchors_of(TrustStore.from_directory(directory.to_s)).should eq(anchors_of(TrustStore.from_pem(ROOT_PEMS[0])))
         end
       end
     end
@@ -264,7 +306,7 @@ describe Beryl::Certificates::TrustStore do
           File.symlink("00000002.0", directory / "0a1b2c3d.0")
           result = Channel(Array(Bytes) | Exception).new(1)
           spawn do
-            result.send(anchors_of(TrustStore.from_directory(directory)))
+            result.send(anchors_of(TrustStore.from_directory(directory.to_s)))
           rescue error
             result.send(error)
           end
@@ -285,7 +327,7 @@ describe Beryl::Certificates::TrustStore do
           File.chmod(directory / "00000002.0", 0o000)
           # A process with root's privileges reads it all the same.
           expected = File::Info.readable?(directory / "00000002.0") ? ROOT_PEMS[0] + ROOT_PEMS[1] : ROOT_PEMS[0]
-          anchors_of(TrustStore.from_directory(directory)).should eq(anchors_of(TrustStore.from_pem(expected)))
+          anchors_of(TrustStore.from_directory(directory.to_s)).should eq(anchors_of(TrustStore.from_pem(expected)))
         end
       end
     end
@@ -294,30 +336,30 @@ describe Beryl::Certificates::TrustStore do
       it "takes 1 for each limit" do
         with_directory do |directory|
           File.write(directory / "00000001.0", "#")
-          TrustStore.from_directory(directory, largest_file_count: 1, largest_file_bytesize: 1, largest_total_bytesize: 1).size.should eq(0)
+          TrustStore.from_directory(directory.to_s, largest_file_count: 1_u16, largest_file_bytesize: 1_u32, largest_total_bytesize: 1_u32).size.should eq(0)
         end
       end
 
-      it "takes Int32::MAX for every limit" do
+      it "takes the largest value of each limit: UInt16::MAX files, Int32::MAX per file, UInt32::MAX in all" do
         with_directory do |directory|
           File.write(directory / "00000001.0", ROOT_PEMS[0])
           File.write(directory / "00000002.0", ROOT_PEMS[1])
-          TrustStore.from_directory(directory, largest_file_count: Int32::MAX, largest_file_bytesize: Int32::MAX,
-            largest_total_bytesize: Int32::MAX).size.should eq(2)
+          TrustStore.from_directory(directory.to_s, largest_file_count: UInt16::MAX, largest_file_bytesize: Int32::MAX.to_u32,
+            largest_total_bytesize: UInt32::MAX).size.should eq(2)
         end
       end
 
       it "reads LARGEST_DIRECTORY_FILE_COUNT (1,024) hashed entries, ignoring stray *.pem and README" do
-        TrustStore::LARGEST_DIRECTORY_FILE_COUNT.should eq(1_024)
+        TrustStore::LARGEST_DIRECTORY_FILE_COUNT.should eq(1_024_u16)
         with_directory do |directory|
           File.write(directory / hashed_name(0), ROOT_PEMS[0])
           (1...TrustStore::LARGEST_DIRECTORY_FILE_COUNT).each do |index|
-            File.write(directory / hashed_name(index), "")
+            File.write(directory / hashed_name(index.to_i32), "")
           end
           # Unhashed names are not counted.
           File.write(directory / "README", "")
           File.write(directory / "retired.pem", ROOT_PEMS[1])
-          TrustStore.from_directory(directory).size.should eq(1)
+          TrustStore.from_directory(directory.to_s).size.should eq(1)
         end
       end
 
@@ -327,30 +369,30 @@ describe Beryl::Certificates::TrustStore do
           File.write(directory / "00000001.0", ROOT_PEMS[0])
           File.write(directory / "00000002.0", ROOT_PEMS[1])
           File.symlink("root-a.pem", directory / "0a1b2c3d.0")
-          TrustStore.from_directory(directory, largest_file_count: 3).size.should eq(2)
+          TrustStore.from_directory(directory.to_s, largest_file_count: 3_u16).size.should eq(2)
         end
       end
 
       it "reads a hashed file of LARGEST_DIRECTORY_FILE_BYTESIZE (1 MiB) and a file through a hashed link at a lowered limit" do
-        TrustStore::LARGEST_DIRECTORY_FILE_BYTESIZE.should eq(1_048_576)
+        TrustStore::LARGEST_DIRECTORY_FILE_BYTESIZE.should eq(1_048_576_u32)
         with_directory do |directory|
           File.write(directory / "00000001.0", padded_to(ROOT_PEMS[0], TrustStore::LARGEST_DIRECTORY_FILE_BYTESIZE))
-          TrustStore.from_directory(directory).size.should eq(1)
+          TrustStore.from_directory(directory.to_s).size.should eq(1)
         end
         with_directory do |directory|
-          File.write(directory / "big.txt", padded_to(ROOT_PEMS[0], 4_001))
+          File.write(directory / "big.txt", padded_to(ROOT_PEMS[0], 4_001_u32))
           File.symlink("big.txt", directory / "0a1b2c3d.0")
-          TrustStore.from_directory(directory, largest_file_bytesize: 4_001).size.should eq(1)
+          TrustStore.from_directory(directory.to_s, largest_file_bytesize: 4_001_u32).size.should eq(1)
         end
       end
 
       it "reads a valid PEM file larger than PEM's 4 MiB default when largest_file_bytesize is raised, matching from_pem at the same limit" do
-        above_pem_default = Beryl::Encoding::PEM::LARGEST_TEXT_BYTESIZE + 1
-        above_pem_default.should eq(4_194_305)
+        above_pem_default = (Beryl::Encoding::PEM::LARGEST_TEXT_BYTESIZE + 1).to_u32
+        above_pem_default.should eq(4_194_305_u32)
         large_text = padded_to(ROOT_PEMS[0], above_pem_default)
         with_directory do |directory|
           File.write(directory / "00000001.0", large_text)
-          store = TrustStore.from_directory(directory, largest_file_bytesize: above_pem_default)
+          store = TrustStore.from_directory(directory.to_s, largest_file_bytesize: above_pem_default)
           anchors_of(store).should eq(anchors_of(TrustStore.from_pem(large_text, largest_text_bytesize: above_pem_default)))
           expect_raises(Beryl::Certificates::MalformedCertificate, /the limit is #{Beryl::Encoding::PEM::LARGEST_TEXT_BYTESIZE}/) do
             TrustStore.from_pem(large_text)
@@ -366,10 +408,10 @@ describe Beryl::Certificates::TrustStore do
           exact_payload = "A" * 100
           File.write(path, exact_payload)
           # Exact limit with reported_size matching length, understated to 50, and understated to 0.
-          {100_i64, 50_i64, 0_i64}.each do |reported|
+          {100_u64, 50_u64, 0_u64}.each do |reported|
             File.open(path, "r") do |file|
               file.read_buffering?.should be_true
-              TrustStore.read_bounded_file(file, directory, path, reported, 100, 100_i64, 100).should eq(exact_payload)
+              TrustStore.read_bounded_file(file, directory, path, reported, 100_u32, 100_u32, 100_u32).should eq(exact_payload)
               file.read_buffering?.should be_false
               {% if flag?(:unix) %}
                 LibC.lseek(file.fd, 0, IO::Seek::Current.value).should eq(100)
@@ -381,7 +423,7 @@ describe Beryl::Certificates::TrustStore do
           empty_path = directory / "00000002.0"
           File.write(empty_path, "")
           File.open(empty_path, "r") do |file|
-            TrustStore.read_bounded_file(file, directory, empty_path, 0_i64, 100, 0_i64, 100).should eq("")
+            TrustStore.read_bounded_file(file, directory, empty_path, 0_u64, 100_u32, 0_u32, 100_u32).should eq("")
             {% if flag?(:unix) %}
               LibC.lseek(file.fd, 0, IO::Seek::Current.value).should eq(0)
             {% end %}
@@ -390,9 +432,9 @@ describe Beryl::Certificates::TrustStore do
           # Largest representable Int32 limit works on both exact-size and chunked (reported_size: 0) paths.
           root_path = directory / "00000003.0"
           File.write(root_path, ROOT_PEMS[0])
-          {ROOT_PEMS[0].bytesize.to_i64, 0_i64}.each do |reported|
+          {ROOT_PEMS[0].bytesize.to_u64, 0_u64}.each do |reported|
             File.open(root_path, "r") do |file|
-              TrustStore.read_bounded_file(file, directory, root_path, reported, Int32::MAX, Int32::MAX.to_i64, Int32::MAX).should eq(ROOT_PEMS[0])
+              TrustStore.read_bounded_file(file, directory, root_path, reported, Int32::MAX.to_u32, Int32::MAX.to_u32, UInt32::MAX).should eq(ROOT_PEMS[0])
               {% if flag?(:unix) %}
                 LibC.lseek(file.fd, 0, IO::Seek::Current.value).should eq(ROOT_PEMS[0].bytesize)
               {% end %}
@@ -402,12 +444,12 @@ describe Beryl::Certificates::TrustStore do
       end
 
       it "reads hashed files whose sizes add up exactly to largest_total_bytesize (including a trailing 0-byte file)" do
-        TrustStore::LARGEST_DIRECTORY_TOTAL_BYTESIZE.should eq(16 * 1_048_576)
+        TrustStore::LARGEST_DIRECTORY_TOTAL_BYTESIZE.should eq(16_777_216_u32)
         with_directory do |directory|
-          File.write(directory / "00000001.0", padded_to(ROOT_PEMS[0], 3_000))
-          File.write(directory / "00000002.0", padded_to(ROOT_PEMS[1], 3_000))
+          File.write(directory / "00000001.0", padded_to(ROOT_PEMS[0], 3_000_u32))
+          File.write(directory / "00000002.0", padded_to(ROOT_PEMS[1], 3_000_u32))
           File.write(directory / "00000003.0", "")
-          TrustStore.from_directory(directory, largest_total_bytesize: 6_000).size.should eq(2)
+          TrustStore.from_directory(directory.to_s, largest_total_bytesize: 6_000_u32).size.should eq(2)
         end
       end
     end
@@ -417,27 +459,35 @@ describe Beryl::Certificates::TrustStore do
         with_directory do |directory|
           path = directory / "00000001.0"
           File.write(path, ROOT_PEMS[0])
-          reported = ROOT_PEMS[0].bytesize + 1
+          reported = ROOT_PEMS[0].bytesize.to_u32 + 1
           File.open(path, "r") do |file|
-            expect_raises(Beryl::Certificates::Error, "#{path} shrank") do
-              TrustStore.read_bounded_file(file, directory, path, reported.to_i64, reported, reported.to_i64, reported)
+            expect_raises(Beryl::Certificates::Error, "#{path} shrank from #{reported} to #{reported - 1} bytes while it was read") do
+              TrustStore.read_bounded_file(file, directory, path, reported.to_u64, reported, reported, reported)
             end
           end
         end
       end
 
-      it "refuses 0 and -1 for each limit, naming the limit" do
+      it "refuses 0 for each limit, naming the limit" do
         with_directory do |directory|
           File.write(directory / "00000001.0", "#")
-          {0, -1}.each do |limit|
-            expect_raises(Beryl::Certificates::Error, "largest_file_count must be at least 1, not #{limit}") do
-              TrustStore.from_directory(directory, largest_file_count: limit)
-            end
-            expect_raises(Beryl::Certificates::Error, "largest_file_bytesize must be at least 1, not #{limit}") do
-              TrustStore.from_directory(directory, largest_file_bytesize: limit)
-            end
-            expect_raises(Beryl::Certificates::Error, "largest_total_bytesize must be at least 1, not #{limit}") do
-              TrustStore.from_directory(directory, largest_total_bytesize: limit)
+          expect_raises(Beryl::Certificates::Error, "largest_file_count must be at least 1, not 0") do
+            TrustStore.from_directory(directory.to_s, largest_file_count: 0_u16)
+          end
+          expect_raises(Beryl::Certificates::Error, "largest_file_bytesize must be at least 1, not 0") do
+            TrustStore.from_directory(directory.to_s, largest_file_bytesize: 0_u32)
+          end
+          expect_raises(Beryl::Certificates::Error, "largest_total_bytesize must be at least 1, not 0") do
+            TrustStore.from_directory(directory.to_s, largest_total_bytesize: 0_u32)
+          end
+        end
+      end
+
+      it "refuses a largest_file_bytesize one past Int32::MAX, the largest String" do
+        with_directory do |directory|
+          {2_147_483_648_u32, UInt32::MAX}.each do |limit|
+            expect_raises(Beryl::Certificates::Error, "largest_file_bytesize must be at most 2147483647, not #{limit}") do
+              TrustStore.from_directory(directory.to_s, largest_file_bytesize: limit)
             end
           end
         end
@@ -447,10 +497,10 @@ describe Beryl::Certificates::TrustStore do
         with_directory do |directory|
           File.write(directory / hashed_name(0), ROOT_PEMS[0])
           (1..TrustStore::LARGEST_DIRECTORY_FILE_COUNT).each do |index|
-            File.write(directory / hashed_name(index), "")
+            File.write(directory / hashed_name(index.to_i32), "")
           end
           expect_raises(Beryl::Certificates::Error, /holds more than 1024 certificate files/) do
-            TrustStore.from_directory(directory)
+            TrustStore.from_directory(directory.to_s)
           end
         end
         with_directory do |directory|
@@ -459,7 +509,7 @@ describe Beryl::Certificates::TrustStore do
           File.write(directory / "00000002.0", ROOT_PEMS[1])
           File.symlink("root-a.pem", directory / "0a1b2c3d.0")
           expect_raises(Beryl::Certificates::Error, /holds more than 2 certificate files/) do
-            TrustStore.from_directory(directory, largest_file_count: 2)
+            TrustStore.from_directory(directory.to_s, largest_file_count: 2_u16)
           end
         end
       end
@@ -468,40 +518,40 @@ describe Beryl::Certificates::TrustStore do
         with_directory do |directory|
           File.write(directory / "00000001.0", padded_to(ROOT_PEMS[0], TrustStore::LARGEST_DIRECTORY_FILE_BYTESIZE + 1))
           expect_raises(Beryl::Certificates::Error, /00000001\.0 has 1048577 bytes; the limit for a certificate file is 1048576/) do
-            TrustStore.from_directory(directory)
+            TrustStore.from_directory(directory.to_s)
           end
         end
         with_directory do |directory|
-          File.write(directory / "big.txt", padded_to(ROOT_PEMS[0], 4_001))
+          File.write(directory / "big.txt", padded_to(ROOT_PEMS[0], 4_001_u32))
           File.symlink("big.txt", directory / "0a1b2c3d.0")
           expect_raises(Beryl::Certificates::Error, /has 4001 bytes/) do
-            TrustStore.from_directory(directory, largest_file_bytesize: 4_000)
+            TrustStore.from_directory(directory.to_s, largest_file_bytesize: 4_000_u32)
           end
         end
         with_directory do |directory|
-          above_pem_default = Beryl::Encoding::PEM::LARGEST_TEXT_BYTESIZE + 1
+          above_pem_default = (Beryl::Encoding::PEM::LARGEST_TEXT_BYTESIZE + 1).to_u32
           File.write(directory / "00000001.0", padded_to(ROOT_PEMS[0], above_pem_default))
           expect_raises(Beryl::Certificates::Error, /00000001\.0 has 4194305 bytes; the limit for a certificate file is 4194304/) do
-            TrustStore.from_directory(directory, largest_file_bytesize: Beryl::Encoding::PEM::LARGEST_TEXT_BYTESIZE)
+            TrustStore.from_directory(directory.to_s, largest_file_bytesize: Beryl::Encoding::PEM::LARGEST_TEXT_BYTESIZE.to_u32)
           end
         end
       end
 
       it "refuses hashed files one byte past largest_total_bytesize and rejects oversized files before reading" do
         with_directory do |directory|
-          File.write(directory / "00000001.0", padded_to(ROOT_PEMS[0], 3_000))
-          File.write(directory / "00000002.0", padded_to(ROOT_PEMS[1], 3_000))
+          File.write(directory / "00000001.0", padded_to(ROOT_PEMS[0], 3_000_u32))
+          File.write(directory / "00000002.0", padded_to(ROOT_PEMS[1], 3_000_u32))
           expect_raises(Beryl::Certificates::Error, /pass 5999 bytes together/) do
-            TrustStore.from_directory(directory, largest_total_bytesize: 5_999)
+            TrustStore.from_directory(directory.to_s, largest_total_bytesize: 5_999_u32)
           end
         end
         # A 100 MiB sparse file with largest_file_bytesize: Int32::MAX and
-        # largest_total_bytesize: 100 is refused from file.info.size before reading.
+        # largest_total_bytesize: 100_u32 is refused from file.info.size before reading.
         with_directory do |directory|
           sparse_path = directory / "00000001.0"
           File.open(sparse_path, "w") { |file| file.truncate(100_i64 * 1024 * 1024) }
           expect_raises(Beryl::Certificates::Error, /pass 100 bytes together/) do
-            TrustStore.from_directory(directory, largest_file_bytesize: Int32::MAX, largest_total_bytesize: 100)
+            TrustStore.from_directory(directory.to_s, largest_file_bytesize: Int32::MAX.to_u32, largest_total_bytesize: 100_u32)
           end
         end
       end
@@ -511,11 +561,11 @@ describe Beryl::Certificates::TrustStore do
           path = directory / "00000001.0"
           File.write(path, "#" * 101)
           # Exactly limit + 1 (101 bytes) with reported_size at 100, 50, and 0 (aggregate cap).
-          {100_i64, 50_i64, 0_i64}.each do |reported|
+          {100_u64, 50_u64, 0_u64}.each do |reported|
             File.open(path, "r") do |file|
               file.read_buffering?.should be_true
               expect_raises(Beryl::Certificates::Error, /pass 100 bytes together/) do
-                TrustStore.read_bounded_file(file, directory, path, reported, 1_000_000, 100_i64, 100)
+                TrustStore.read_bounded_file(file, directory, path, reported, 1_000_000_u32, 100_u32, 100_u32)
               end
               file.read_buffering?.should be_false
               {% if flag?(:unix) %}
@@ -529,7 +579,7 @@ describe Beryl::Certificates::TrustStore do
           File.write(one_byte_path, "#")
           File.open(one_byte_path, "r") do |file|
             expect_raises(Beryl::Certificates::Error, /pass 100 bytes together/) do
-              TrustStore.read_bounded_file(file, directory, one_byte_path, 0_i64, 100, 0_i64, 100)
+              TrustStore.read_bounded_file(file, directory, one_byte_path, 0_u64, 100_u32, 0_u32, 100_u32)
             end
             {% if flag?(:unix) %}
               LibC.lseek(file.fd, 0, IO::Seek::Current.value).should eq(1)
@@ -542,7 +592,7 @@ describe Beryl::Certificates::TrustStore do
           File.open(large_path, "r") do |file|
             file.read_buffering?.should be_true
             expect_raises(Beryl::Certificates::Error, /pass 100 bytes together/) do
-              TrustStore.read_bounded_file(file, directory, large_path, 0_i64, 1_000_000, 100_i64, 100)
+              TrustStore.read_bounded_file(file, directory, large_path, 0_u64, 1_000_000_u32, 100_u32, 100_u32)
             end
             file.read_buffering?.should be_false
             {% if flag?(:unix) %}
@@ -552,7 +602,7 @@ describe Beryl::Certificates::TrustStore do
           File.open(large_path, "r") do |file|
             file.read_buffering?.should be_true
             expect_raises(Beryl::Certificates::Error, /00000003\.0 grew past 100 bytes while it was read/) do
-              TrustStore.read_bounded_file(file, directory, large_path, 0_i64, 100, 1_000_000_i64, 1_000_000)
+              TrustStore.read_bounded_file(file, directory, large_path, 0_u64, 100_u32, 1_000_000_u32, 1_000_000_u32)
             end
             file.read_buffering?.should be_false
             {% if flag?(:unix) %}
@@ -569,24 +619,101 @@ describe Beryl::Certificates::TrustStore do
             File.info(directory / "00000002.0").size.should eq(0)
             # Per-file read-time cap (smaller than aggregate cap).
             expect_raises(Beryl::Certificates::Error, /00000002\.0 grew past 100 bytes while it was read/) do
-              TrustStore.from_directory(directory, largest_file_bytesize: 100)
+              TrustStore.from_directory(directory.to_s, largest_file_bytesize: 100_u32)
             end
             # Aggregate read-time cap when reported size understates available data.
             expect_raises(Beryl::Certificates::Error, /pass 100 bytes together/) do
-              TrustStore.from_directory(directory, largest_file_bytesize: 1_000_000, largest_total_bytesize: 100)
+              TrustStore.from_directory(directory.to_s, largest_file_bytesize: 1_000_000_u32, largest_total_bytesize: 100_u32)
             end
             # Remaining aggregate allowance after an earlier file.
             File.write(directory / "00000001.0", "#" * 50)
             expect_raises(Beryl::Certificates::Error, /pass 100 bytes together/) do
-              TrustStore.from_directory(directory, largest_file_bytesize: 1_000_000, largest_total_bytesize: 100)
+              TrustStore.from_directory(directory.to_s, largest_file_bytesize: 1_000_000_u32, largest_total_bytesize: 100_u32)
             end
             # Under both limits it is read, and holds no certificate.
-            TrustStore.from_directory(directory).size.should eq(0)
+            TrustStore.from_directory(directory.to_s).size.should eq(0)
           end
         end
       {% else %}
         pending "catches a file whose size is not its length (/proc/self/maps) at both per-file and aggregate read-time caps (Linux only; CI runs it)"
       {% end %}
+    end
+  end
+
+  # read_bounded_file's payload buffer starts at READ_CHUNK_BYTESIZE (4,096)
+  # bytes, or the reported size when larger, and doubles, capped at the read
+  # limit, each time it fills and the one-byte probe finds more. Each spec
+  # reads a pattern that repeats only every 251 bytes, so a byte dropped,
+  # repeated or moved across a growth step changes the result.
+  describe ".read_bounded_file" do
+    it "returns the whole file in one buffer when it is shorter than READ_CHUNK_BYTESIZE" do
+      TrustStore::READ_CHUNK_BYTESIZE.should eq(4_096_u32)
+      with_pattern_file(100_u32) do |directory, path, pattern|
+        read_pattern_file(directory, path, 0_u64, 1_000_000_u32).should eq(pattern)
+      end
+    end
+
+    context "at the boundary: a buffer that fills exactly, grows once, grows twice, or grows to the read limit" do
+      it "reads 4,096 bytes without growing: the probe after a full buffer finds the end of the file" do
+        with_pattern_file(4_096_u32) do |directory, path, pattern|
+          read_pattern_file(directory, path, 0_u64, 1_000_000_u32).should eq(pattern)
+        end
+      end
+
+      it "keeps the probed byte 4,097 at index 4,096 across the first growth" do
+        with_pattern_file(4_097_u32) do |directory, path, pattern|
+          result = read_pattern_file(directory, path, 0_u64, 1_000_000_u32)
+          result.should eq(pattern)
+          result.byte_at(4_095).should eq(pattern_byte(4_095_u32))
+          result.byte_at(4_096).should eq(pattern_byte(4_096_u32))
+        end
+      end
+
+      it "fills the doubled buffer to 8,192 bytes and grows a second time at byte 8,193" do
+        {8_192_u32, 8_193_u32, 20_000_u32}.each do |bytesize|
+          with_pattern_file(bytesize) do |directory, path, pattern|
+            result = read_pattern_file(directory, path, 0_u64, 1_000_000_u32)
+            result.should eq(pattern)
+            result.bytesize.should eq(bytesize)
+          end
+        end
+      end
+
+      it "caps growth at a read limit of 5,000 and reads a file of exactly 5,000 bytes" do
+        with_pattern_file(5_000_u32) do |directory, path, pattern|
+          read_pattern_file(directory, path, 0_u64, 5_000_u32).should eq(pattern)
+        end
+      end
+
+      it "starts from a reported size of 50 and grows past 50 + 4,096 bytes when the file is longer than reported" do
+        with_pattern_file(8_193_u32) do |directory, path, pattern|
+          read_pattern_file(directory, path, 50_u64, 1_000_000_u32).should eq(pattern)
+        end
+      end
+
+      it "starts from a reported size above READ_CHUNK_BYTESIZE and reads it without growing" do
+        with_pattern_file(6_000_u32) do |directory, path, pattern|
+          read_pattern_file(directory, path, 6_000_u64, 1_000_000_u32).should eq(pattern)
+        end
+      end
+    end
+
+    context "just past the boundary: one byte past a capped buffer" do
+      it "refuses byte 5,001 at a read limit of 5,000 after growing to the cap, and reads no further" do
+        with_pattern_file(5_001_u32) do |directory, path, _|
+          expect_raises(Beryl::Certificates::Error, "#{path} grew past 5000 bytes while it was read") do
+            read_pattern_file(directory, path, 0_u64, 5_000_u32)
+          end
+        end
+      end
+
+      it "refuses byte 4,097 at a read limit of 4,096, where the first buffer is already the cap" do
+        with_pattern_file(4_097_u32) do |directory, path, _|
+          expect_raises(Beryl::Certificates::Error, "#{path} grew past 4096 bytes while it was read") do
+            read_pattern_file(directory, path, 0_u64, 4_096_u32)
+          end
+        end
+      end
     end
   end
 end

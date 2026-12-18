@@ -102,39 +102,43 @@ describe Beryl::Certificates::TrustStore do
     it "reads valid PEM certificates with an explicit largest_text_bytesize and deduplicates identical anchors" do
       root = Beryl::Certificates::TrustStore.mozilla.list_of_certificates.first.to_pem
       joined = root + root
-      store = Beryl::Certificates::TrustStore.from_pem(joined, largest_text_bytesize: joined.bytesize)
+      store = Beryl::Certificates::TrustStore.from_pem(joined, largest_text_bytesize: joined.bytesize.to_u32)
       store.size.should eq(1)
     end
 
     context "at the boundary: largest_text_bytesize" do
       it "reads PEM text at the exact limit and past the 4 MiB default when raised" do
         root = Beryl::Certificates::TrustStore.mozilla.list_of_certificates.first.to_pem
-        Beryl::Certificates::TrustStore.from_pem(root, largest_text_bytesize: root.bytesize).size.should eq(1)
-        Beryl::Certificates::TrustStore.from_pem("#", largest_text_bytesize: 1).size.should eq(0)
+        Beryl::Certificates::TrustStore.from_pem(root, largest_text_bytesize: root.bytesize.to_u32).size.should eq(1)
+        Beryl::Certificates::TrustStore.from_pem("#", largest_text_bytesize: 1_u32).size.should eq(0)
+        Beryl::Certificates::TrustStore.from_pem("").size.should eq(0)
 
         above_default = Beryl::Encoding::PEM::LARGEST_TEXT_BYTESIZE + 1
         padded = root + ("#" * (above_default - root.bytesize))
-        Beryl::Certificates::TrustStore.from_pem(padded, largest_text_bytesize: above_default).size.should eq(1)
+        Beryl::Certificates::TrustStore.from_pem(padded, largest_text_bytesize: above_default.to_u32).size.should eq(1)
       end
 
-      it "reads a known valid root with largest_text_bytesize: Int32::MAX and returns the exact anchor" do
+      it "reads a known valid root with largest_text_bytesize: Int32::MAX (the largest String) and returns the exact anchor" do
         root_certificate = Beryl::Certificates::TrustStore.mozilla.list_of_certificates.first
-        store = Beryl::Certificates::TrustStore.from_pem(root_certificate.to_pem, largest_text_bytesize: Int32::MAX)
+        store = Beryl::Certificates::TrustStore.from_pem(root_certificate.to_pem, largest_text_bytesize: Int32::MAX.to_u32)
         store.size.should eq(1)
         store.list_of_certificates.map(&.encoded).should eq([root_certificate.encoded])
       end
     end
 
     context "just past the boundary: largest_text_bytesize" do
-      it "refuses limits below 1 and text one byte past largest_text_bytesize" do
+      it "refuses 0, Int32::MAX + 1 and UInt32::MAX, and text one byte past largest_text_bytesize" do
         root = Beryl::Certificates::TrustStore.mozilla.list_of_certificates.first.to_pem
-        {0, -1}.each do |limit|
-          expect_raises(Beryl::Certificates::Error, "largest_text_bytesize must be at least 1, not #{limit}") do
+        expect_raises(Beryl::Certificates::Error, "largest_text_bytesize must be at least 1, not 0") do
+          Beryl::Certificates::TrustStore.from_pem(root, largest_text_bytesize: 0_u32)
+        end
+        {2_147_483_648_u32, UInt32::MAX}.each do |limit|
+          expect_raises(Beryl::Certificates::Error, "largest_text_bytesize must be at most 2147483647, not #{limit}") do
             Beryl::Certificates::TrustStore.from_pem(root, largest_text_bytesize: limit)
           end
         end
-        expect_raises(Beryl::Certificates::MalformedCertificate, /the limit is #{root.bytesize - 1}/) do
-          Beryl::Certificates::TrustStore.from_pem(root, largest_text_bytesize: root.bytesize - 1)
+        expect_raises(Beryl::Certificates::MalformedCertificate, "the PEM text is malformed: the PEM text has #{root.bytesize} bytes; the limit is #{root.bytesize - 1}") do
+          Beryl::Certificates::TrustStore.from_pem(root, largest_text_bytesize: (root.bytesize - 1).to_u32)
         end
         above_default = Beryl::Encoding::PEM::LARGEST_TEXT_BYTESIZE + 1
         padded = root + ("#" * (above_default - root.bytesize))
