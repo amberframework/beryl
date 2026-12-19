@@ -55,7 +55,7 @@ class CiChangesUnitAndBoundaryTest < Minitest::Test
     assert_equal expected, selection
   end
 
-  def test_docs_and_version_references_changes_enable_no_compute_groups
+  def test_docs_version_references_and_coverage_changes_enable_no_compute_groups
     list_of_doc_paths = %w[
       README.md
       CHANGELOG.md
@@ -71,6 +71,11 @@ class CiChangesUnitAndBoundaryTest < Minitest::Test
       scripts/version_references.rb
       scripts/version_references.yml
       scripts/version_references_test.rb
+      .coverage-floor
+      .github/workflows/coverage.yml
+      scripts/coverage.sh
+      scripts/coverage_report.cr
+      scripts/coverage_test.sh
     ]
     selection = CiChanges.select_for_paths(list_of_doc_paths)
     CiChanges::GROUPS.each do |group|
@@ -779,13 +784,15 @@ class CiChangesUnitAndBoundaryTest < Minitest::Test
   def test_concurrency_groups_serialize_main_pushes_isolate_manual_runs_and_cancel_superseded_prs
     ci_path = File.join(REPOSITORY_ROOT, ".github/workflows/ci.yml")
     version_wf_path = File.join(REPOSITORY_ROOT, ".github/workflows/version-references.yml")
+    coverage_wf_path = File.join(REPOSITORY_ROOT, ".github/workflows/coverage.yml")
     ci_yaml = load_yaml_with_aliases(File.read(ci_path, encoding: "UTF-8"))
     version_yaml = load_yaml_with_aliases(File.read(version_wf_path, encoding: "UTF-8"))
+    coverage_yaml = load_yaml_with_aliases(File.read(coverage_wf_path, encoding: "UTF-8"))
 
     expected_group = "${{ github.workflow }}-${{ (github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number)) || (github.event_name == 'push' && github.ref == 'refs/heads/main' && 'main') || github.run_id }}"
     expected_cancel = "${{ github.event_name == 'pull_request' }}"
 
-    [[ci_yaml, "CI"], [version_yaml, "Version references"]].each do |workflow, workflow_name|
+    [[ci_yaml, "CI"], [version_yaml, "Version references"], [coverage_yaml, "Coverage"]].each do |workflow, workflow_name|
       concurrency = workflow.fetch("concurrency")
       assert_equal expected_group, concurrency.fetch("group")
       assert_equal expected_cancel, concurrency.fetch("cancel-in-progress")
@@ -895,10 +902,12 @@ class CiChangesUnitAndBoundaryTest < Minitest::Test
   def test_main_concurrency_queue_probe_keeps_one_running_and_one_pending_newest_run
     ci_path = File.join(REPOSITORY_ROOT, ".github/workflows/ci.yml")
     version_wf_path = File.join(REPOSITORY_ROOT, ".github/workflows/version-references.yml")
+    coverage_wf_path = File.join(REPOSITORY_ROOT, ".github/workflows/coverage.yml")
     ci_yaml = load_yaml_with_aliases(File.read(ci_path, encoding: "UTF-8"))
     version_yaml = load_yaml_with_aliases(File.read(version_wf_path, encoding: "UTF-8"))
+    coverage_yaml = load_yaml_with_aliases(File.read(coverage_wf_path, encoding: "UTF-8"))
 
-    [[ci_yaml, "CI"], [version_yaml, "Version references"]].each do |workflow, workflow_name|
+    [[ci_yaml, "CI"], [version_yaml, "Version references"], [coverage_yaml, "Coverage"]].each do |workflow, workflow_name|
       concurrency = workflow.fetch("concurrency")
       queue = {}
       canceled = []
@@ -1113,10 +1122,12 @@ class CiChangesUnitAndBoundaryTest < Minitest::Test
   def test_ci_workflows_preserve_required_check_names_concurrency_and_sha_pins
     ci_path = File.join(REPOSITORY_ROOT, ".github/workflows/ci.yml")
     version_wf_path = File.join(REPOSITORY_ROOT, ".github/workflows/version-references.yml")
+    coverage_wf_path = File.join(REPOSITORY_ROOT, ".github/workflows/coverage.yml")
     ci_yaml = load_yaml_with_aliases(File.read(ci_path, encoding: "UTF-8"))
     version_yaml = load_yaml_with_aliases(File.read(version_wf_path, encoding: "UTF-8"))
+    coverage_yaml = load_yaml_with_aliases(File.read(coverage_wf_path, encoding: "UTF-8"))
 
-    [ci_yaml, version_yaml].each do |workflow|
+    [ci_yaml, version_yaml, coverage_yaml].each do |workflow|
       concurrency = workflow.fetch("concurrency")
       assert_includes concurrency.fetch("group"), "github.workflow"
       assert_equal "${{ github.event_name == 'pull_request' }}", concurrency.fetch("cancel-in-progress")
@@ -1144,7 +1155,7 @@ class CiChangesUnitAndBoundaryTest < Minitest::Test
     assert_equal "${{ github.event.pull_request.head.sha }}", select_env.fetch("HEAD_SHA")
     assert_equal "${{ github.sha }}", select_env.fetch("MERGE_SHA")
 
-    [ci_path, version_wf_path].each do |workflow_path|
+    [ci_path, version_wf_path, coverage_wf_path].each do |workflow_path|
       File.read(workflow_path, encoding: "UTF-8").each_line.with_index(1) do |line, line_number|
         next unless line.match?(/^\s*-?\s*uses:\s*/)
 
