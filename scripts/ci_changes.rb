@@ -27,8 +27,9 @@
 # spec/beryl/ or spec/certificates/ enables spec alone (except
 # spec/beryl/crypto/processor_cipher_instructions_spec.cr, which the cipher
 # differential jobs run directly and which therefore enables spec and ciphers).
-# A documentation-only or version-references-only change enables none of the
-# compute groups, so each required check marks skipped at once. Any
+# A documentation-only, version-references-only or coverage-only change
+# (.github/workflows/coverage.yml runs on its own) enables none of the compute
+# groups, so each required check marks skipped at once. Any
 # unrecognized or shared core path enables every group (fail-closed). The
 # selector writes `complete=true` only after all eight boolean group outputs
 # validate; if the selector job fails or emits an empty or partial output,
@@ -47,14 +48,19 @@ class CiChanges
   class InputError < ArgumentError; end
 
   DOCS_AND_METADATA_EXACT = Set.new(%w[
+    .coverage-floor
     .gitignore
     .github/FUNDING.yml
+    .github/workflows/coverage.yml
     .github/workflows/version-references.yml
     CHANGELOG.md
     LICENSE
     README.md
     SECURITY.md
     SUPPORT.md
+    scripts/coverage.sh
+    scripts/coverage_report.cr
+    scripts/coverage_test.sh
     scripts/version_references.rb
     scripts/version_references.yml
     scripts/version_references_test.rb

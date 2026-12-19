@@ -252,6 +252,8 @@ crystal-alpha spec --release --tag constant_time   # timing checks of the hashes
 
 The version is typed once, as `version:` in `shard.yml`. At a release, change it there and run `ruby scripts/version_references.rb write`, which updates `Beryl::VERSION` and the version in this README. CI runs `ruby scripts/version_references.rb check` on every pull request and fails when any of them differs from `shard.yml`.
 
+Line coverage of `src/` is measured with kcov on Linux x86-64 in CI (`scripts/coverage.sh`), over the default `crystal spec` run only, so code that only the `-D` variants or other processors select counts as uncovered. `.coverage-floor` holds the floor: a pull request that drops coverage below it fails, and one that raises coverage may raise the floor.
+
 Something off? [Open an issue](../../issues/new/choose). Questions go to [SUPPORT.md](SUPPORT.md), and security problems privately to [SECURITY.md](SECURITY.md).
 
 ## License
