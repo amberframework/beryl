@@ -13,8 +13,8 @@
 # canon (amberverse-roadmap-3d, branch character/beryl, research/beryl_concepts/codex/selected/):
 #   scene.jpg        beryl-rooftop-motorcycle-scene.png resized to 1400 px wide,
 #                    sha256 2ae642ba7d9be4c8e49a93774a0997e96d55e9743937ed255e62c361d15ffc47
-#   portrait.jpg     beryl-id-original-studio.png resized to 640 px,
-#                    sha256 abd056da57074f8dd99693ee62e55031ea92617c871372909cb182856a4e9ab5
+#   portrait.jpg     beryl-id-original-studio-clean.png resized to 640 px,
+#                    sha256 0edd8c5841d900bdd7cf71c026e348eaa91706fd052ae705278fd2c7666b31c5
 #   beryl-mark.png   beryl-chibi-hero-mark.png, trimmed, 240 px tall,
 #                    sha256 849c44fe491041ecacd7b1469e503f3dc48c0b8eb1597935ba322bdadfbcf1a2
 #   amber-mark.png   Amber's primary character mark, trimmed, 200 px tall (amberframework.org
