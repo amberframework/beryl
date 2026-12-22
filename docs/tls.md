@@ -178,7 +178,7 @@ context.client_verify_mode = Beryl::TLS::ClientVerifyMode::Required # or Optiona
 context.client_ca_certificates = "clients-ca.pem"                     # or client_trust_store=
 
 # After the handshake:
-socket.peer_certificate.try(&.subject.to_s) # => "CN=alice"
+socket.peer_certificate.try(&.subject.to_s) # => "CN=alice", for messages; compare names with ==
 socket.list_of_peer_certificates            # the client's chain, leaf first
 ```
 

@@ -112,37 +112,6 @@ private class DeclaredVerifier < TLS::CertificateVerifier
   end
 end
 
-# `WebPkiVerifier`'s checks (`ChainVerification` to *trust_store*, the
-# name, the digitalSignature key usage, `CertificateVerifier.alert_for`) on
-# a monotonic clock that does not move. Path building's elapsed-time budget
-# (`Limits#largest_elapsed_time`) then never runs out, so the outcome does
-# not depend on how fast the run is (#268).
-private class FrozenClockVerifier < TLS::CertificateVerifier
-  @instant_source : Proc(Time::Instant)
-
-  def initialize(@trust_store : Beryl::Certificates::TrustStore)
-    frozen_instant = Time.instant
-    @instant_source = -> : Time::Instant { frozen_instant }
-  end
-
-  def validates_chain_to_trust_anchor? : Bool
-    true
-  end
-
-  def verify_chain(chain : Array(Beryl::Certificates::Certificate), hostname : String?) : Nil
-    leaf = chain.first? || raise TLS::CertificateRejected.new("the server sent no certificate", TLS::AlertDescription::DecodeError)
-    identity = hostname.try { |name| Beryl::Certificates::ServiceIdentity.new(name) }
-    Beryl::Certificates::ChainVerification.new(@trust_store, instant_source: @instant_source).verify(
-      leaf, chain[1..],
-      identity: identity,
-      time: Time.utc,
-      required_key_usage: Beryl::Certificates::KeyUsage::DigitalSignature,
-    )
-  rescue failure : Beryl::Certificates::VerificationFailed
-    raise TLS::CertificateRejected.new("the certificate chain did not verify: #{failure.message}", TLS::CertificateVerifier.alert_for(failure))
-  end
-end
-
 # A misbehaving server's key: it signs CertificateVerify with *scheme*
 # whatever the client offered.
 private class SchemeForcingKey < TLS::CertifiedKey
@@ -423,12 +392,10 @@ describe "Beryl::TLS CNSA 2.0 profile" do
       # Two roots of one name and two keys: path building checks the leaf
       # against the trusted root (wrong key) and goes on through the
       # server's root, so it checks ML-DSA-87 signatures before it reaches
-      # NoTrustedPath. The verifier's clock stands still, so the 50 ms
-      # path-building budget cannot end it first with BudgetExceeded
-      # (BadCertificate) on a slow run (#268).
+      # NoTrustedPath. The verifier counts work, so a slow run ends the same
+      # way (#268, #296).
       server_context = profile_server(post_quantum_authority)
       client_context = profile_client(post_quantum_authority)
-      client_context.certificate_verifier = FrozenClockVerifier.new(client_context.trust_store)
       TlsHarness.connect(server_context, client_context) do |client_result, _|
         alert_of(client_result).should eq(TLS::AlertDescription::UnknownCa)
       end

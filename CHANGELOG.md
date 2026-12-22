@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+- Security fixes in certificate verification; upgrade.
+- Upgrade note — certificate verification counts its work instead of time.
+  `ChainVerification::Limits` has the new `largest_work_unit_count` (default
+  50,000,000), and `largest_elapsed_time` defaults to `Time::Span::MAX`, no
+  limit; before, it was 50 ms. The same chain now gets the same answer on a
+  busy machine. To keep a clock limit as well, pass
+  `largest_elapsed_time: 50.milliseconds`. A TLS peer refused for a spent
+  budget gets the same alert, and the message now begins "the certificate
+  check ran out of its budget before it reached a verdict", or "the client
+  certificate check ..." on a server. A chain presented with a dense mesh of
+  cross-signed intermediates can reach the new budget: 30 certificates in 7
+  layers of 4 did, where Beryl's TLS takes at most 10 certificates by
+  default. `docs/certificates.md` has the measured sizes; raise
+  `largest_work_unit_count` for such chains.
+- Upgrade note — `Certificates::DistinguishedName#to_s` writes values as
+  RFC 4514 section 2.4 does: `O=Example, Inc.` prints as
+  `O=Example\, Inc.`, and a character that shows nothing is written in
+  hexadecimal. A name of more than 512 printed bytes is cut and marked, and
+  an object identifier shows at most 32 arcs. `inspect` on it, and `to_s`
+  and `inspect` on `Certificates::GeneralName`, have the same limit. Compare
+  names with `==`, not by their printed form.
 - `TrustStore.from_directory(path : String)` loads OpenSSL-style hashed
   certificate entries such as `5ad8a5d6.0` in filename order. It follows
   hashed symlinks and ignores unhashed files and CRLs. It skips unreadable

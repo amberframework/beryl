@@ -247,9 +247,10 @@ module TestCertificateAuthority
   end
 
   # Builds and signs one certificate: ECDSA with SHA-256 under a P-256
-  # *signer*, pure ML-DSA under an ML-DSA one (RFC 9881 §3).
+  # *signer*, pure ML-DSA under an ML-DSA one (RFC 9881 §3). *subject*, an
+  # encoded Name, takes the place of *subject_name* when given.
   def self.build(*, issuer_name : String, subject_name : String, subject_public_key_info : Bytes, extensions : Array(Bytes),
-                 not_before : Time, not_after : Time, signer : Certificates::SigningKey) : Certificates::Certificate
+                 not_before : Time, not_after : Time, signer : Certificates::SigningKey, subject : Bytes? = nil) : Certificates::Certificate
     algorithm_identifier = case signer
                            when V1::P256::PrivateKey    then "1.2.840.10045.4.3.2"
                            when V1::MLDSA44::SigningKey then "2.16.840.1.101.3.4.3.17"
@@ -267,7 +268,7 @@ module TestCertificateAuthority
       algorithm,
       name(issuer_name),
       DerWriter.sequence(time(not_before), time(not_after)),
-      name(subject_name),
+      subject || name(subject_name),
       subject_public_key_info,
       DerWriter.context(3, DerWriter.element(0x30_u8, DerWriter.concat(extensions))),
     )

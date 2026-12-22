@@ -93,12 +93,9 @@ end
 describe "x509-limbo" do
   it "decides every applicable case as expected" do
     suite = X509Limbo::Suite.from_json(VectorFile.read("x509-limbo/limbo.json"))
-    # A debug build verifies signatures tens of times slower than a release
-    # build, so the time bound is widened there; the signature-count bound
-    # still stops the pathological cases.
-    limits = Beryl::Certificates::ChainVerification::Limits.new(
-      largest_elapsed_time: {% if flag?(:release) %} 50.milliseconds {% else %} 5.seconds {% end %}
-    )
+    # The limits a caller gets by default: they count work, so a debug build
+    # decides every case as a release build does.
+    limits = Beryl::Certificates::ChainVerification::Limits.new
 
     list_of_mismatches = [] of String
     skipped_by_reason = Hash(String, Array(String)).new { |hash, key| hash[key] = [] of String }

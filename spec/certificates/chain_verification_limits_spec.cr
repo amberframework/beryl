@@ -190,6 +190,117 @@ private def build_leaf_certificate(
   Certificates::Certificate.new(der)
 end
 
+# A CRL of *issuer_name* with *entry_count* revoked serial numbers, none of
+# them the leaf's.
+private def build_revocation_list(issuer_name : String, issuer_key : V1::P256::PrivateKey, entry_count : Int32) : Certificates::CertificateRevocationList
+  algorithm = DerWriter.sequence(DerWriter.object_identifier("1.2.840.10045.4.3.2"))
+  entries = IO::Memory.new
+  entry_count.times do |index|
+    entries.write(DerWriter.sequence(DerWriter.integer(Bytes[0x10 + index // 256, index % 256]), TestCertificateAuthority.time(Time.utc - 1.day)))
+  end
+  to_be_signed = DerWriter.sequence(
+    DerWriter.small_integer(1), algorithm, TestCertificateAuthority.name(issuer_name),
+    TestCertificateAuthority.time(Time.utc - 1.hour), TestCertificateAuthority.time(Time.utc + 1.day),
+    DerWriter.element(0x30_u8, entries.to_slice),
+    DerWriter.context(0, DerWriter.sequence(TestCertificateAuthority.extension("2.5.29.20", false, DerWriter.small_integer(1)))),
+  )
+  signature = issuer_key.sign(to_be_signed)
+  Certificates::CertificateRevocationList.new(DerWriter.sequence(to_be_signed, algorithm, DerWriter.element(0x03_u8, Bytes[0_u8] + signature)))
+end
+
+# A leaf below *layer_count* layers of *copy_count* authorities each. The
+# copies in one layer share a name and a key, so the paths number
+# copy_count ** layer_count while the signatures stay few. No layer reaches
+# a trusted root.
+private def build_layered_chain(layer_count : Int32, copy_count : Int32) : {Certificates::Certificate, Array(Certificates::Certificate)}
+  list_of_keys = Array.new(layer_count + 1) { V1::P256::PrivateKey.generate }
+  list_of_intermediates = [] of Certificates::Certificate
+  layer_count.times do |layer|
+    copy_count.times do
+      list_of_intermediates << build_budget_ca(common_name: "Layer #{layer}", issuer_name: "Layer #{layer + 1}",
+        subject_key: list_of_keys[layer], issuer_key: list_of_keys[layer + 1])
+    end
+  end
+  {build_budget_leaf(issuer_name: "Layer 0", issuer_key: list_of_keys[0]), list_of_intermediates}
+end
+
+# *count* authorities named "Many", each with an 8,192-bit RSA key of its own
+# and the largest exponent, and a leaf that carries an RSA signature none of
+# those keys made: the most processor time that 64 KiB of certificates ask for.
+private def build_rsa_candidates(count : Int32) : {Certificates::Certificate, Array(Certificates::Certificate)}
+  signer = V1::P256::PrivateKey.generate
+  random = Random.new(296)
+  list_of_authorities = Array.new(count) do
+    modulus = random.random_bytes(1_024)
+    modulus[0] |= 0x80
+    modulus[-1] |= 1
+    public_key_info = DerWriter.sequence(
+      DerWriter.sequence(DerWriter.object_identifier("1.2.840.113549.1.1.1"), DerWriter.element(0x05_u8, Bytes.empty)),
+      DerWriter.element(0x03_u8, Bytes[0] + DerWriter.sequence(DerWriter.integer(modulus), DerWriter.integer(Bytes[255, 255, 255, 255]))))
+    TestCertificateAuthority.build(
+      issuer_name: "Nobody", subject_name: "Many", subject_public_key_info: public_key_info,
+      extensions: [
+        TestCertificateAuthority.extension("2.5.29.19", true, DerWriter.sequence(DerWriter.element(0x01_u8, Bytes[0xFF]))),
+        TestCertificateAuthority.extension("2.5.29.15", true, DerWriter.element(0x03_u8, Bytes[1, 0x06])),
+        TestCertificateAuthority.extension("2.5.29.14", false, DerWriter.octet_string(TestCertificateAuthority.key_identifier(public_key_info))),
+      ],
+      not_before: Time.utc - 1.day, not_after: Time.utc + 30.days, signer: signer)
+  end
+
+  algorithm = DerWriter.sequence(DerWriter.object_identifier("1.2.840.113549.1.1.11"), DerWriter.element(0x05_u8, Bytes.empty))
+  names = TestCertificateAuthority.extension("2.5.29.17", false, DerWriter.sequence(DerWriter.element(0x82_u8, "localhost".to_slice)))
+  to_be_signed = DerWriter.sequence(
+    DerWriter.context(0, DerWriter.small_integer(2)), DerWriter.integer(Bytes[9]), algorithm, TestCertificateAuthority.name("Many"),
+    DerWriter.sequence(TestCertificateAuthority.time(Time.utc - 1.day), TestCertificateAuthority.time(Time.utc + 30.days)),
+    TestCertificateAuthority.name("localhost"), TestCertificateAuthority.p256_public_key_info(signer.public_key),
+    DerWriter.context(3, DerWriter.sequence(names)))
+  signature = Bytes.new(1_024, 0x5a_u8)
+  signature[0] = 0_u8
+  {Certificates::Certificate.new(DerWriter.sequence(to_be_signed, algorithm, DerWriter.element(0x03_u8, Bytes[0] + signature))), list_of_authorities}
+end
+
+# What one verification costs, written out step by step, so that a spec
+# fails when any step stops being charged.
+private module ExpectedCost
+  def self.leaf(leaf : Certificates::Certificate, presented_bytesize : Int32) : UInt64
+    list_of_sizes = leaf.list_of_dns_names.map(&.bytesize) + leaf.subject.list_of_common_names.map(&.size)
+    40_u64 * presented_bytesize + list_of_sizes.sum { |bytesize| 400_u64 + 10 * bytesize }
+  end
+
+  def self.node(certificate : Certificates::Certificate) : UInt64
+    400_u64 + certificate.issuer.encoded.size
+  end
+
+  def self.candidate(child : Certificates::Certificate, candidate : Certificates::Certificate) : UInt64
+    400_u64 + 2 * (child.encoded.size + candidate.encoded.size)
+  end
+
+  # One ECDSA P-256 check.
+  def self.signature(signed_bytesize : Int32) : UInt64
+    80_000_u64 + 3 * signed_bytesize
+  end
+
+  def self.full_path(*path : Certificates::Certificate) : UInt64
+    400_u64 + path.sum(&.encoded.size)
+  end
+
+  # One check under an 8,192-bit RSA key with a 32-bit exponent of ones:
+  # 64 multiplications.
+  def self.dearest_signature(signed_bytesize : Int32) : UInt64
+    250_000_u64 + 64 * 300 * 8 * 8 + 3 * signed_bytesize
+  end
+
+  # Reading a subject of one relative name, and each alternative name.
+  def self.name_reading(leaf : Certificates::Certificate, list_of_names : Array(String)) : UInt64
+    400_u64 + 25 * leaf.subject.encoded.size + 400 + list_of_names.sum(0_u64) { |name| 400 + 25 * name.bytesize }
+  end
+
+  # One CRL looked at for one certificate of a path.
+  def self.revocation_list(issuer : Certificates::Certificate) : UInt64
+    50_u64 + 400 + issuer.subject_public_key_info.encoded.size
+  end
+end
+
 describe Beryl::Certificates::ChainVerification do
   describe "#verify" do
     it "verifies a valid leaf issued directly by a trusted root under default limits" do
@@ -262,8 +373,9 @@ describe Beryl::Certificates::ChainVerification do
     end
 
     context "at the boundary: elapsed-time budget with injectable clock (RFC 5280 §6.1, CERT-28)" do
-      it "verifies at 0 elapsed time under both default and zero budgets and at exact 50 ms" do
-        Certificates::ChainVerification::Limits.new.largest_elapsed_time.should eq(50.milliseconds)
+      it "has no time limit by default, and verifies at 0 elapsed time under a zero limit and at exactly 50 ms under a 50 ms limit" do
+        Certificates::ChainVerification::Limits.new.largest_elapsed_time.should eq(Time::Span::MAX)
+        timed_limits = Certificates::ChainVerification::Limits.new(largest_elapsed_time: 50.milliseconds)
         authority = TestCertificateAuthority::Authority.new("Clock Budget Root")
         leaf = authority.issue.list_of_certificates.first
         identity = Certificates::ServiceIdentity.new("localhost")
@@ -271,8 +383,8 @@ describe Beryl::Certificates::ChainVerification do
         frozen_clock = -> : Time::Instant { base }
         zero_limits = Certificates::ChainVerification::Limits.new(largest_elapsed_time: Time::Span.zero)
 
-        # Smallest valid elapsed duration (0 ns) succeeds under both the default 50 ms limit and a zero budget.
-        Certificates::ChainVerification.new(authority.trust_store, instant_source: frozen_clock)
+        # Smallest valid elapsed duration (0 ns) succeeds under both a 50 ms limit and a zero limit.
+        Certificates::ChainVerification.new(authority.trust_store, limits: timed_limits, instant_source: frozen_clock)
           .verify(leaf, identity: identity).size.should eq(2)
         Certificates::ChainVerification.new(authority.trust_store, limits: zero_limits, instant_source: frozen_clock)
           .verify(leaf, identity: identity).size.should eq(2)
@@ -283,7 +395,7 @@ describe Beryl::Certificates::ChainVerification do
           calls += 1
           calls == 1 ? base : base + 50.milliseconds
         end
-        Certificates::ChainVerification.new(authority.trust_store, instant_source: at_limit_clock)
+        Certificates::ChainVerification.new(authority.trust_store, limits: timed_limits, instant_source: at_limit_clock)
           .verify(leaf, identity: identity).size.should eq(2)
       end
     end
@@ -295,6 +407,7 @@ describe Beryl::Certificates::ChainVerification do
         identity = Certificates::ServiceIdentity.new("localhost")
         base = Time.instant
         zero_limits = Certificates::ChainVerification::Limits.new(largest_elapsed_time: Time::Span.zero)
+        timed_limits = Certificates::ChainVerification::Limits.new(largest_elapsed_time: 50.milliseconds)
 
         # 50 ms + 1 ns elapsed -> BudgetExceeded "50.0 ms elapsed".
         over_calls = 0
@@ -306,7 +419,7 @@ describe Beryl::Certificates::ChainVerification do
           Certificates::FailureReason::BudgetExceeded,
           "path building stopped at its budget: 50.0 ms elapsed",
         ) do
-          Certificates::ChainVerification.new(authority.trust_store, instant_source: over_limit_clock)
+          Certificates::ChainVerification.new(authority.trust_store, limits: timed_limits, instant_source: over_limit_clock)
             .verify(leaf, identity: identity)
         end
 
@@ -325,6 +438,329 @@ describe Beryl::Certificates::ChainVerification do
             .verify(leaf, identity: identity)
         end
         zero_calls.should eq(2)
+      end
+    end
+
+    context "at the boundary: work budget (RFC 5280 §6.1, #296)" do
+      it "defaults to 50,000,000 units and verifies a chain at the exact number of units it needs" do
+        Certificates::ChainVerification::Limits.new.largest_work_unit_count.should eq(50_000_000_u64)
+        root, intermediates, leaf = build_chain_of_depth(2)
+        store = Certificates::TrustStore.new([root])
+        identity = Certificates::ServiceIdentity.new("localhost")
+        is_enough = ->(unit_count : UInt64) : Bool do
+          limits = Certificates::ChainVerification::Limits.new(largest_work_unit_count: unit_count)
+          Certificates::ChainVerification.new(store, limits: limits).verify(leaf, intermediates, identity: identity)
+          true
+      rescue error : Certificates::VerificationFailed
+        error.reason.should eq(Certificates::FailureReason::BudgetExceeded)
+        false
+        end
+
+        needed = (1_u64..50_000_000_u64).bsearch { |unit_count| is_enough.call(unit_count) }.not_nil!
+
+        is_enough.call(needed).should be_true
+        is_enough.call(needed - 1).should be_false
+        # Room for the largest real chains: three signature checks are a
+        # small part of the default.
+        needed.should be < 5_000_000
+      end
+
+      it "trusts a valid chain when the process waits 10 seconds between any two steps" do
+        root, intermediates, leaf = build_chain_of_depth(8)
+        now = Time.instant
+        stalling_clock = -> : Time::Instant { now += 10.seconds }
+
+        Certificates::ChainVerification.new(Certificates::TrustStore.new([root]), instant_source: stalling_clock)
+          .verify(leaf, intermediates, identity: Certificates::ServiceIdentity.new("localhost")).size.should eq(10)
+      end
+
+      it "does not charge the first check of a CRL the caller hands in, whatever its size" do
+        root_key = V1::P256::PrivateKey.generate
+        root = build_budget_ca(common_name: "CRL Budget Root", issuer_name: "CRL Budget Root", subject_key: root_key, issuer_key: root_key, include_aki: false)
+        leaf = build_budget_leaf(issuer_name: "CRL Budget Root", issuer_key: root_key)
+        revocation_list = build_revocation_list("CRL Budget Root", root_key, 2_000)
+        # Below the 400,000 units that a second check of 2,000 entries costs.
+        limits = Certificates::ChainVerification::Limits.new(largest_work_unit_count: 200_000_u64)
+
+        Certificates::ChainVerification.new(Certificates::TrustStore.new([root]), limits: limits)
+          .verify(leaf, list_of_revocation_lists: [revocation_list]).size.should eq(2)
+      end
+    end
+
+    context "at the boundary: the units of each step (#296)" do
+      it "verifies a leaf under a root at exactly the sum of its steps, and refuses it one unit below" do
+        root, _, leaf = build_chain_of_depth(0)
+        cost = ExpectedCost.leaf(leaf, leaf.encoded.size) + ExpectedCost.node(leaf) + ExpectedCost.candidate(leaf, root) +
+               ExpectedCost.signature(leaf.to_be_signed.size) + ExpectedCost.full_path(leaf, root)
+        store = Certificates::TrustStore.new([root])
+
+        Certificates::ChainVerification.new(store, limits: Certificates::ChainVerification::Limits.new(largest_work_unit_count: cost)).verify(leaf).size.should eq(2)
+        error = expect_raises(Certificates::VerificationFailed) do
+          Certificates::ChainVerification.new(store, limits: Certificates::ChainVerification::Limits.new(largest_work_unit_count: cost - 1)).verify(leaf)
+        end
+        error.reason.should eq(Certificates::FailureReason::BudgetExceeded)
+      end
+
+      it "adds the steps of an intermediate, its anchor search first" do
+        root, intermediates, leaf = build_chain_of_depth(1)
+        intermediate = intermediates.first
+        cost = ExpectedCost.leaf(leaf, leaf.encoded.size + intermediate.encoded.size) +
+               ExpectedCost.node(leaf) + ExpectedCost.candidate(leaf, intermediate) + ExpectedCost.signature(leaf.to_be_signed.size) +
+               ExpectedCost.node(intermediate) + ExpectedCost.candidate(intermediate, root) + ExpectedCost.signature(intermediate.to_be_signed.size) +
+               ExpectedCost.full_path(leaf, intermediate, root)
+        store = Certificates::TrustStore.new([root])
+
+        Certificates::ChainVerification.new(store, limits: Certificates::ChainVerification::Limits.new(largest_work_unit_count: cost)).verify(leaf, intermediates).size.should eq(3)
+        error = expect_raises(Certificates::VerificationFailed) do
+          Certificates::ChainVerification.new(store, limits: Certificates::ChainVerification::Limits.new(largest_work_unit_count: cost - 1)).verify(leaf, intermediates)
+        end
+        error.reason.should eq(Certificates::FailureReason::BudgetExceeded)
+      end
+
+      it "adds the constraints of the root and one look at each name" do
+        root_key = V1::P256::PrivateKey.generate
+        subtree = DerWriter.sequence(DerWriter.element(0x82_u8, "bad.test".to_slice))
+        root = build_ca_certificate(common_name: "Constrained", issuer_name: "Constrained", subject_key: root_key, issuer_key: root_key, is_self_signed: true,
+          name_constraints_value: DerWriter.element(0x30_u8, DerWriter.element(0xa1_u8, subtree)))
+        leaf = build_budget_leaf(issuer_name: "Constrained", issuer_key: root_key)
+        cost = ExpectedCost.leaf(leaf, leaf.encoded.size) + ExpectedCost.node(leaf) + ExpectedCost.candidate(leaf, root) +
+               ExpectedCost.signature(leaf.to_be_signed.size) + ExpectedCost.full_path(leaf, root) +
+               100 + (400 + 25 * 8) + (400 + 25 * leaf.subject.encoded.size + 400) + (400 + 25 * 9) + 2 * 10 + (60 + 2)
+        store = Certificates::TrustStore.new([root])
+
+        Certificates::ChainVerification.new(store, limits: Certificates::ChainVerification::Limits.new(largest_work_unit_count: cost)).verify(leaf).size.should eq(2)
+        error = expect_raises(Certificates::VerificationFailed) do
+          Certificates::ChainVerification.new(store, limits: Certificates::ChainVerification::Limits.new(largest_work_unit_count: cost - 1)).verify(leaf)
+        end
+        error.reason.should eq(Certificates::FailureReason::BudgetExceeded)
+      end
+
+      it "adds a step and a search of the entries for a CRL" do
+        root_key = V1::P256::PrivateKey.generate
+        root = build_budget_ca(common_name: "CRL Cost", issuer_name: "CRL Cost", subject_key: root_key, issuer_key: root_key, include_aki: false)
+        leaf = build_budget_leaf(issuer_name: "CRL Cost", issuer_key: root_key)
+        revocation_list = build_revocation_list("CRL Cost", root_key, 300)
+        cost = ExpectedCost.leaf(leaf, leaf.encoded.size) + ExpectedCost.node(leaf) + ExpectedCost.candidate(leaf, root) +
+               ExpectedCost.signature(leaf.to_be_signed.size) + ExpectedCost.full_path(leaf, root) +
+               ExpectedCost.revocation_list(root) + 300 * 8
+        store = Certificates::TrustStore.new([root])
+
+        Certificates::ChainVerification.new(store, limits: Certificates::ChainVerification::Limits.new(largest_work_unit_count: cost))
+          .verify(leaf, list_of_revocation_lists: [revocation_list]).size.should eq(2)
+        error = expect_raises(Certificates::VerificationFailed) do
+          Certificates::ChainVerification.new(store, limits: Certificates::ChainVerification::Limits.new(largest_work_unit_count: cost - 1))
+            .verify(leaf, list_of_revocation_lists: [revocation_list])
+        end
+        error.reason.should eq(Certificates::FailureReason::BudgetExceeded)
+      end
+    end
+
+    context "just past the boundary: hostile shapes that end within the budget or at it (#296)" do
+      it "puts one failure into words, not one for each of thousands of candidates" do
+        keys = Array.new(6) { V1::P256::PrivateKey.generate }
+        intermediates = (0...4).flat_map do |layer|
+          Array.new(4) { build_budget_ca(common_name: "Layer #{layer}", issuer_name: layer == 3 ? "\u0001" * 169 : "Layer #{layer + 1}", subject_key: keys[layer], issuer_key: keys[layer + 1]) }
+        end
+        # Without a subject key identifier no candidate of this layer is allowed.
+        intermediates += Array.new(20) do
+          build_budget_ca(common_name: "\u0001" * 169, issuer_name: "Nobody", subject_key: keys[4], issuer_key: keys[5], include_ski: false)
+        end
+        leaf = build_budget_leaf(issuer_name: "Layer 0", issuer_key: keys[0])
+        store = TestCertificateAuthority::Authority.new("Unrelated Root").trust_store
+
+        error = expect_raises(Certificates::VerificationFailed) { Certificates::ChainVerification.new(store).verify(leaf, intermediates) }
+        error.reason.should eq(Certificates::FailureReason::NoTrustedPath)
+        error.message.to_s.should contain("the intermediate CN=#{"\\01" * 169}: ")
+      end
+
+      it "reports the last refusal, whether of a candidate or of a whole path" do
+        issuer_key, other_key, root_key = V1::P256::PrivateKey.generate, V1::P256::PrivateKey.generate, V1::P256::PrivateKey.generate
+        leaf = build_budget_leaf(issuer_name: "Two", issuer_key: issuer_key)
+        without_identifier = build_budget_ca(common_name: "Two", issuer_name: "Nobody", subject_key: issuer_key, issuer_key: root_key, include_ski: false)
+        with_other_key = build_budget_ca(common_name: "Two", issuer_name: "Nobody", subject_key: other_key, issuer_key: root_key)
+        prefix = "no path from CN=localhost to a trust anchor passed every check: "
+
+        # A candidate without a key identifier is tried before one with another.
+        expect_verification_failed(Certificates::FailureReason::NoTrustedPath, "#{prefix}the signature of CN=localhost does not verify under the key of CN=Two") do
+          Certificates::ChainVerification.new(TestCertificateAuthority::Authority.new("Unrelated Root").trust_store).verify(leaf, [with_other_key, without_identifier])
+        end
+
+        # The anchor "Two" is refused first, then the path through the intermediate.
+        root = build_budget_ca(common_name: "Last Root", issuer_name: "Last Root", subject_key: root_key, issuer_key: root_key, include_aki: false)
+        anchor = build_budget_ca(common_name: "Two", issuer_name: "Two", subject_key: other_key, issuer_key: other_key, include_aki: false)
+        intermediate = build_budget_ca(common_name: "Two", issuer_name: "Last Root", subject_key: issuer_key, issuer_key: root_key)
+        expect_verification_failed(Certificates::FailureReason::NoTrustedPath, "#{prefix}the path has 1 intermediates; at most 0 were allowed") do
+          Certificates::ChainVerification.new(Certificates::TrustStore.new([root, anchor])).verify(leaf, [intermediate], largest_intermediate_count: 0)
+        end
+      end
+
+      it "stops the dearest chain known, 45 RSA-8192 candidates, at the last signature check the budget holds" do
+        leaf, list_of_authorities = build_rsa_candidates(45)
+        store = TestCertificateAuthority::Authority.new("Unrelated Root").trust_store
+        spent = ExpectedCost.leaf(leaf, leaf.encoded.size + list_of_authorities.sum(&.encoded.size)) + ExpectedCost.node(leaf)
+        next_step = 0_u64
+        list_of_steps = list_of_authorities.flat_map { |authority| [ExpectedCost.candidate(leaf, authority), ExpectedCost.dearest_signature(leaf.to_be_signed.size)] }
+        list_of_steps.each do |step|
+          next_step = step
+          break if spent + step > 50_000_000
+          spent += step
+        end
+
+        expect_verification_failed(
+          Certificates::FailureReason::BudgetExceeded,
+          "path building stopped at its budget: #{spent} of 50000000 work units used, and the next step needs #{next_step}",
+        ) { Certificates::ChainVerification.new(store).verify(leaf, list_of_authorities) }
+      end
+
+      it "compares 90 URIs at a host of 127 labels with 2,600 constraints for exactly the sum of its steps" do
+        root_key = V1::P256::PrivateKey.generate
+        subtree = DerWriter.sequence(DerWriter.element(0x86_u8, "b".to_slice))
+        root = build_ca_certificate(common_name: "Labels", issuer_name: "Labels", subject_key: root_key, issuer_key: root_key, is_self_signed: true,
+          name_constraints_value: DerWriter.element(0x30_u8, DerWriter.element(0xa1_u8, DerWriter.concat(Array.new(2_600) { subtree }))))
+        list_of_uris = Array.new(90) { "h://" + (["a"] * 127).join('.') }
+        names = DerWriter.concat(list_of_uris.map { |uri| DerWriter.element(0x86_u8, uri.to_slice) })
+        leaf = build_leaf_certificate(issuer_name: "Labels", issuer_key: root_key, san_extension: TestCertificateAuthority.extension("2.5.29.17", false, DerWriter.element(0x30_u8, names)))
+        cost = ExpectedCost.leaf(leaf, leaf.encoded.size) + ExpectedCost.node(leaf) + ExpectedCost.candidate(leaf, root) +
+               ExpectedCost.signature(leaf.to_be_signed.size) + ExpectedCost.full_path(leaf, root) +
+               100 + 2_600 * (400 + 25) + ExpectedCost.name_reading(leaf, list_of_uris) + 91 * 10 + 90 * 2_600 * 60
+        store = Certificates::TrustStore.new([root])
+
+        Certificates::ChainVerification.new(store, limits: Certificates::ChainVerification::Limits.new(largest_work_unit_count: cost)).verify(leaf).size.should eq(2)
+        error = expect_raises(Certificates::VerificationFailed) do
+          Certificates::ChainVerification.new(store, limits: Certificates::ChainVerification::Limits.new(largest_work_unit_count: cost - 1)).verify(leaf)
+        end
+        error.reason.should eq(Certificates::FailureReason::BudgetExceeded)
+      end
+
+      it "reads 2,000 names once and decides them once on four paths, for exactly the sum of its steps" do
+        keys = Array.new(3) { V1::P256::PrivateKey.generate }
+        subtree = DerWriter.sequence(DerWriter.element(0x82_u8, "refused.test".to_slice))
+        root = build_ca_certificate(common_name: "Layer 2", issuer_name: "Layer 2", subject_key: keys[2], issuer_key: keys[2], is_self_signed: true,
+          name_constraints_value: DerWriter.element(0x30_u8, DerWriter.element(0xa1_u8, subtree)))
+        lower, upper = {0, 1}.map do |layer|
+          Array.new(2) { build_budget_ca(common_name: "Layer #{layer}", issuer_name: "Layer #{layer + 1}", subject_key: keys[layer], issuer_key: keys[layer + 1]) }
+        end
+        names = DerWriter.concat(Array.new(2_000) { DerWriter.element(0x86_u8, Bytes.empty) } + [DerWriter.element(0x82_u8, "a.refused.test".to_slice)])
+        leaf = build_leaf_certificate(issuer_name: "Layer 0", issuer_key: keys[0], san_extension: TestCertificateAuthority.extension("2.5.29.17", false, DerWriter.element(0x30_u8, names)))
+        list_of_authorities = lower + upper
+
+        cost = ExpectedCost.leaf(leaf, leaf.encoded.size + list_of_authorities.sum(&.encoded.size)) + ExpectedCost.node(leaf)
+        cost += ([leaf] + list_of_authorities).sum { |certificate| ExpectedCost.signature(certificate.to_be_signed.size) }
+        lower.each do |low|
+          cost += ExpectedCost.candidate(leaf, low) + ExpectedCost.node(low)
+          upper.each do |high|
+            cost += ExpectedCost.candidate(low, high) + ExpectedCost.node(high) + ExpectedCost.candidate(high, root) + ExpectedCost.full_path(leaf, low, high, root) + 100
+          end
+        end
+        cost += (400 + 25 * 12) + ExpectedCost.name_reading(leaf, [""] * 2_000 + ["a.refused.test"]) + 2_002 * 10 + (60 + 12 // 4) + 20_000
+        store = Certificates::TrustStore.new([root])
+
+        { {cost, Certificates::FailureReason::NoTrustedPath}, {cost - 1, Certificates::FailureReason::BudgetExceeded} }.each do |unit_count, reason|
+          error = expect_raises(Certificates::VerificationFailed) do
+            Certificates::ChainVerification.new(store, limits: Certificates::ChainVerification::Limits.new(largest_work_unit_count: unit_count)).verify(leaf, list_of_authorities)
+          end
+          error.reason.should eq(reason)
+        end
+      end
+    end
+
+    context "just past the boundary: work budget (RFC 5280 §6.1, #296)" do
+      it "counts from the first presented byte, before any check of the leaf" do
+        root, _, leaf = build_chain_of_depth(0)
+        reading_cost = leaf.encoded.size.to_u64 * 40
+        store = Certificates::TrustStore.new([root])
+        expired_time = Time.utc + 400.days
+
+        limits = Certificates::ChainVerification::Limits.new(largest_work_unit_count: reading_cost - 1)
+        expect_verification_failed(
+          Certificates::FailureReason::BudgetExceeded,
+          "path building stopped at its budget: 0 of #{reading_cost - 1} work units used, and the next step needs #{reading_cost}",
+        ) { Certificates::ChainVerification.new(store, limits: limits).verify(leaf, time: expired_time) }
+
+        # With room for the leaf's own names as well, the check gets to its dates.
+        list_of_name_sizes = leaf.list_of_dns_names.map(&.bytesize) + leaf.subject.list_of_common_names.map(&.size)
+        names_cost = list_of_name_sizes.sum(0_u64) { |bytesize| 400 + 10 * bytesize }
+        limits = Certificates::ChainVerification::Limits.new(largest_work_unit_count: reading_cost + names_cost)
+        error = expect_raises(Certificates::VerificationFailed) { Certificates::ChainVerification.new(store, limits: limits).verify(leaf, time: expired_time) }
+        error.reason.should eq(Certificates::FailureReason::LeafExpiredOrNotYetValid)
+      end
+
+      it "checks one long mailbox name against many constraints once, not on each of 64 paths" do
+        root_key = V1::P256::PrivateKey.generate
+        list_of_keys = Array.new(3) { V1::P256::PrivateKey.generate }
+        subtrees = Array.new(1_000) { |index| DerWriter.sequence(DerWriter.element(0x81_u8, "c#{index}.test".to_slice)) }
+        # The leaf's dNSName is excluded too, so that no path is accepted.
+        subtrees << DerWriter.sequence(DerWriter.element(0x82_u8, "example.com".to_slice))
+        constraints = DerWriter.element(0x30_u8, DerWriter.element(0xa1_u8, DerWriter.concat(subtrees)))
+        root = build_ca_certificate(common_name: "Layer 3", issuer_name: "Layer 3", subject_key: root_key, issuer_key: root_key,
+          is_self_signed: true, name_constraints_value: constraints)
+        keys = list_of_keys + [root_key]
+        intermediates = (0...3).flat_map do |layer|
+          Array.new(4) { build_budget_ca(common_name: "Layer #{layer}", issuer_name: "Layer #{layer + 1}", subject_key: keys[layer], issuer_key: keys[layer + 1]) }
+        end
+        names = DerWriter.sequence(DerWriter.element(0x81_u8, ("m" * 20_000 + "@mail.test").to_slice), DerWriter.element(0x82_u8, "a.example.com".to_slice))
+        leaf = build_leaf_certificate(issuer_name: "Layer 0", issuer_key: keys[0], san_extension: TestCertificateAuthority.extension("2.5.29.17", false, names))
+
+        error = expect_raises(Certificates::VerificationFailed) do
+          Certificates::ChainVerification.new(Certificates::TrustStore.new([root])).verify(leaf, intermediates)
+        end
+        error.reason.should eq(Certificates::FailureReason::NoTrustedPath)
+        error.message.to_s.should contain(%(the DomainName "a.example.com" is excluded by the name constraints))
+      end
+
+      it "raises BudgetExceeded for a budget of 0 units, naming the units the next step needs" do
+        root, intermediates, leaf = build_chain_of_depth(0)
+        limits = Certificates::ChainVerification::Limits.new(largest_work_unit_count: 0_u64)
+        expect_verification_failed(
+          Certificates::FailureReason::BudgetExceeded,
+          "path building stopped at its budget: 0 of 0 work units used, and the next step needs #{leaf.encoded.size * 40}",
+        ) do
+          Certificates::ChainVerification.new(Certificates::TrustStore.new([root]), limits: limits).verify(leaf, intermediates)
+        end
+      end
+
+      it "raises BudgetExceeded for 5 copies of each of 8 layers, 390,625 paths, on a clock that stands still" do
+        leaf, intermediates = build_layered_chain(8, 5)
+        frozen_instant = Time.instant
+        store = TestCertificateAuthority::Authority.new("Unrelated Root").trust_store
+
+        error = expect_raises(Certificates::VerificationFailed) do
+          Certificates::ChainVerification.new(store, instant_source: -> : Time::Instant { frozen_instant }).verify(leaf, intermediates)
+        end
+        error.reason.should eq(Certificates::FailureReason::BudgetExceeded)
+        error.message.to_s.should match(/\Apath building stopped at its budget: 49\d{6} of 50000000 work units used, and the next step needs \d+\z/)
+      end
+
+      it "charges a CRL that the chain makes it check again under another key" do
+        root_key = V1::P256::PrivateKey.generate
+        issuer_key = V1::P256::PrivateKey.generate
+        # Two authorities of one name and two keys; the CRL is the lower one's.
+        root = build_budget_ca(common_name: "CRL Twin", issuer_name: "CRL Twin", subject_key: root_key, issuer_key: root_key, include_aki: false)
+        intermediate = build_budget_ca(common_name: "CRL Twin", issuer_name: "CRL Twin", subject_key: issuer_key, issuer_key: root_key)
+        leaf = build_budget_leaf(issuer_name: "CRL Twin", issuer_key: issuer_key)
+        revocation_list = build_revocation_list("CRL Twin", issuer_key, 2_000)
+        store = Certificates::TrustStore.new([root])
+
+        error = expect_raises(Certificates::VerificationFailed) do
+          Certificates::ChainVerification.new(store).verify(leaf, [intermediate], list_of_revocation_lists: [revocation_list])
+        end
+        error.reason.should eq(Certificates::FailureReason::Revoked)
+
+        cost = ExpectedCost.leaf(leaf, leaf.encoded.size + intermediate.encoded.size) +
+               ExpectedCost.node(leaf) + ExpectedCost.candidate(leaf, root) + ExpectedCost.signature(leaf.to_be_signed.size) +
+               ExpectedCost.candidate(leaf, intermediate) + ExpectedCost.signature(leaf.to_be_signed.size) +
+               ExpectedCost.node(intermediate) + ExpectedCost.candidate(intermediate, root) + ExpectedCost.signature(intermediate.to_be_signed.size) +
+               ExpectedCost.full_path(leaf, intermediate, root) +
+               ExpectedCost.revocation_list(intermediate) + 2_000 * 8 +
+               ExpectedCost.revocation_list(root) + ExpectedCost.signature(revocation_list.to_be_signed.size) + 2_000 * 200 +
+               ExpectedCost.candidate(intermediate, intermediate)
+        { {cost, Certificates::FailureReason::Revoked}, {cost - 1, Certificates::FailureReason::BudgetExceeded} }.each do |unit_count, reason|
+          limits = Certificates::ChainVerification::Limits.new(largest_work_unit_count: unit_count)
+          error = expect_raises(Certificates::VerificationFailed) do
+            Certificates::ChainVerification.new(store, limits: limits).verify(leaf, [intermediate], list_of_revocation_lists: [revocation_list])
+          end
+          error.reason.should eq(reason)
+        end
       end
     end
 
@@ -701,6 +1137,52 @@ describe Beryl::Certificates::ChainVerification do
       end
     end
 
+    context "just past the boundary: a refused name of 30,000 bytes, of every kind" do
+      text = "a" * 30_000
+      organization = DerWriter.element(0x31_u8, DerWriter.sequence(DerWriter.object_identifier("2.5.4.10"), DerWriter.element(0x0c_u8, "b".to_slice)))
+      common_name = DerWriter.element(0x31_u8, DerWriter.sequence(DerWriter.object_identifier("2.5.4.3"), DerWriter.element(0x0c_u8, text.to_slice)))
+      directory_name = DerWriter.sequence(organization, common_name)
+      other_type = DerWriter.object_identifier("1.2.3")
+      unsupported = "the certificate has a %s name, a kind of name constraint Beryl does not process"
+      malformed = "the %s %s is malformed and cannot be checked against the name constraints"
+      quoted = %("#{"a" * 512}"... (cut, 30000 bytes))
+      # The kind, its tag, the constraint, the name, and the reason given.
+      list_of_cases = [
+        {"OtherName", 0xa0_u8, DerWriter.concat([other_type, DerWriter.context(0, DerWriter.element(0x0c_u8, "b".to_slice))]),
+         DerWriter.concat([other_type, DerWriter.context(0, DerWriter.element(0x0c_u8, text.to_slice))]), unsupported % "OtherName"},
+        {"ElectronicMailAddress", 0x81_u8, "b.test".to_slice, text.to_slice, malformed % {"ElectronicMailAddress", quoted}},
+        {"DomainName", 0x82_u8, "b.test".to_slice, text.to_slice, malformed % {"DomainName", quoted}},
+        {"X400Address", 0xa3_u8, DerWriter.octet_string(Bytes[1]), DerWriter.octet_string(text.to_slice), unsupported % "X400Address"},
+        {"DirectoryName", 0xa4_u8, DerWriter.element(0x30_u8, organization), directory_name,
+         "the DirectoryName 2.5.4.10=b, CN=#{"a" * 497}... (cut, #{directory_name.size} bytes) is excluded by the name constraints"},
+        {"ElectronicDataInterchange", 0xa5_u8, DerWriter.context(1, DerWriter.element(0x0c_u8, "b".to_slice)),
+         DerWriter.context(1, DerWriter.element(0x0c_u8, text.to_slice)), unsupported % "ElectronicDataInterchange"},
+        {"UniformResourceIdentifier", 0x86_u8, "b.test".to_slice, text.to_slice, malformed % {"UniformResourceIdentifier", quoted}},
+        {"InternetProtocolAddress", 0x87_u8, Bytes[10, 0, 0, 0, 255, 0, 0, 0], Bytes.new(30_000, 0x0a_u8),
+         malformed % {"InternetProtocolAddress", "#{"0a" * 256}... (cut, 30000 bytes)"}},
+        {"RegisteredIdentifier", 0x88_u8, Bytes[0x2a, 3], Bytes.new(30_000, 0x01_u8), unsupported % "RegisteredIdentifier"},
+      ]
+
+      it "has a case for each kind" do
+        list_of_cases.map(&.[0]).should eq(Certificates::GeneralName::Kind.names)
+      end
+
+      list_of_cases.each do |kind, tag, constraint, name, reason|
+        it "prints at most 512 bytes of a name of the kind #{kind}" do
+          root_key = V1::P256::PrivateKey.generate
+          subtree = DerWriter.sequence(DerWriter.element(tag, constraint))
+          root = build_ca_certificate(common_name: "Kinds", issuer_name: "Kinds", subject_key: root_key, issuer_key: root_key, is_self_signed: true,
+            name_constraints_value: DerWriter.sequence(DerWriter.context(1, subtree)))
+          san = TestCertificateAuthority.extension("2.5.29.17", false, DerWriter.sequence(DerWriter.element(tag, name)))
+          leaf = build_leaf_certificate(issuer_name: "Kinds", issuer_key: root_key, san_extension: san)
+          expect_verification_failed(Certificates::FailureReason::NoTrustedPath,
+            "no path from CN=localhost to a trust anchor passed every check: CN=localhost: #{reason} of CN=Kinds") do
+            Certificates::ChainVerification.new(Certificates::TrustStore.new([root])).verify(leaf)
+          end
+        end
+      end
+    end
+
     context "at the boundary: name constraint comparison budget (RFC 5280 §6.1.4(g), CERT-25)" do
       it "defaults to 250,000 comparisons and verifies a chain at exact budget N (4 comparisons)" do
         Certificates::ChainVerification::Limits.new.largest_name_constraint_comparison_count.should eq(250_000)
@@ -763,6 +1245,91 @@ describe Beryl::Certificates::ChainVerification do
         error.reason.should eq(Certificates::FailureReason::BudgetExceeded)
         error.message.should eq("path building stopped at its budget: name constraint comparisons")
       end
+    end
+  end
+end
+
+# A server leaf with one common name for each of *list_of_common_names*.
+private def build_leaf_with_names(list_of_common_names : Array(String), list_of_dns_names : Array(String),
+                                  key : V1::P256::PrivateKey = V1::P256::PrivateKey.generate) : Certificates::Certificate
+  list_of_attributes = list_of_common_names.map do |name|
+    DerWriter.element(0x31_u8, DerWriter.sequence(DerWriter.object_identifier("2.5.4.3"), DerWriter.element(0x0c_u8, name.to_slice)))
+  end
+  TestCertificateAuthority.build(
+    issuer_name: "Issuer", subject_name: "", subject: DerWriter.element(0x30_u8, DerWriter.concat(list_of_attributes)),
+    subject_public_key_info: TestCertificateAuthority.p256_public_key_info(key.public_key),
+    extensions: [
+      TestCertificateAuthority.extension("2.5.29.17", false, DerWriter.element(0x30_u8, DerWriter.concat(list_of_dns_names.map { |name| DerWriter.element(0x82_u8, name.to_slice) }))),
+    ], not_before: Time.utc - 1.day, not_after: Time.utc + 30.days, signer: key)
+end
+
+describe Beryl::Certificates::ChainVerification do
+  describe ".leaf_profile_violation" do
+    purpose = Certificates::Purpose::ServerAuthentication
+    usage = Certificates::KeyUsage::None
+
+    it "accepts common names that copy a dNSName entry or equal none" do
+      leaf = build_leaf_with_names(["a.test", "B.test", "other"], ["a.test", "B.test", "c.test"])
+      Certificates::ChainVerification.leaf_profile_violation(leaf, purpose, usage).should be_nil
+    end
+
+    it "prints a hostile common name on one line, in every message" do
+      {
+        {"é\n\u{202E}", "a.test", %(the common name "é\\0A\\E2\\80\\AE" is not ASCII)},
+        {"xn--a\n", "a.test", %(the common name "xn--a\\0A" holds an A-label that is not a copy of a dNSName entry)},
+        {"A\nB", "a\nb", %(the common name "A\\0AB" differs from its dNSName entry in letter case)},
+        {"xn--#{"a" * 600}", "a.test", %(the common name "xn--#{"a" * 508}"... (cut, 604 bytes) holds an A-label that is not a copy of a dNSName entry)},
+        {"001.2.3.4", "a.test", %(the common name "001.2.3.4" is an IP address not in canonical form)},
+      }.each do |common_name, dns_name, message|
+        leaf = build_leaf_with_names([common_name], [dns_name])
+        Certificates::ChainVerification.leaf_profile_violation(leaf, purpose, usage).should eq(message)
+      end
+    end
+
+    it "refuses a common name that differs from an entry in letter case, on either side" do
+      { {"A.test", "a.test"}, {"a.test", "A.test"} }.each do |common_name, dns_name|
+        leaf = build_leaf_with_names(["other", common_name], ["b.test", dns_name])
+        Certificates::ChainVerification.leaf_profile_violation(leaf, purpose, usage)
+          .should eq(%(the common name "#{common_name}" differs from its dNSName entry in letter case))
+      end
+    end
+
+    context "at the boundary: as many names as 64 KiB hold" do
+      it "charges each name once, so twice the names cost twice the units" do
+        list_of_costs = {500, 1_000, 2_000}.map do |count|
+          leaf = build_leaf_with_names(Array.new(count) { "zzzy" }, Array.new(count * 5 // 2) { "zzzz" })
+          leaf.encoded.size.should be < 65_536
+          budget = Certificates::WorkBudget.new(UInt64::MAX)
+          Certificates::ChainVerification.leaf_profile_violation(leaf, purpose, usage, budget).should be_nil
+          budget.spent_unit_count
+        end
+        # 400 units and 10 for each of 4 bytes, for 3.5 names per count.
+        list_of_costs.should eq({770_000_u64, 1_540_000_u64, 3_080_000_u64})
+      end
+    end
+
+    context "just past the boundary: one name more than the budget holds" do
+      it "raises Spent before that name is looked up" do
+        leaf = build_leaf_with_names(["zzzy"] * 2, ["zzzz"] * 3)
+        Certificates::ChainVerification.leaf_profile_violation(leaf, purpose, usage, Certificates::WorkBudget.new(2_200_u64)).should be_nil
+        expect_raises(Certificates::WorkBudget::Spent, "1760 of 2199 work units used, and the next step needs 440") do
+          Certificates::ChainVerification.leaf_profile_violation(leaf, purpose, usage, Certificates::WorkBudget.new(2_199_u64))
+        end
+      end
+    end
+  end
+end
+
+describe "A TLS connection to a server whose certificate holds thousands of names" do
+  it "ends with the ordinary refusal of an unknown issuer, within the default budget" do
+    key = V1::P256::PrivateKey.generate
+    leaf = build_leaf_with_names(Array.new(2_000) { "zzzy" }, ["localhost"] + Array.new(5_000) { "zzzz" }, key)
+    server_context = TLS::Context::Server.new
+    server_context.certified_key = TLS::CertifiedKey.new([leaf], key)
+    TlsHarness.connect(server_context, TlsHarness.client_context) do |client_result, _|
+      rejection = client_result.as(TLS::CertificateRejected)
+      rejection.alert_description.should eq(TLS::AlertDescription::UnknownCa)
+      rejection.message.to_s.bytesize.should be < 700
     end
   end
 end
