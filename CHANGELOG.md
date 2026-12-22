@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.14 (2026-12-22)
+## 0.2.14 (2026-12-23)
 
 - Security fixes in certificate verification; upgrade.
 - Upgrade note — certificate verification counts its work instead of time.
