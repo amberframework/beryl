@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.14 (2026-12-22)
 
 - Security fixes in certificate verification; upgrade.
 - Upgrade note — certificate verification counts its work instead of time.
@@ -13,16 +13,24 @@
   check ran out of its budget before it reached a verdict", or "the client
   certificate check ..." on a server. A chain presented with a dense mesh of
   cross-signed intermediates can reach the new budget: 30 certificates in 7
-  layers of 4 did, where Beryl's TLS takes at most 10 certificates by
-  default. `docs/certificates.md` has the measured sizes; raise
-  `largest_work_unit_count` for such chains.
+  layers of 4 did. Raise `largest_work_unit_count` for such chains. Both
+  settings are for a program that calls `ChainVerification` itself. Beryl's
+  two TLS verifiers use the defaults and have no setting for them; they get
+  at most 10 certificates by default, too few to reach the budget with such
+  a mesh. A TLS program that needs other limits passes a
+  `TLS::CertificateVerifier` of its own. `docs/certificates.md` has the
+  measured sizes.
 - Upgrade note — `Certificates::DistinguishedName#to_s` writes values as
   RFC 4514 section 2.4 does: `O=Example, Inc.` prints as
   `O=Example\, Inc.`, and a character that shows nothing is written in
   hexadecimal. A name of more than 512 printed bytes is cut and marked, and
-  an object identifier shows at most 32 arcs. `inspect` on it, and `to_s`
-  and `inspect` on `Certificates::GeneralName`, have the same limit. Compare
-  names with `==`, not by their printed form.
+  an object identifier's `to_s` shows at most 32 arcs. `inspect` on a
+  `DistinguishedName` prints this form too, where it printed the raw
+  structure before. `Certificates::GeneralName#to_s` and `#inspect` also
+  printed the raw structure; they now print the name, such as
+  `"www.example.com"` or `192.0.2.1`, with the same limit. An address that
+  is not 4 or 16 bytes long, such as a constraint with its mask, prints in
+  hexadecimal. Compare names with `==`, not by their printed form.
 - `TrustStore.from_directory(path : String)` loads OpenSSL-style hashed
   certificate entries such as `5ad8a5d6.0` in filename order. It follows
   hashed symlinks and ignores unhashed files and CRLs. It skips unreadable

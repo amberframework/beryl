@@ -109,7 +109,9 @@ The path search costs more units than it takes nanoseconds, so a dense mesh of c
 | 6 x 5 | 32 | more than 50,000,000 | `BudgetExceeded` |
 | 4 x 10 | 42 | more than 50,000,000 | `BudgetExceeded` |
 
-Beryl's TLS takes at most 10 certificates by default (`TLS::Limits#largest_certificate_count`). A caller that has to verify a denser mesh passes a higher `largest_work_unit_count`.
+A program that calls `ChainVerification` itself passes a higher `largest_work_unit_count` for a denser mesh.
+
+TLS is different. `TLS::WebPkiVerifier` and `TLS::ClientCertificateVerifier` use the default limits, and this version has no setting for them. With the 10 certificates that TLS takes by default (`TLS::Limits#largest_certificate_count`) such a mesh stays far below the budget: 3 layers of 3, 11 certificates, need 1,250,317 units. A program that raises that count and meets a denser mesh needs a `TLS::CertificateVerifier` of its own that calls `ChainVerification` with higher limits. A context held to the CNSA 2.0 profile accepts such a verifier only when it declares `validates_chain_to_trust_anchor?` as true; see `docs/tls.md`.
 
 The presented-certificate default is 64 because x509-limbo's BetterTLS path-building cases present 36 certificates; a TLS client can pass a tighter limit.
 
