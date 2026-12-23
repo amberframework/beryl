@@ -207,7 +207,7 @@ describe Beryl::Certificates do
     testcase = suite.testcases.find { |candidate| candidate.id == "online::google.com" }.not_nil!
     chain = Beryl::Certificates.read_pem_chain(testcase.peer_certificate + testcase.untrusted_intermediates.join)
     time = Time.parse_rfc3339(testcase.validation_time.not_nil!)
-    path = Beryl::Certificates::ChainVerification.new(Beryl::Certificates::TrustStore.mozilla, limits: Beryl::Certificates::ChainVerification::Limits.new(largest_elapsed_time: 5.seconds))
+    path = Beryl::Certificates::ChainVerification.new(Beryl::Certificates::TrustStore.mozilla)
       .verify(chain.first, chain[1..], identity: Beryl::Certificates::ServiceIdentity.new("google.com"), time: time)
     Beryl::Certificates::TrustStore.mozilla.includes?(path.last).should be_true
   end

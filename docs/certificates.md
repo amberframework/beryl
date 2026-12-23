@@ -89,10 +89,29 @@ See `spec/certificates/trust_store_directory_spec.cr` and `spec/certificates/pem
 |---|---|
 | Intermediates on one path | 8 |
 | Signatures checked while building paths | 100 |
-| Elapsed time for one verification | 50 ms |
+| Work for one verification (`largest_work_unit_count`) | 50,000,000 units |
+| Elapsed time for one verification (`largest_elapsed_time`) | none |
 | Certificates presented (leaf and intermediates) | 64 |
 | Bytes presented | 64 KiB |
 | Name constraint comparisons | 250,000 |
+
+One work unit is about one nanosecond of a release build on an Apple M4. Beryl charges search steps, signature checks by key type, size and exponent, name comparisons by length, and CRLs it has to check again, each before it does the work. A busy machine, a pause or a garbage collection therefore never refuses a valid chain, and the same chain gets the same answer on every run. A leaf under a P-256 root needs about 100,000 units, and three cross-signed layers with 100 names and 50 constraints about 1,200,000. The first check of a CRL you hand in is not charged. In a release build on that machine, a verification that uses the whole budget takes up to about 60 ms. A debug build is slower and takes up to about 0.7 seconds, so run servers and clients that face untrusted peers from release builds. `largest_elapsed_time` adds a clock limit; it also counts time the process spends waiting for a processor.
+
+The path search costs more units than it takes nanoseconds, so a dense mesh of cross-signed intermediates reaches the budget in about 5 ms. These chains have layers of intermediates in which every certificate of one layer can issue every one of the next, and the one that leads to the root is tried last (release build, Apple M4):
+
+| Layers x certificates in each | Certificates presented | Work units | Result |
+|---|---|---|---|
+| 7 x 3 | 23 | 17,956,366 | trusted |
+| 5 x 5 | 27 | 21,232,901 | trusted |
+| 5 x 6 | 32 | 47,303,253 | trusted |
+| 8 x 3 | 26 | 49,201,042 | trusted |
+| 7 x 4 | 30 | more than 50,000,000 | `BudgetExceeded` |
+| 6 x 5 | 32 | more than 50,000,000 | `BudgetExceeded` |
+| 4 x 10 | 42 | more than 50,000,000 | `BudgetExceeded` |
+
+A program that calls `ChainVerification` itself passes a higher `largest_work_unit_count` for a denser mesh.
+
+TLS is different. `TLS::WebPkiVerifier` and `TLS::ClientCertificateVerifier` use the default limits, and this version has no setting for them. With the 10 certificates that TLS takes by default (`TLS::Limits#largest_certificate_count`) such a mesh stays far below the budget: 3 layers of 3, 11 certificates, need 1,250,317 units. A program that raises that count and meets a denser mesh needs a `TLS::CertificateVerifier` of its own that calls `ChainVerification` with higher limits. A context held to the CNSA 2.0 profile accepts such a verifier only when it declares `validates_chain_to_trust_anchor?` as true; see `docs/tls.md`.
 
 The presented-certificate default is 64 because x509-limbo's BetterTLS path-building cases present 36 certificates; a TLS client can pass a tighter limit.
 
