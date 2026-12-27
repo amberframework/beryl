@@ -60,7 +60,9 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Check archive selection and refusal boundaries
-        run: bash scripts/install_archives_test.sh
+        run: |
+          bash scripts/install_archives_test.sh
+          ruby scripts/archive_jobs_test.rb
       - name: Install verified crystal-alpha and Minecart
         run: bash scripts/install_archives.sh
       - name: Install dependencies
