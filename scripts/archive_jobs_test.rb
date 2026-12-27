@@ -15,7 +15,7 @@ def verify_archive_jobs(expected)
       name = "#{File.basename(file)} #{job}"
       raise "more than one installer for #{name}" unless index.size == 1
       first_use = steps.index do |step|
-        step["run"].to_s.match?(/(?:^|\s)(?:make dependencies|minecart install|shards install|crystal(?:-alpha)? (?:spec|build|docs))\b/)
+        step["run"].to_s.match?(/(?:^|\s)(?:make dependencies|minecart install|shards install|crystal(?:-alpha)? (?:spec|build|docs|tool)|(?:ruby |bash )?scripts\/(?:coverage(?:_test)?\.sh|generate_field_arithmetic\.rb|(?:interop|bogo|tlsfuzzer)\/run_\w+\.rb))\b/)
       end
       raise "late install for #{name}" if first_use && first_use < index.first
       actual[name] = true
